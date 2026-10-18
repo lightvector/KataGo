@@ -764,9 +764,9 @@ struct CudaHandles {
 //FP16 GEMM over tokens on the CK DPP kernels (see rocmckgemm.h): the product
 //  p[t][o] = sum_i in[t][i] (row stride inStride) * weights[o][i]
 //with weights out-major, [outC][inC] row-major, and FP32 accumulation, goes to out (row stride
-//outStride) as op says (RocmCkGemmOp). runHipblas must compute the same through hipBLAS (from the
-//layer's in-major weights). Which of the two (and which CK instance) is fastest per problem shape is
-//decided by
+//outStride) as op says (RocmCkGemmOp, with attn for ATTN_QKV). runHipblas must compute the same
+//through hipBLAS (from the layer's in-major weights) and whatever kernels the op folds in. Which of
+//the two (and which CK instance) is fastest per problem shape is decided by
 //timing the real calls: the calls of each shape rotate through the candidates, each timed with
 //events, until every candidate has CK_GEMM_SAMPLES timings and the last one has completed (polled,
 //never waited for); the candidate with the best timing runs from then on. Timing in place rather
@@ -788,7 +788,8 @@ static void rocmTokenGemmCkOrHipblas(
   int outStride,
   int tokens,
   RocmCkGemmOp op,
-  RunHipblas runHipblas
+  RunHipblas runHipblas,
+  const RocmCkAttnQKVOut* attn = nullptr
 ) {
 #if KATAGO_ROCM_HAS_CK_GEMM
   constexpr int CK_GEMM_SAMPLES = 4;
@@ -800,7 +801,7 @@ static void rocmTokenGemmCkOrHipblas(
     rocmCkGemmRun(
       instance, op,
       (const half*)inputBuf, inStride, (const half*)weights, inChannels, (half*)outputBuf, outStride,
-      tokens, outChannels, inChannels, cudaHandles->stream);
+      tokens, outChannels, inChannels, cudaHandles->stream, attn);
     CUDA_ERR(name.c_str(), hipPeekAtLastError());
   };
   const std::array<int,7> key = {tokens, outChannels, inChannels, inStride, inChannels, outStride, (int)op};
@@ -858,7 +859,7 @@ static void rocmTokenGemmCkOrHipblas(
 #else
   // Never called without CK: the out-major weights only exist when cudaHandles->ckGemmEnabled.
   (void)cudaHandles; (void)name; (void)weights; (void)outChannels; (void)inChannels;
-  (void)inputBuf; (void)inStride; (void)outputBuf; (void)outStride; (void)tokens; (void)op;
+  (void)inputBuf; (void)inStride; (void)outputBuf; (void)outStride; (void)tokens; (void)op; (void)attn;
   runHipblas();
 #endif
 }
@@ -2924,6 +2925,11 @@ struct TransformerAttentionBlock {
   OwnedDeviceBuf ropeFreqsBuf;
   int ropeNumPairs;
   int ropeNumKVHeads;
+  // ROCm, combined QKV with RoPE: FP32 cos/sin [numKVHeads][seqLen][numPairs] (one head's worth
+  // with ropeEpilogueHeadStride 0 for fixed RoPE) for the CK GEMM's ATTN_QKV epilogue.
+  OwnedDeviceBuf ropeEpilogueCos;
+  OwnedDeviceBuf ropeEpilogueSin;
+  int ropeEpilogueHeadStride;
 
   static bool shouldCombineQKV(CudaHandles* cudaHandles, const TransformerAttentionDesc* desc, bool useFP16) {
 #if defined(DEBUG_INTERMEDIATE_VALUES)
@@ -2991,7 +2997,8 @@ struct TransformerAttentionBlock {
     ),
     useCombinedQKV(shouldCombineQKV(cudaHandles, desc, useFP16)),
     ropeNumPairs(0),
-    ropeNumKVHeads(0)
+    ropeNumKVHeads(0),
+    ropeEpilogueHeadStride(0)
   {
     if(!useNHWC) {
       throw StringError("Transformer blocks with NCHW layout are not yet supported by the " KATAGO_GPU_BACKEND_NAME " backend");
@@ -3089,6 +3096,27 @@ struct TransformerAttentionBlock {
         CudaUtils::mallocAndCopyToDevice(name + ":ropeCos", cosTableData.data(), (int)cosTableData.size(), ropeCosTable.buf, useFP16);
         CudaUtils::mallocAndCopyToDevice(name + ":ropeSin", sinTableData.data(), (int)sinTableData.size(), ropeSinTable.buf, useFP16);
       }
+#ifdef KATAGO_GPU_HIP
+      if(useCombinedQKV) {
+        // computeRopeCosSin's layout is [heads][pairs][positions], heads only when learnable.
+        const int seqLen = nnXLen * nnYLen;
+        const int tableHeads = learnableRope ? numKVHeads : 1;
+        vector<float> cosTableData;
+        vector<float> sinTableData;
+        desc->computeRopeCosSin(nnXLen, nnYLen, seqLen, cosTableData, sinTableData);
+        vector<float> cosT((size_t)tableHeads * seqLen * ropeNumPairs);
+        vector<float> sinT((size_t)tableHeads * seqLen * ropeNumPairs);
+        for(int h = 0; h < tableHeads; h++)
+          for(int p = 0; p < ropeNumPairs; p++)
+            for(int pos = 0; pos < seqLen; pos++) {
+              cosT[((size_t)h * seqLen + pos) * ropeNumPairs + p] = cosTableData[((size_t)h * ropeNumPairs + p) * seqLen + pos];
+              sinT[((size_t)h * seqLen + pos) * ropeNumPairs + p] = sinTableData[((size_t)h * ropeNumPairs + p) * seqLen + pos];
+            }
+        CudaUtils::mallocAndCopyToDevice(name + ":ropeEpilogueCos", cosT.data(), (int)cosT.size(), ropeEpilogueCos.buf, false);
+        CudaUtils::mallocAndCopyToDevice(name + ":ropeEpilogueSin", sinT.data(), (int)sinT.size(), ropeEpilogueSin.buf, false);
+        ropeEpilogueHeadStride = learnableRope ? seqLen * ropeNumPairs : 0;
+      }
+#endif
     }
   }
 
@@ -3145,6 +3173,33 @@ struct TransformerAttentionBlock {
     const bool fuseRopeIntoDot2Prep = useRope && useDot2Attention && !ckWillBeTried;
     // The combined layout is chosen at construction only for dot2 attention as the sole consumer.
     testAssert(!useCombinedQKV || (useDot2Attention && !ckWillBeTried));
+    RocmAttnRope dot2Rope;
+    if(fuseRopeIntoDot2Prep) {
+      if(learnableRope) {
+        dot2Rope.mode = RocmAttnRope::RECOMPUTE;
+        dot2Rope.freqs = (const float*)ropeFreqsBuf.buf;
+        dot2Rope.nnXLen = nnXLen;
+      }
+      else {
+        dot2Rope.mode = RocmAttnRope::TABLE;
+        dot2Rope.cosTable = (const half*)ropeCosTable.buf;
+        dot2Rope.sinTable = (const half*)ropeSinTable.buf;
+        dot2Rope.learnableTable = false;
+      }
+    }
+    // The dot2 prep's outputs, allocated where first needed. Sized by max batch size like every
+    // transient buffer here, see the comment on qkvBuf.
+    std::unique_ptr<SizedBuf<void*>> dot2KcBuf, dot2VcBuf, dot2PermBuf;
+    auto allocDot2Bufs = [&]() {
+      if(dot2KcBuf != nullptr)
+        return;
+      const size_t kvBytes = rocmDot2AttentionKVBytes(scratch->maxBatchSize, seqLen, numKVHeads, qHeadDim);
+      dot2KcBuf = std::make_unique<SizedBuf<void*>>(scratch->allocator, kvBytes);
+      dot2VcBuf = std::make_unique<SizedBuf<void*>>(scratch->allocator, kvBytes);
+      dot2PermBuf = std::make_unique<SizedBuf<void*>>(scratch->allocator, rocmDot2AttentionPermBytes(scratch->maxBatchSize, seqLen));
+    };
+    // Set when the QKV GEMM has already done the prep's work (RocmCkGemmOp::ATTN_QKV).
+    bool dot2Prepped = false;
 #else
     const bool fuseRopeIntoDot2Prep = false;
 #endif
@@ -3166,6 +3221,15 @@ struct TransformerAttentionBlock {
     // the RoPE and mma attention kernels.
     int qStrideElts;
     int kvStrideElts;
+#ifdef KATAGO_GPU_HIP
+    auto runDot2Prep = [&]() {
+      allocDot2Bufs();
+      rocmDot2AttentionPrep(
+        (half*)qPtr, (const half*)kPtr, (const half*)vPtr, (const half*)maskBuf,
+        (half*)dot2KcBuf->buf, (half*)dot2VcBuf->buf, (short*)dot2PermBuf->buf,
+        batchSize, seqLen, numHeads, numKVHeads, qHeadDim, qStrideElts, kvStrideElts, dot2Rope, cudaHandles->stream);
+    };
+#endif
     if(useCombinedQKV) {
       // One combined GEMM writes an interleaved [tokens, q|k|v] buffer, and Q/K/V are interior
       // column slices read via the combined row stride. FP16-only by construction.
@@ -3186,12 +3250,43 @@ struct TransformerAttentionBlock {
         );
       };
 #ifdef KATAGO_GPU_HIP
-      if(qkvCombinedOutMajorWeights.buf != nullptr)
-        rocmTokenGemmCkOrHipblas(
-          cudaHandles, name, qkvCombinedOutMajorWeights.buf, combinedN, inChannels,
-          trunkScratchBuf, inChannels, qkvBuf.buf, combinedN, matBatchSize, RocmCkGemmOp::SET, runBlas);
-      else
+      if(qkvCombinedOutMajorWeights.buf != nullptr) {
+        if(maskBuf == NULL) {
+          // Exact boards: the GEMM epilogue does the prep's work too, or hipBLAS and the prep kernel.
+          allocDot2Bufs();
+          RocmCkAttnQKVOut attnOut;
+          attnOut.kc = (half*)dot2KcBuf->buf;
+          attnOut.vc = (half*)dot2VcBuf->buf;
+          attnOut.perm = (short*)dot2PermBuf->buf;
+          if(useRope) {
+            attnOut.ropeCos = (const float*)ropeEpilogueCos.buf;
+            attnOut.ropeSin = (const float*)ropeEpilogueSin.buf;
+            attnOut.ropeHeadStride = ropeEpilogueHeadStride;
+          }
+          attnOut.seqLen = seqLen;
+          attnOut.numHeads = numHeads;
+          attnOut.numKVHeads = numKVHeads;
+          attnOut.headDim = qHeadDim;
+          attnOut.kScale = rocmDot2AttentionKScale(qHeadDim);
+          auto runBlasAndPrep = [&]() {
+            runBlas();
+            runDot2Prep();
+          };
+          rocmTokenGemmCkOrHipblas(
+            cudaHandles, name, qkvCombinedOutMajorWeights.buf, combinedN, inChannels,
+            trunkScratchBuf, inChannels, qkvBuf.buf, combinedN, matBatchSize, RocmCkGemmOp::ATTN_QKV, runBlasAndPrep,
+            &attnOut);
+          dot2Prepped = true;
+        }
+        else {
+          rocmTokenGemmCkOrHipblas(
+            cudaHandles, name, qkvCombinedOutMajorWeights.buf, combinedN, inChannels,
+            trunkScratchBuf, inChannels, qkvBuf.buf, combinedN, matBatchSize, RocmCkGemmOp::SET, runBlas);
+        }
+      }
+      else {
         runBlas();
+      }
 #else
       runBlas();
 #endif
@@ -3539,31 +3634,10 @@ struct TransformerAttentionBlock {
 #endif
     // dot2 attention (see useDot2Attention above), when the CK path was not taken or failed.
     if(!usedSDPA && useDot2Attention) {
-      RocmAttnRope rope;
-      if(fuseRopeIntoDot2Prep) {
-        if(learnableRope) {
-          rope.mode = RocmAttnRope::RECOMPUTE;
-          rope.freqs = (const float*)ropeFreqsBuf.buf;
-          rope.nnXLen = nnXLen;
-        }
-        else {
-          rope.mode = RocmAttnRope::TABLE;
-          rope.cosTable = (const half*)ropeCosTable.buf;
-          rope.sinTable = (const half*)ropeSinTable.buf;
-          rope.learnableTable = false;
-        }
-      }
-      // Sized by max batch size like every transient buffer here, see the comment on qkvBuf.
-      const size_t kvBytes = rocmDot2AttentionKVBytes(scratch->maxBatchSize, seqLen, numKVHeads, qHeadDim);
-      SizedBuf<void*> kcBuf(scratch->allocator, kvBytes);
-      SizedBuf<void*> vcBuf(scratch->allocator, kvBytes);
-      SizedBuf<void*> permBuf(scratch->allocator, rocmDot2AttentionPermBytes(scratch->maxBatchSize, seqLen));
-      rocmDot2AttentionPrep(
-        (half*)qPtr, (const half*)kPtr, (const half*)vPtr, (const half*)maskBuf,
-        (half*)kcBuf.buf, (half*)vcBuf.buf, (short*)permBuf.buf,
-        batchSize, seqLen, numHeads, numKVHeads, qHeadDim, qStrideElts, kvStrideElts, rope, cudaHandles->stream);
+      if(!dot2Prepped)
+        runDot2Prep();
       rocmDot2Attention(
-        (const half*)qPtr, (const half*)kcBuf.buf, (const half*)vcBuf.buf, (const short*)permBuf.buf,
+        (const half*)qPtr, (const half*)dot2KcBuf->buf, (const half*)dot2VcBuf->buf, (const short*)dot2PermBuf->buf,
         (half*)attnOutBuf.buf, batchSize, seqLen, numHeads, numKVHeads, qHeadDim, qStrideElts,
         cudaHandles->numMultiprocessors, cudaHandles->waveSize, cudaHandles->stream);
       CUDA_ERR(name.c_str(), hipPeekAtLastError());

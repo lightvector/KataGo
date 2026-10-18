@@ -96,6 +96,9 @@ size_t rocmDot2AttentionPermBytes(int batchSize, int seqLen) {
   // Per batch element: seqLen positions followed by the on-board count, padded to 4 bytes.
   return (size_t)batchSize * ((seqLen + 2) & ~1) * sizeof(short);
 }
+float rocmDot2AttentionKScale(int headDim) {
+  return 1.4426950408889634f / sqrtf((float)headDim);
+}
 static __host__ __device__ inline int rkPermStride(int seqLen) { return (seqLen + 2) & ~1; }
 
 // Block-wide ordered partition of the positions of batch element n: on-board positions in order
@@ -482,8 +485,7 @@ void rocmDot2AttentionPrep(
   dim3 grid(numKVHeads, batchSize);
   size_t shm = ((size_t)seqLen * sizeof(short) + 15) / 16 * 16;
   uint32_t* vcw = (uint32_t*)vc;
-  // Softmax scale and the log2(e) of computing exp as exp2, folded into K.
-  const float kScale = 1.4426950408889634f / sqrtf((float)headDim);
+  const float kScale = rocmDot2AttentionKScale(headDim);
 #define RK_PREP_LAUNCH(DIM, MODE) \
   rkAttnPrepKernel<DIM, NT, MODE><<<grid, NT, shm, stream>>>( \
     q, k, v, mask, kc, vcw, perm, seqLen, numHeads, numKVHeads, qStride, kvStride, kScale, \
