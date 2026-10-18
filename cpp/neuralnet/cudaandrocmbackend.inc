@@ -696,7 +696,7 @@ struct CudaHandles {
   // hipBLAS), chosen from timings of the real calls, see rocmTokenGemmCkOrHipblas. Only touched by
   // this handle's server thread.
   struct CkGemmChoice {
-    // hipBLAS (-1) and the CK instances supporting the problem.
+    // hipBLAS (-1) where it competes, then the CK instances supporting the problem.
     std::vector<int> candidates;
     // While undecided, the start and stop events of each timed call, the calls rotating through
     // the candidates.
@@ -811,11 +811,14 @@ static void rocmTokenGemmCkOrHipblas(
   if(!choice.decided) {
     cudaHandles->ckGemmTuningActive = true;
     if(choice.candidates.empty()) {
-      choice.candidates.push_back(-1);
       for(int i = 0; i < rocmCkGemmNumInstances(); i++) {
         if(rocmCkGemmSupports(i, op, tokens, outChannels, inChannels, inStride, inChannels, outStride))
           choice.candidates.push_back(i);
       }
+      // hipBLAS competes for plain GEMMs. For the custom-epilogue ops it also runs the kernels the op
+      // folds in, and it measured slowest on every shape tried, so it only runs if CK cannot.
+      if(choice.candidates.empty() || op == RocmCkGemmOp::SET || op == RocmCkGemmOp::ADD)
+        choice.candidates.insert(choice.candidates.begin(), -1);
     }
     const size_t numTaken = choice.sampleEvents.size() / 2;
     bool samplesReady = false;
@@ -837,8 +840,8 @@ static void rocmTokenGemmCkOrHipblas(
       CUDA_ERR(name.c_str(), hipEventRecord(stop, cudaHandles->stream));
       return;
     }
-    // The candidate with the best (fastest) sample wins, ties going to hipBLAS, the first
-    // candidate. Every sample has completed: the stream ran them in order.
+    // The candidate with the best (fastest) sample wins, ties going to the first candidate (hipBLAS
+    // where it competes). Every sample has completed: the stream ran them in order.
     vector<float> bestMs(choice.candidates.size(), 1e30f);
     for(size_t s = 0; s < numTaken; s++) {
       float ms = 0.0f;
