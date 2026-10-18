@@ -764,9 +764,9 @@ struct CudaHandles {
 //FP16 GEMM over tokens on the CK DPP kernels (see rocmckgemm.h): the product
 //  p[t][o] = sum_i in[t][i] (row stride inStride) * weights[o][i]
 //with weights out-major, [outC][inC] row-major, and FP32 accumulation, goes to out (row stride
-//outStride) as op says (RocmCkGemmOp, with attn for ATTN_QKV). runHipblas must compute the same
-//through hipBLAS (from the layer's in-major weights) and whatever kernels the op folds in. Which of
-//the two (and which CK instance) is fastest per problem shape is decided by
+//outStride) as op says (RocmCkGemmOp, with params for the custom-epilogue ops). runHipblas must
+//compute the same through hipBLAS (from the layer's in-major weights) and whatever kernels the op
+//folds in. Which of the two (and which CK instance) is fastest per problem shape is decided by
 //timing the real calls: the calls of each shape rotate through the candidates, each timed with
 //events, until every candidate has CK_GEMM_SAMPLES timings and the last one has completed (polled,
 //never waited for); the candidate with the best timing runs from then on. Timing in place rather
@@ -789,7 +789,7 @@ static void rocmTokenGemmCkOrHipblas(
   int tokens,
   RocmCkGemmOp op,
   RunHipblas runHipblas,
-  const RocmCkAttnQKVOut* attn = nullptr
+  const RocmCkGemmEpilogueParams* params = nullptr
 ) {
 #if KATAGO_ROCM_HAS_CK_GEMM
   constexpr int CK_GEMM_SAMPLES = 4;
@@ -801,10 +801,12 @@ static void rocmTokenGemmCkOrHipblas(
     rocmCkGemmRun(
       instance, op,
       (const half*)inputBuf, inStride, (const half*)weights, inChannels, (half*)outputBuf, outStride,
-      tokens, outChannels, inChannels, cudaHandles->stream, attn);
+      tokens, outChannels, inChannels, cudaHandles->stream, params);
     CUDA_ERR(name.c_str(), hipPeekAtLastError());
   };
-  const std::array<int,7> key = {tokens, outChannels, inChannels, inStride, inChannels, outStride, (int)op};
+  // The input-row RMSNorm changes the cost, so it is part of the problem.
+  const int opKey = (int)op | (params != nullptr && params->rmsRowSumSq != nullptr ? 0x100 : 0);
+  const std::array<int,7> key = {tokens, outChannels, inChannels, inStride, inChannels, outStride, opKey};
   CudaHandles::CkGemmChoice& choice = cudaHandles->ckGemmChoices[key];
   if(!choice.decided) {
     cudaHandles->ckGemmTuningActive = true;
@@ -859,7 +861,7 @@ static void rocmTokenGemmCkOrHipblas(
 #else
   // Never called without CK: the out-major weights only exist when cudaHandles->ckGemmEnabled.
   (void)cudaHandles; (void)name; (void)weights; (void)outChannels; (void)inChannels;
-  (void)inputBuf; (void)inStride; (void)outputBuf; (void)outStride; (void)tokens; (void)op; (void)attn;
+  (void)inputBuf; (void)inStride; (void)outputBuf; (void)outStride; (void)tokens; (void)op; (void)params;
   runHipblas();
 #endif
 }
@@ -2075,7 +2077,9 @@ struct MatMulLayer {
   }
 
   //If accumulate is true, adds the matmul result into outputBuf (GEMM beta=1) instead of
-  //overwriting it, letting a residual add fuse into the GEMM epilogue.
+  //overwriting it, letting a residual add fuse into the GEMM epilogue. ROCm FP16 only: with
+  //accumulate, rowSumSqOut can receive the sums of squares of the updated output rows (see
+  //TrunkRowSumSq).
   void apply(
     CudaHandles* cudaHandles,
     ScratchBuffers* scratch,
@@ -2084,13 +2088,16 @@ struct MatMulLayer {
     void* outputBuf,
     void* workspaceBuf,
     size_t workspaceBytes,
-    bool accumulate = false
+    bool accumulate = false,
+    float* rowSumSqOut = nullptr
   ) const {
     (void)workspaceBuf;
     (void)workspaceBytes;
     assert(inChannels > 0 && outChannels > 0);
+    testAssert(rowSumSqOut == nullptr || accumulate);
 
     if(!usingFP16) {
+      testAssert(rowSumSqOut == nullptr);
       const float alpha = 1.0f;
       const float beta = accumulate ? 1.0f : 0.0f;
       CUBLAS_ERR(name.c_str(),cublasSgemm(
@@ -2133,17 +2140,31 @@ struct MatMulLayer {
           HIPBLAS_GEMM_DEFAULT
         ));
       };
-      if(matBufOutMajor.buf != nullptr)
+      auto runHipblasAndRowSumSq = [&]() {
+        runHipblas();
+        if(rowSumSqOut != nullptr)
+          rocmRowSumSq((const half*)outputBuf, rowSumSqOut, batchSize, outChannels, cudaHandles->stream);
+      };
+      if(matBufOutMajor.buf != nullptr && rowSumSqOut != nullptr) {
+        RocmCkGemmEpilogueParams params;
+        params.rowSumSqOut = rowSumSqOut;
+        rocmTokenGemmCkOrHipblas(
+          cudaHandles, name, matBufOutMajor.buf, outChannels, inChannels,
+          inputBuf, inChannels, outputBuf, outChannels, batchSize, RocmCkGemmOp::ADD_ROWSS, runHipblasAndRowSumSq,
+          &params);
+      }
+      else if(matBufOutMajor.buf != nullptr)
         rocmTokenGemmCkOrHipblas(
           cudaHandles, name, matBufOutMajor.buf, outChannels, inChannels,
           inputBuf, inChannels, outputBuf, outChannels, batchSize, accumulate ? RocmCkGemmOp::ADD : RocmCkGemmOp::SET,
           runHipblas);
       else
-        runHipblas();
+        runHipblasAndRowSumSq();
 #else
       //CUDA, or hipBLAS older than 2.0 (below ROCm 6.0, itself below the minimum Compiling.md
       //documents). There hipblasGemmEx has no spelling that takes hipblasComputeType_t at all, so
       //keep the FP16-compute path: correct, just less accurate and slower.
+      testAssert(rowSumSqOut == nullptr);
       const cublas_half_t* alpha = (const cublas_half_t*)scratch->oneBuf;
       const cublas_half_t* beta = (const cublas_half_t*)(accumulate ? scratch->oneBuf : scratch->zeroBuf);
       CUBLAS_ERR(name.c_str(),cublasHgemm(
@@ -2687,6 +2708,16 @@ struct NestedBottleneckResidualBlock {
 
 //------------------------------------------------------------------------------
 
+// ROCm, exact boards: the sums of squares of each trunk row over each 32 channels (the
+// [tokens][channels / 32] layout of RocmCkGemmOp::ADD_ROWSS), written by the GEMM that last added
+// into the trunk, so that the next transformer block's CK GEMM can apply the pre-norm itself
+// (RocmCkGemmEpilogueParams::rmsRowSumSq) without an RMSNorm kernel. BlockStack::apply owns it and
+// clears valid before any other block writes the trunk.
+struct TrunkRowSumSq {
+  float* buf = nullptr;
+  bool valid = false;
+};
+
 // Lightweight RMSNorm used inside transformer blocks (weight only, no bias, no spatial modes)
 struct TransformerRMSNormLayer {
   const string name;
@@ -2700,10 +2731,13 @@ struct TransformerRMSNormLayer {
   TransformerRMSNormLayer(const TransformerRMSNormLayer&) = delete;
   TransformerRMSNormLayer& operator=(const TransformerRMSNormLayer&) = delete;
 
+  // With unitGain, normalizes without the gain, which the consumer has folded into its weights
+  // (ROCm, see the foldsPreLNGain of the transformer blocks).
   TransformerRMSNormLayer(
     CudaHandles* cudaHandles,
     const TransformerRMSNormDesc* desc,
-    bool useFP16
+    bool useFP16,
+    bool unitGain = false
   ) :
     name(desc->name),
     numChannels(desc->numChannels),
@@ -2712,7 +2746,10 @@ struct TransformerRMSNormLayer {
   {
     (void)cudaHandles;
     testAssert((int)desc->weight.size() == numChannels);
-    CudaUtils::mallocAndCopyToDevice(name, desc->weight, weightBuf.buf, useFP16);
+    if(unitGain)
+      CudaUtils::mallocAndCopyToDevice(name, vector<float>(numChannels, 1.0f), weightBuf.buf, useFP16);
+    else
+      CudaUtils::mallocAndCopyToDevice(name, desc->weight, weightBuf.buf, useFP16);
     // Allocate a zero buffer for beta (TransformerRMSNorm has no bias)
     vector<float> zeros(numChannels, 0.0f);
     CudaUtils::mallocAndCopyToDevice(name + ":zeroBeta", zeros, zeroBetaBuf.buf, useFP16);
@@ -2963,6 +3000,18 @@ struct TransformerAttentionBlock {
 #endif
   }
 
+  // ROCm: with the combined QKV layout, preLN's gain is folded into the QKV weights, and preLN, where
+  // it still runs, normalizes with a unit gain: on exact boards the CK GEMM normalizes its input rows
+  // itself (RocmCkGemmEpilogueParams::rmsNormInput), replacing the RMSNorm kernel.
+  static bool foldsPreLNGain(CudaHandles* cudaHandles, const TransformerAttentionDesc* desc, bool useFP16) {
+#ifdef KATAGO_GPU_HIP
+    return shouldCombineQKV(cudaHandles, desc, useFP16);
+#else
+    (void)cudaHandles; (void)desc; (void)useFP16;
+    return false;
+#endif
+  }
+
   TransformerAttentionBlock() = delete;
   TransformerAttentionBlock(const TransformerAttentionBlock&) = delete;
   TransformerAttentionBlock& operator=(const TransformerAttentionBlock&) = delete;
@@ -2987,7 +3036,7 @@ struct TransformerAttentionBlock {
     nnYLen(nnY),
     usingFP16(useFP16),
     usingNHWC(useNHWC),
-    preLN(cudaHandles, &desc->preLN, useFP16),
+    preLN(cudaHandles, &desc->preLN, useFP16, foldsPreLNGain(cudaHandles, desc, useFP16)),
     outProj(cudaHandles, &desc->outProj, useFP16, true),
     sameQKVShapes(
       desc->qProj.inChannels == desc->kProj.inChannels &&
@@ -3050,6 +3099,11 @@ struct TransformerAttentionBlock {
         std::copy(
           desc->vProj.weights.begin() + (size_t)i * vTot, desc->vProj.weights.begin() + (size_t)(i+1) * vTot,
           packed.begin() + i * combinedN + qTot + kTot);
+      }
+      if(foldsPreLNGain(cudaHandles, desc, useFP16)) {
+        for(int i = 0; i < inChannels; i++)
+          for(size_t o = 0; o < combinedN; o++)
+            packed[(size_t)i * combinedN + o] *= desc->preLN.weight[i];
       }
       qkvPackedWeights = mallocAndCopyToDeviceMaybeShared(
         name + ":qkvCombined",
@@ -3133,6 +3187,8 @@ struct TransformerAttentionBlock {
   // between consecutive transformer blocks (see BlockStack::apply): a non-NULL *pendingTrunkDelta
   // on entry is added into trunkBuf fused with the pre-norm, and on exit this block's own
   // masked residual delta is left pending in *pendingTrunkDelta instead of being applied.
+  // trunkRowSumSq, if non-NULL (ROCm, exact boards), carries the trunk's row statistics between
+  // transformer blocks, see TrunkRowSumSq.
   void apply(
     CudaHandles* cudaHandles,
     ScratchBuffers* scratch,
@@ -3143,7 +3199,8 @@ struct TransformerAttentionBlock {
     float* maskSumBuf,
     void* workspaceBuf,
     size_t workspaceBytes,
-    void** pendingTrunkDelta = NULL
+    void** pendingTrunkDelta = NULL,
+    TrunkRowSumSq* trunkRowSumSq = NULL
   ) const {
     (void)maskSumBuf;
 
@@ -3154,7 +3211,25 @@ struct TransformerAttentionBlock {
 
     // NHWC: trunk is [N, XY, C]. RMSNorm + mask zeroing, with any deferred residual add fused in.
     const void* pendingDeltaIn = (pendingTrunkDelta != NULL) ? *pendingTrunkDelta : NULL;
-    preLN.apply(cudaHandles, batchSize, seqLen, trunkBuf, trunkScratchBuf, maskBuf, pendingDeltaIn);
+#ifdef KATAGO_GPU_HIP
+    // Exact boards with the combined layout: the QKV GEMM applies preLN itself from the trunk's row
+    // statistics (see foldsPreLNGain and TrunkRowSumSq), unless its hipBLAS candidate runs, which
+    // applies preLN first.
+    const bool preLNInQKVGemm =
+      useCombinedQKV && maskBuf == NULL && pendingDeltaIn == NULL && trunkRowSumSq != NULL && inChannels % 32 == 0;
+    if(preLNInQKVGemm && !trunkRowSumSq->valid) {
+      rocmRowSumSq((const half*)trunkBuf, trunkRowSumSq->buf, batchSize * seqLen, inChannels, cudaHandles->stream);
+      trunkRowSumSq->valid = true;
+    }
+#else
+    const bool preLNInQKVGemm = false;
+    (void)trunkRowSumSq;
+#endif
+    auto runPreLN = [&]() {
+      preLN.apply(cudaHandles, batchSize, seqLen, trunkBuf, trunkScratchBuf, maskBuf, pendingDeltaIn);
+    };
+    if(!preLNInQKVGemm)
+      runPreLN();
     if(pendingTrunkDelta != NULL)
       *pendingTrunkDelta = NULL;
 
@@ -3252,9 +3327,13 @@ struct TransformerAttentionBlock {
 #ifdef KATAGO_GPU_HIP
       if(qkvCombinedOutMajorWeights.buf != nullptr) {
         if(maskBuf == NULL) {
-          // Exact boards: the GEMM epilogue does the prep's work too, or hipBLAS and the prep kernel.
+          // Exact boards: the GEMM epilogue does the prep's work too (and preLN's, see preLNInQKVGemm),
+          // or the hipBLAS candidate runs hipBLAS and those kernels.
           allocDot2Bufs();
-          RocmCkAttnQKVOut attnOut;
+          RocmCkGemmEpilogueParams params;
+          params.rmsRowSumSq = preLNInQKVGemm ? trunkRowSumSq->buf : nullptr;
+          params.rmsEpsilon = preLN.epsilon;
+          RocmCkAttnQKVOut& attnOut = params.attn;
           attnOut.kc = (half*)dot2KcBuf->buf;
           attnOut.vc = (half*)dot2VcBuf->buf;
           attnOut.perm = (short*)dot2PermBuf->buf;
@@ -3269,13 +3348,15 @@ struct TransformerAttentionBlock {
           attnOut.headDim = qHeadDim;
           attnOut.kScale = rocmDot2AttentionKScale(qHeadDim);
           auto runBlasAndPrep = [&]() {
+            if(preLNInQKVGemm)
+              runPreLN();
             runBlas();
             runDot2Prep();
           };
           rocmTokenGemmCkOrHipblas(
             cudaHandles, name, qkvCombinedOutMajorWeights.buf, combinedN, inChannels,
-            trunkScratchBuf, inChannels, qkvBuf.buf, combinedN, matBatchSize, RocmCkGemmOp::ATTN_QKV, runBlasAndPrep,
-            &attnOut);
+            preLNInQKVGemm ? trunkBuf : trunkScratchBuf, inChannels, qkvBuf.buf, combinedN, matBatchSize,
+            RocmCkGemmOp::ATTN_QKV, runBlasAndPrep, &params);
           dot2Prepped = true;
         }
         else {
@@ -3678,7 +3759,12 @@ struct TransformerAttentionBlock {
     // which then propagates into on-board results. FP32 cannot realistically overflow but takes
     // the same masked path so both precisions behave identically.
     if(maskBuf == NULL) {
-      outProj.apply(cudaHandles, scratch, matBatchSize, attnOutBuf.buf, trunkBuf, workspaceBuf, workspaceBytes, true);
+      // With trunkRowSumSq, also leave the updated trunk's row statistics for the next block.
+      outProj.apply(
+        cudaHandles, scratch, matBatchSize, attnOutBuf.buf, trunkBuf, workspaceBuf, workspaceBytes, true,
+        trunkRowSumSq != NULL ? trunkRowSumSq->buf : nullptr);
+      if(trunkRowSumSq != NULL)
+        trunkRowSumSq->valid = true;
       CUDA_ERR(name.c_str(), cudaPeekAtLastError());
     }
     else {
@@ -3739,6 +3825,19 @@ struct TransformerFFNBlock {
   // result directly. It competes with the unfused hipBLAS path (see rocmTokenGemmCkOrHipblas).
   SharedDeviceBuf ffnSwiGLUWeights;
 
+  // ROCm: whether ffnSwiGLUWeights exist. Then preLN's gain is folded into the linear1 and gate
+  // weights, and preLN, where it still runs, normalizes with a unit gain: on exact boards the CK
+  // GEMM normalizes its input rows itself (RocmCkGemmEpilogueParams::rmsNormInput), replacing the
+  // RMSNorm kernel.
+  static bool foldsPreLNGain(CudaHandles* cudaHandles, const TransformerFFNDesc* desc, bool useFP16) {
+#if defined(KATAGO_GPU_HIP) && !defined(DEBUG_INTERMEDIATE_VALUES)
+    return useFP16 && cudaHandles->ckGemmEnabled && desc->ffnChannels % 8 == 0 && desc->numChannels % 8 == 0;
+#else
+    (void)cudaHandles; (void)desc; (void)useFP16;
+    return false;
+#endif
+  }
+
   TransformerFFNBlock() = delete;
   TransformerFFNBlock(const TransformerFFNBlock&) = delete;
   TransformerFFNBlock& operator=(const TransformerFFNBlock&) = delete;
@@ -3759,7 +3858,7 @@ struct TransformerFFNBlock {
     nnYLen(nnY),
     usingFP16(useFP16),
     usingNHWC(useNHWC),
-    preLN(cudaHandles, &desc->preLN, useFP16),
+    preLN(cudaHandles, &desc->preLN, useFP16, foldsPreLNGain(cudaHandles, desc, useFP16)),
     linear2(cudaHandles, &desc->linear2, useFP16, true)
   {
     if(!useSwiGLU) {
@@ -3813,25 +3912,33 @@ struct TransformerFFNBlock {
       packed.reserve(desc->linear1.weights.size() * 2);
       packed.insert(packed.end(), desc->linear1.weights.begin(), desc->linear1.weights.end());
       packed.insert(packed.end(), desc->linearGate.weights.begin(), desc->linearGate.weights.end());
+      const bool foldGain = foldsPreLNGain(cudaHandles, desc, useFP16);
+      if(foldGain) {
+        // Each of the two [numChannels][ffnChannels] halves: input channel i scales by the gain.
+        for(size_t half = 0; half < 2; half++)
+          for(int i = 0; i < numChannels; i++)
+            for(int o = 0; o < ffnChannels; o++)
+              packed[(half * numChannels + i) * ffnChannels + o] *= desc->preLN.weight[i];
+      }
       ffnPackedWeights = mallocAndCopyToDeviceMaybeShared(
         name + ":ffnPacked",
         [&](void*& b){ CudaUtils::mallocAndCopyToDevice(name + ":ffnPacked", packed, b, useFP16); },
         desc, SharedWeightsKind::FFN_PACKED, useFP16, cudaHandles->shareModelWeights);
-#if defined(KATAGO_GPU_HIP) && !defined(DEBUG_INTERMEDIATE_VALUES)
-      if(useFP16 && cudaHandles->ckGemmEnabled && ffnChannels % 8 == 0 && numChannels % 8 == 0) {
-        const vector<float> linear1OutMajor = transposeInMajorWeights(desc->linear1.weights, numChannels, ffnChannels);
-        const vector<float> gateOutMajor = transposeInMajorWeights(desc->linearGate.weights, numChannels, ffnChannels);
+      if(foldGain) {
+        // Out-major, linear1 and gate rows interleaved: row 2c is linear1's channel c, row 2c+1 the gate's.
+        const size_t gateOffset = (size_t)numChannels * ffnChannels;
         vector<float> interleaved((size_t)2 * ffnChannels * numChannels);
         for(int c = 0; c < ffnChannels; c++) {
-          std::copy_n(&linear1OutMajor[(size_t)c * numChannels], numChannels, &interleaved[(size_t)(2 * c) * numChannels]);
-          std::copy_n(&gateOutMajor[(size_t)c * numChannels], numChannels, &interleaved[(size_t)(2 * c + 1) * numChannels]);
+          for(int i = 0; i < numChannels; i++) {
+            interleaved[(size_t)(2 * c) * numChannels + i] = packed[(size_t)i * ffnChannels + c];
+            interleaved[(size_t)(2 * c + 1) * numChannels + i] = packed[gateOffset + (size_t)i * ffnChannels + c];
+          }
         }
         ffnSwiGLUWeights = mallocAndCopyToDeviceMaybeShared(
           name + ":ffnSwiGLU",
           [&](void*& b){ CudaUtils::mallocAndCopyToDevice(name + ":ffnSwiGLU", interleaved, b, useFP16); },
           desc, SharedWeightsKind::FFN_SWIGLU_OUT_MAJOR, useFP16, cudaHandles->shareModelWeights);
       }
-#endif
     }
   }
 
@@ -3847,7 +3954,7 @@ struct TransformerFFNBlock {
     return 0;
   }
 
-  // pendingTrunkDelta: see TransformerAttentionBlock::apply.
+  // pendingTrunkDelta, trunkRowSumSq: see TransformerAttentionBlock::apply.
   void apply(
     CudaHandles* cudaHandles,
     ScratchBuffers* scratch,
@@ -3858,16 +3965,32 @@ struct TransformerFFNBlock {
     float* maskSumBuf,
     void* workspaceBuf,
     size_t workspaceBytes,
-    void** pendingTrunkDelta = NULL
+    void** pendingTrunkDelta = NULL,
+    TrunkRowSumSq* trunkRowSumSq = NULL
   ) const {
     (void)maskSumBuf;
 
     int seqLen = nnXLen * nnYLen;
     int matBatchSize = batchSize * seqLen;
 
-    // Step 1: RMSNorm, with any deferred residual add fused in.
+    // Step 1: RMSNorm, with any deferred residual add fused in. On exact boards with the CK SwiGLU
+    // GEMM, that GEMM applies it itself from the trunk's row statistics (see foldsPreLNGain and
+    // TrunkRowSumSq), unless its hipBLAS candidate runs, which applies preLN first.
     const void* pendingDeltaIn = (pendingTrunkDelta != NULL) ? *pendingTrunkDelta : NULL;
-    preLN.apply(cudaHandles, batchSize, seqLen, trunkBuf, trunkScratchBuf, maskBuf, pendingDeltaIn);
+    const bool preLNInFFNGemm =
+      ffnSwiGLUWeights.buf != nullptr && maskBuf == NULL && pendingDeltaIn == NULL && trunkRowSumSq != NULL &&
+      numChannels % 32 == 0;
+#ifdef KATAGO_GPU_HIP
+    if(preLNInFFNGemm && !trunkRowSumSq->valid) {
+      rocmRowSumSq((const half*)trunkBuf, trunkRowSumSq->buf, matBatchSize, numChannels, cudaHandles->stream);
+      trunkRowSumSq->valid = true;
+    }
+#endif
+    auto runPreLN = [&]() {
+      preLN.apply(cudaHandles, batchSize, seqLen, trunkBuf, trunkScratchBuf, maskBuf, pendingDeltaIn);
+    };
+    if(!preLNInFFNGemm)
+      runPreLN();
     if(pendingTrunkDelta != NULL)
       *pendingTrunkDelta = NULL;
 
@@ -3923,9 +4046,18 @@ struct TransformerFFNBlock {
     };
 #ifdef KATAGO_GPU_HIP
     if(ffnSwiGLUWeights.buf != nullptr) {
+      RocmCkGemmEpilogueParams params;
+      params.rmsRowSumSq = preLNInFFNGemm ? trunkRowSumSq->buf : nullptr;
+      params.rmsEpsilon = preLN.epsilon;
+      auto runPreLNAndUnfused = [&]() {
+        if(preLNInFFNGemm)
+          runPreLN();
+        runUnfused();
+      };
       rocmTokenGemmCkOrHipblas(
         cudaHandles, name, ffnSwiGLUWeights.buf, 2 * ffnChannels, numChannels,
-        trunkScratchBuf, numChannels, ffnBuf.buf, ffnChannels, matBatchSize, RocmCkGemmOp::SWIGLU, runUnfused);
+        preLNInFFNGemm ? trunkBuf : trunkScratchBuf, numChannels, ffnBuf.buf, ffnChannels, matBatchSize,
+        RocmCkGemmOp::SWIGLU, runPreLNAndUnfused, &params);
     }
     else
 #endif
@@ -3940,7 +4072,12 @@ struct TransformerFFNBlock {
     // Same masking logic as the attention block's output projection: fuse the residual into the
     // GEMM only when there is no mask.
     if(maskBuf == NULL) {
-      linear2.apply(cudaHandles, scratch, matBatchSize, ffnBuf.buf, trunkBuf, workspaceBuf, workspaceBytes, true);
+      // With trunkRowSumSq, also leave the updated trunk's row statistics for the next block.
+      linear2.apply(
+        cudaHandles, scratch, matBatchSize, ffnBuf.buf, trunkBuf, workspaceBuf, workspaceBytes, true,
+        trunkRowSumSq != NULL ? trunkRowSumSq->buf : nullptr);
+      if(trunkRowSumSq != NULL)
+        trunkRowSumSq->valid = true;
       CUDA_ERR(name.c_str(), cudaPeekAtLastError());
     }
     else {
@@ -4142,6 +4279,16 @@ void BlockStack::apply(
   // trunk, so disable it entirely when debug printing is compiled in.
   pendingDeltaArg = NULL;
 #endif
+  // ROCm, exact boards: see TrunkRowSumSq. Stays valid only across transformer blocks.
+  TrunkRowSumSq trunkRowSumSq;
+  std::unique_ptr<SizedBuf<void*>> trunkRowSumSqBuf;
+#if defined(KATAGO_GPU_HIP) && !defined(DEBUG_INTERMEDIATE_VALUES)
+  if(usingFP16 && maskBuf == NULL && cudaHandles->ckGemmEnabled && trunkNumChannels % 32 == 0) {
+    trunkRowSumSqBuf = std::make_unique<SizedBuf<void*>>(scratch->allocator, scratch->getBufSizeXYFloat(trunkNumChannels / 32));
+    trunkRowSumSq.buf = (float*)trunkRowSumSqBuf->buf;
+  }
+#endif
+  TrunkRowSumSq* trunkRowSumSqArg = trunkRowSumSq.buf != nullptr ? &trunkRowSumSq : NULL;
 
   for(int i = 0; i<blocks.size(); i++) {
 #ifdef DEBUG_INTERMEDIATE_VALUES
@@ -4150,6 +4297,7 @@ void BlockStack::apply(
 
     if(blocks[i].first == ORDINARY_BLOCK_KIND) {
       flushPendingDelta();
+      trunkRowSumSq.valid = false;
       ResidualBlock* block = (ResidualBlock*)blocks[i].second.get();
       block->apply(
         cudaHandles,
@@ -4164,6 +4312,7 @@ void BlockStack::apply(
     }
     else if(blocks[i].first == GLOBAL_POOLING_BLOCK_KIND) {
       flushPendingDelta();
+      trunkRowSumSq.valid = false;
       GlobalPoolingResidualBlock* block = (GlobalPoolingResidualBlock*)blocks[i].second.get();
       block->apply(
         cudaHandles,
@@ -4179,6 +4328,7 @@ void BlockStack::apply(
     }
     else if(blocks[i].first == NESTED_BOTTLENECK_BLOCK_KIND) {
       flushPendingDelta();
+      trunkRowSumSq.valid = false;
       NestedBottleneckResidualBlock* block = (NestedBottleneckResidualBlock*)blocks[i].second.get();
       block->apply(
         cudaHandles,
@@ -4204,7 +4354,8 @@ void BlockStack::apply(
         maskSumBuf,
         workspaceBuf,
         workspaceBytes,
-        pendingDeltaArg
+        pendingDeltaArg,
+        trunkRowSumSqArg
       );
     }
     else if(blocks[i].first == TRANSFORMER_FFN_BLOCK_KIND) {
@@ -4219,7 +4370,8 @@ void BlockStack::apply(
         maskSumBuf,
         workspaceBuf,
         workspaceBytes,
-        pendingDeltaArg
+        pendingDeltaArg,
+        trunkRowSumSqArg
       );
     }
     else {

@@ -25,6 +25,10 @@ enum class RocmCkGemmOp {
   // FP16 and added into the trunk by the next RMSNorm, but not hipBLAS's beta = 1, which adds in
   // FP32 and rounds once.
   ADD,
+  // ADD, plus what the next RMSNorm of out needs: the sums of squares of the updated rows of out
+  // over each 32 consecutive channels (outChannels % 32 == 0), into params->rowSumSqOut, laid out
+  // [tokens][outChannels / 32] FP32 like rocmRowSumSq (rocmkernels.h) computes them from scratch.
+  ADD_ROWSS,
   // SwiGLU over interleaved weight rows, row 2c the linear1 weights and row 2c+1 the gate weights of
   // FFN channel c: out[t][c] = SiLU(p[t][2c]) * p[t][2c+1] for c < outChannels / 2, from the FP32
   // products, rounded once to FP16.
@@ -56,16 +60,31 @@ struct RocmCkAttnQKVOut {
   float kScale = 0.0f;
 };
 
+// Options of the custom-epilogue ops (ADD_ROWSS, SWIGLU, ATTN_QKV).
+struct RocmCkGemmEpilogueParams {
+  // SWIGLU and ATTN_QKV, optional: the [tokens][inChannels / 32] sums of squares of the input rows
+  // (see ADD_ROWSS). Then each input row is first normalized as an RMSNorm with no gain does,
+  // in[t][i] * rsqrt(mean_i in[t][i]^2 + rmsEpsilon) (on the FP32 accumulators: the product is
+  // linear in the row), so that with the RMSNorm's gain folded into w this replaces the RMSNorm.
+  const float* rmsRowSumSq = nullptr;
+  float rmsEpsilon = 0.0f;
+  // ADD_ROWSS.
+  float* rowSumSqOut = nullptr;
+  // ATTN_QKV.
+  RocmCkAttnQKVOut attn;
+};
+
 // The kernel instances, which perform differently per problem shape, so callers time them.
 int rocmCkGemmNumInstances();
 // Whether instance (in [0, rocmCkGemmNumInstances())) supports this problem.
 bool rocmCkGemmSupports(
   int instance, RocmCkGemmOp op, int tokens, int outChannels, int inChannels, int inStride, int wStride, int outStride);
-// Runs instance on the problem, which it must support. attn is for ATTN_QKV only, whose headDim must
-// be a multiple of 8. Pointers must be 16-byte aligned.
+// Runs instance on the problem, which it must support. params is for the custom-epilogue ops only,
+// and required by ADD_ROWSS and ATTN_QKV, whose attn.headDim must be a power of two, at least 8;
+// rmsRowSumSq needs inChannels % 32 == 0. Pointers must be 16-byte aligned.
 void rocmCkGemmRun(
   int instance, RocmCkGemmOp op,
   const half* in, int inStride, const half* w, int wStride, half* out, int outStride,
-  int tokens, int outChannels, int inChannels, hipStream_t stream, const RocmCkAttnQKVOut* attn = nullptr);
+  int tokens, int outChannels, int inChannels, hipStream_t stream, const RocmCkGemmEpilogueParams* params = nullptr);
 
 #endif  // NEURALNET_ROCMCKGEMM_H_
