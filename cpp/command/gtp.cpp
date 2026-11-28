@@ -77,6 +77,7 @@ static const vector<string> knownCommands = {
 
   "final_score",
   "final_status_list",
+  "kata-final-area",
 
   "loadsgf",
   "printsgf",
@@ -329,6 +330,55 @@ static bool shouldResign(
   }
 
   return true;
+}
+
+//Alive black or white stone. Walls and empty points are never alive stones.
+static bool isAliveStone(const Board& board, const vector<bool>& isAlive, Loc loc) {
+  return (board.colors[loc] == C_BLACK || board.colors[loc] == C_WHITE) && isAlive[loc];
+}
+
+//Final territory for display: dead stones are removed, then each connected region of
+//non-alive on-board points belongs to a player if it borders only that player's alive stones.
+//Walls are not on board, so they are skipped like off-board points and never belong to anyone.
+//Returns C_BLACK / C_WHITE / C_EMPTY (neutral) per loc; alive stones and walls are C_EMPTY.
+static vector<Color> computeFinalTerritory(const Board& board, const vector<bool>& isAlive) {
+  vector<Color> owner(Board::MAX_ARR_SIZE, C_EMPTY);
+  vector<bool> visited(Board::MAX_ARR_SIZE, false);
+  for(int y = 0; y<board.y_size; y++) {
+    for(int x = 0; x<board.x_size; x++) {
+      Loc start = Location::getLoc(x,y,board.x_size);
+      if(visited[start] || !board.isOnBoard(start) || isAliveStone(board,isAlive,start))
+        continue;
+      vector<Loc> region;
+      vector<Loc> stack;
+      stack.push_back(start);
+      visited[start] = true;
+      bool bordersBlack = false;
+      bool bordersWhite = false;
+      while(!stack.empty()) {
+        Loc loc = stack.back();
+        stack.pop_back();
+        region.push_back(loc);
+        for(int i = 0; i<4; i++) {
+          Loc adj = loc + board.adj_offsets[i];
+          if(!board.isOnBoard(adj))
+            continue;
+          if(isAliveStone(board,isAlive,adj)) {
+            if(board.colors[adj] == C_BLACK) bordersBlack = true;
+            else bordersWhite = true;
+          }
+          else if(!visited[adj]) {
+            visited[adj] = true;
+            stack.push_back(adj);
+          }
+        }
+      }
+      Color regionOwner = (bordersBlack && !bordersWhite) ? C_BLACK : (bordersWhite && !bordersBlack) ? C_WHITE : C_EMPTY;
+      for(Loc loc: region)
+        owner[loc] = regionOwner;
+    }
+  }
+  return owner;
 }
 
 struct GTPEngine {
@@ -1585,6 +1635,30 @@ struct GTPEngine {
     isGenmoveParams = true;
 
     return isAlive;
+  }
+
+  //Statuses used to show final territory (kata-final-area, final_status_list *_territory/dame).
+  //Under Tromp-Taylor style rules (area scoring without friendlyPassOk) every stone on the board
+  //counts as it stands, which is exactly how the real final score is computed, so no dead stone
+  //guessing is needed. This also avoids relying on ownership from a net never trained with walls,
+  //which can wrongly call groups with eyes next to walls dead.
+  //For other rules, fall back to the usual search-based statuses.
+  vector<bool> computeFinalAreaStatuses() {
+    stopAndWait();
+    const BoardHistory& hist = bot->getRootHist();
+    if(hist.rules.scoringRule == Rules::SCORING_AREA && !hist.rules.friendlyPassOk) {
+      const Board& board = bot->getRootBoard();
+      vector<bool> isAlive(Board::MAX_ARR_SIZE,false);
+      for(int y = 0; y<board.y_size; y++) {
+        for(int x = 0; x<board.x_size; x++) {
+          Loc loc = Location::getLoc(x,y,board.x_size);
+          if(board.colors[loc] == C_BLACK || board.colors[loc] == C_WHITE)
+            isAlive[loc] = true;
+        }
+      }
+      return isAlive;
+    }
+    return computeAnticipatedStatuses();
   }
 
   string rawNNBrief(const std::vector<Loc>& branch, int whichSymmetry) {
@@ -3436,6 +3510,37 @@ int MainCmds::gtp(const vector<string>& args) {
         ASSERT_UNREACHABLE;
     }
 
+    else if(command == "kata-final-area") {
+      //One-line result for GUIs: "finalarea <blackArea> <whiteArea> <komi> <points...>", points in
+      //row order from the top-left, one token each: B/W = alive stone, b/w = black/white territory
+      //(dead stones included), - = neutral, # = wall.
+      vector<bool> isAlive = engine->computeFinalAreaStatuses();
+      Board board = engine->bot->getRootBoard();
+      vector<Color> owner = computeFinalTerritory(board,isAlive);
+      int blackArea = 0;
+      int whiteArea = 0;
+      string points;
+      for(int y = 0; y<board.y_size; y++) {
+        for(int x = 0; x<board.x_size; x++) {
+          Loc loc = Location::getLoc(x,y,board.x_size);
+          string tok;
+          if(!board.isOnBoard(loc))
+            tok = "#";
+          else if(isAliveStone(board,isAlive,loc)) {
+            if(board.colors[loc] == C_BLACK) { tok = "B"; blackArea++; }
+            else { tok = "W"; whiteArea++; }
+          }
+          else if(owner[loc] == C_BLACK) { tok = "b"; blackArea++; }
+          else if(owner[loc] == C_WHITE) { tok = "w"; whiteArea++; }
+          else
+            tok = "-";
+          points += " " + tok;
+        }
+      }
+      response = "finalarea " + Global::intToString(blackArea) + " " + Global::intToString(whiteArea) + " " +
+        Global::doubleToString(engine->bot->getRootHist().rules.komi) + points;
+    }
+
     else if(command == "final_status_list") {
       int statusMode = 0;
       if(pieces.size() != 1) {
@@ -3449,13 +3554,41 @@ int MainCmds::gtp(const vector<string>& args) {
           statusMode = 1;
         else if(pieces[0] == "dead")
           statusMode = 2;
+        else if(pieces[0] == "black_territory")
+          statusMode = 4;
+        else if(pieces[0] == "white_territory")
+          statusMode = 5;
+        else if(pieces[0] == "dame")
+          statusMode = 6;
         else {
           responseIsError = true;
-          response = "Argument to final_status_list must be 'alive' or 'seki' or 'dead'";
+          response = "Argument to final_status_list must be 'alive' or 'seki' or 'dead' or 'black_territory' or 'white_territory' or 'dame'";
           statusMode = 3;
         }
 
-        if(statusMode < 3) {
+        if(statusMode >= 4) {
+          vector<bool> isAlive = engine->computeFinalAreaStatuses();
+          Board board = engine->bot->getRootBoard();
+          vector<Color> owner = computeFinalTerritory(board,isAlive);
+          response = "";
+          for(int y = 0; y<board.y_size; y++) {
+            for(int x = 0; x<board.x_size; x++) {
+              Loc loc = Location::getLoc(x,y,board.x_size);
+              if(!board.isOnBoard(loc) || isAliveStone(board,isAlive,loc))
+                continue;
+              bool report =
+                (statusMode == 4 && owner[loc] == C_BLACK) ||
+                (statusMode == 5 && owner[loc] == C_WHITE) ||
+                (statusMode == 6 && owner[loc] == C_EMPTY);
+              if(report) {
+                if(response.size() > 0)
+                  response += " ";
+                response += Location::toString(loc,board);
+              }
+            }
+          }
+        }
+        else if(statusMode < 3) {
           vector<bool> isAlive = engine->computeAnticipatedStatuses();
           Board board = engine->bot->getRootBoard();
           vector<Loc> locsToReport;
@@ -3464,7 +3597,7 @@ int MainCmds::gtp(const vector<string>& args) {
             for(int y = 0; y<board.y_size; y++) {
               for(int x = 0; x<board.x_size; x++) {
                 Loc loc = Location::getLoc(x,y,board.x_size);
-                if(board.colors[loc] != C_EMPTY && isAlive[loc])
+                if((board.colors[loc] == C_BLACK || board.colors[loc] == C_WHITE) && isAlive[loc])
                   locsToReport.push_back(loc);
               }
             }
@@ -3473,7 +3606,7 @@ int MainCmds::gtp(const vector<string>& args) {
             for(int y = 0; y<board.y_size; y++) {
               for(int x = 0; x<board.x_size; x++) {
                 Loc loc = Location::getLoc(x,y,board.x_size);
-                if(board.colors[loc] != C_EMPTY && !isAlive[loc])
+                if((board.colors[loc] == C_BLACK || board.colors[loc] == C_WHITE) && !isAlive[loc])
                   locsToReport.push_back(loc);
               }
             }
