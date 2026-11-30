@@ -6,7 +6,10 @@
 #ifndef NEURALNET_ROCMCKGEMM_H_
 #define NEURALNET_ROCMCKGEMM_H_
 
-#include "../neuralnet/rocmincludes.h"
+// Only the HIP runtime headers: rocmckgemm.hip is compiled as its own object that does not link
+// hipBLAS or MIOpen, so their headers may not be on its include path.
+#include <hip/hip_runtime.h>
+#include <hip/hip_fp16.h>
 
 // Whether this build has CK GEMM kernels for the device architecture (hipDeviceProp_t::gcnArchName).
 bool rocmCkGemmSupportsArch(const char* gcnArchName);

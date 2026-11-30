@@ -1041,12 +1041,12 @@ struct ScratchBuffers {
   ScratchBuffers(const ScratchBuffers&) = delete;
   ScratchBuffers& operator=(const ScratchBuffers&) = delete;
 
-  ScratchBuffers(int maxBatchSize, int nnXLen, int nnYLen, bool useFP16)
-    : maxBatchSize(maxBatchSize),
-      batchXYFloatBytes((size_t)maxBatchSize * nnXLen * nnYLen * sizeof(float)),
-      batchFloatBytes((size_t)maxBatchSize * sizeof(float)),
-      batchXYBytes((size_t)maxBatchSize * nnXLen * nnYLen * (useFP16 ? sizeof(half_t) : sizeof(float))),
-      batchBytes((size_t)maxBatchSize * (useFP16 ? sizeof(half_t) : sizeof(float)))
+  ScratchBuffers(int maxBatchSize_, int nnXLen, int nnYLen, bool useFP16)
+    : maxBatchSize(maxBatchSize_),
+      batchXYFloatBytes((size_t)maxBatchSize_ * nnXLen * nnYLen * sizeof(float)),
+      batchFloatBytes((size_t)maxBatchSize_ * sizeof(float)),
+      batchXYBytes((size_t)maxBatchSize_ * nnXLen * nnYLen * (useFP16 ? sizeof(half_t) : sizeof(float))),
+      batchBytes((size_t)maxBatchSize_ * (useFP16 ? sizeof(half_t) : sizeof(float)))
   {
     std::function<void*(size_t)> allocateFunc = [](size_t size) {
       void* buf;
@@ -5503,7 +5503,7 @@ struct ComputeHandle {
       (context->use1x1MatmulMode == enabled_t::Auto && preferMiopen1x1Conv)
       ? enabled_t::False : context->use1x1MatmulMode;
     if(context->useDot2AttentionMode == enabled_t::True && !archHasDot2)
-      throw StringError("rocmUseDot2Attention = true, but this GPU architecture has no v_dot2_f32_f16");
+      throw StringError("rocmUseDot2Attention = true, but this GPU does not support the dot2 attention kernels (it has no v_dot2_f32_f16 instruction); set rocmUseDot2Attention = auto");
     cudaHandles->dot2AttentionEnabled =
       archHasDot2 &&
       (context->useDot2AttentionMode == enabled_t::True ||

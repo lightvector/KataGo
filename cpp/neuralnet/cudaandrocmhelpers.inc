@@ -2195,17 +2195,30 @@ __global__ void applyCScaleBiasNHWCHalfVec8Kernel(
 #endif
 }
 
+#endif  // KATAGO_GPU_CUDA
+
+// The two helpers below are shared with the ROCm vectorized kernel further down. HIP counts a CU
+// as a multiprocessor on CDNA, and a WGP (two CUs) on RDNA.
 // Number of streaming multiprocessors of the calling thread's current device, or 0 if unknown.
 static int currentDeviceNumSMs() {
   thread_local int cachedDevice = -1;
   thread_local int cachedNumSMs = 0;
   int device = 0;
+#ifdef KATAGO_GPU_HIP
+  if(hipGetDevice(&device) != hipSuccess)
+    return 0;
+  if(device != cachedDevice) {
+    hipDeviceProp_t prop;
+    if(hipGetDeviceProperties(&prop, device) != hipSuccess)
+      return 0;
+#else
   if(cudaGetDevice(&device) != cudaSuccess)
     return 0;
   if(device != cachedDevice) {
     cudaDeviceProp prop;
     if(cudaGetDeviceProperties(&prop, device) != cudaSuccess)
       return 0;
+#endif
     cachedDevice = device;
     cachedNumSMs = prop.multiProcessorCount;
   }
@@ -2216,8 +2229,9 @@ static int currentDeviceNumSMs() {
 // applyCScaleBiasNHWCHalfVec8Kernel. In that kernel each thread computes 8 values one after
 // another, so it uses an eighth as many threads as the scalar kernels. Mish is expensive to
 // compute. When a mish call is small, the vectorized kernel leaves much of a large GPU idle and
-// the scalar kernel is faster. In measurements on GPUs with 68 to 170 multiprocessors, the two
-// kernels were equally fast for mish at 4000 to 7000 values per multiprocessor.
+// the scalar kernel is faster. In measurements on NVIDIA GPUs with 68 to 170 multiprocessors, the
+// two kernels were equally fast for mish at 4000 to 7000 values per multiprocessor, and the same
+// threshold held on a 304-CU MI300X.
 static bool useVec8ForCScaleBias(int activation, int64_t totalElements) {
   if(activation != ACTIVATION_MISH && activation != ACTIVATION_MISH_SCALE8)
     return true;
@@ -2226,6 +2240,7 @@ static bool useVec8ForCScaleBias(int activation, int64_t totalElements) {
   return totalElements >= minElements;
 }
 
+#ifdef KATAGO_GPU_CUDA
 template<int ACT>
 static void launchApplyCScaleBiasNHWCHalfVec8(
   const half* in, half* out, const half* scale, const half* biases, const half* mask,
@@ -2440,7 +2455,8 @@ static void sharedApplyCScaleBiasNHWC(const void* in, void* out, const void* sca
   checkBufferIndexFitsInt(nSize, xySize, cSize, "customCudaApplyCScaleBiasNHWC");
 
 #ifdef KATAGO_GPU_HIP
-  if(isHalf && cSize % 8 == 0 && isAligned16(in) && isAligned16(out) && isAligned16(scale) && isAligned16(biases)) {
+  if(isHalf && cSize % 8 == 0 && isAligned16(in) && isAligned16(out) && isAligned16(scale) && isAligned16(biases) &&
+     useVec8ForCScaleBias(activation, (int64_t)nSize * xySize * cSize)) {
     if(mask == NULL)
       launchApplyCScaleBiasNHWCHalfVec8<false>((const half*)in,(half*)out,(const half*)scale,(const half*)biases,NULL,nSize*xySize,cSize,activation,stream);
     else

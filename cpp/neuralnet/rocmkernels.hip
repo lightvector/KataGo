@@ -39,6 +39,14 @@ bool rocmDot2AttentionAutoArch(const char* gcnArchName) {
 typedef _Float16 rk_h2 __attribute__((ext_vector_type(2)));
 
 static __device__ __forceinline__ rk_h2 rkU32ToH2(uint32_t u) { return __builtin_bit_cast(rk_h2, u); }
+// Round-to-nearest pack, for outputs. rkPackF32ToH2 rounds toward zero, which is cheaper and fine
+// for the softmax weights, whose rounding cancels between numerator and denominator.
+static __device__ __forceinline__ uint32_t rkPackF32ToH2Rn(float a, float b) {
+  rk_h2 r;
+  r[0] = (_Float16)a;
+  r[1] = (_Float16)b;
+  return __builtin_bit_cast(uint32_t, r);
+}
 static __device__ __forceinline__ uint32_t rkPackF32ToH2(float a, float b) {
   return __builtin_bit_cast(uint32_t, __builtin_amdgcn_cvt_pkrtz(a, b));
 }
@@ -444,10 +452,10 @@ void rkDot2AttnKernel(
     #pragma unroll
     for(int j = 0; j < DV4; j++) {
       uint4 v;
-      v.x = rkPackF32ToH2(acc[i][j * 8 + 0] * inv, acc[i][j * 8 + 1] * inv);
-      v.y = rkPackF32ToH2(acc[i][j * 8 + 2] * inv, acc[i][j * 8 + 3] * inv);
-      v.z = rkPackF32ToH2(acc[i][j * 8 + 4] * inv, acc[i][j * 8 + 5] * inv);
-      v.w = rkPackF32ToH2(acc[i][j * 8 + 6] * inv, acc[i][j * 8 + 7] * inv);
+      v.x = rkPackF32ToH2Rn(acc[i][j * 8 + 0] * inv, acc[i][j * 8 + 1] * inv);
+      v.y = rkPackF32ToH2Rn(acc[i][j * 8 + 2] * inv, acc[i][j * 8 + 3] * inv);
+      v.z = rkPackF32ToH2Rn(acc[i][j * 8 + 4] * inv, acc[i][j * 8 + 5] * inv);
+      v.w = rkPackF32ToH2Rn(acc[i][j * 8 + 6] * inv, acc[i][j * 8 + 7] * inv);
       o[j] = v;
     }
   }

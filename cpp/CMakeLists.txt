@@ -1649,6 +1649,12 @@ elseif(USE_BACKEND STREQUAL "ROCM")
     HINTS ${CMAKE_PREFIX_PATH} ENV HIP_PATH ENV ROCM_PATH
     PATH_SUFFIXES include
   )
+  # As for KATAGO_CK_TILE_INCLUDE_DIR above: find_path keeps a cached or user-provided value without
+  # checking it, and the probe signature below hashes the header, which fails hard if it is missing.
+  if(KATAGO_CK_INCLUDE_DIR AND NOT EXISTS "${KATAGO_CK_INCLUDE_DIR}/ck/tensor_operation/gpu/device/impl/device_gemm_dpp.hpp")
+    message(WARNING "KATAGO_CK_INCLUDE_DIR=${KATAGO_CK_INCLUDE_DIR} does not contain ck/tensor_operation/gpu/device/impl/device_gemm_dpp.hpp; ignoring it")
+    set(KATAGO_CK_INCLUDE_DIR "KATAGO_CK_INCLUDE_DIR-NOTFOUND")
+  endif()
   set(KATAGO_CK_GEMM_ARCHS "")
   foreach(_arch ${CMAKE_HIP_ARCHITECTURES})
     string(REGEX REPLACE ":.*$" "" _arch_base "${_arch}")
