@@ -453,7 +453,8 @@ public class MPSGraphModelHandle {
         modelDesc: SWModelDesc,
         nnXLen: Int32,
         nnYLen: Int32,
-        optimizeIdentityMask: Bool = false
+        optimizeIdentityMask: Bool = false,
+        useFP16: Bool = false
     ) {
         guard let device = MTLCreateSystemDefaultDevice() else {
             printError("Metal backend: Failed to create Metal device")
@@ -529,23 +530,30 @@ public class MPSGraphModelHandle {
                 maskSumSqrtS14M01: maskSumSqrtS14M01)
         }
 
+        // With FP16, the inputs are cast to FP16 at the start of the trunk, and the trunk runs in
+        // FP16 except for its reductions and Mish, which run in FP32. The mask sums and the heads
+        // stay FP32. The heads cost little and produce the outputs that the search uses directly.
+        // Unlike the CUDA and OpenCL backends, this does not apply applyScale8ToReduceActivations:
+        // FP16 errors measured no worse than CUDA's on the deepest convolutional nets without it.
+        let computeType: MPSDataType = useFP16 ? .float16 : .float32
         trunk = Trunk(
             graph: graph,
             descriptor: modelDesc.trunk,
-            inputTensor: input.tensor,
-            inputGlobalTensor: inputGlobal.tensor,
-            inputMetaTensor: inputMeta.tensor,
-            maskTensor: mask.tensor,
+            inputTensor: graph.castIfNeeded(input.tensor, to: computeType),
+            inputGlobalTensor: graph.castIfNeeded(inputGlobal.tensor, to: computeType),
+            inputMetaTensor: graph.castIfNeeded(inputMeta.tensor, to: computeType),
+            maskTensor: graph.castIfNeeded(mask.tensor, to: computeType),
             maskSumTensor: maskSum.tensor,
             maskSumSqrtS14M01Tensor: maskSumSqrtS14M01.tensor,
             nnXLen: nnXLenNS,
             nnYLen: nnYLenNS,
             optimizeIdentityMask: optimizeIdentityMask)
+        let trunkOutput = graph.castIfNeeded(trunk.resultTensor, to: .float32)
 
         policyHead = PolicyHead(
             graph: graph,
             descriptor: modelDesc.policyHead,
-            sourceTensor: trunk.resultTensor,
+            sourceTensor: trunkOutput,
             maskTensor: mask.tensor,
             maskSumTensor: maskSum.tensor,
             maskSumSqrtS14M01Tensor: maskSumSqrtS14M01.tensor,
@@ -556,7 +564,7 @@ public class MPSGraphModelHandle {
         valueHead = ValueHead(
             graph: graph,
             descriptor: modelDesc.valueHead,
-            sourceTensor: trunk.resultTensor,
+            sourceTensor: trunkOutput,
             maskTensor: mask.tensor,
             maskSumTensor: maskSum.tensor,
             maskSumSqrtS14M01Tensor: maskSumSqrtS14M01.tensor,
@@ -573,7 +581,7 @@ public class MPSGraphModelHandle {
             valueHead.ownershipTensor,
         ]
 
-        printError("Metal backend: MPSGraph initialized on \(device.name)\(optimizeIdentityMask ? " (mask optimized)" : "")")
+        printError("Metal backend: MPSGraph initialized on \(device.name)\(optimizeIdentityMask ? " (mask optimized)" : "")\(useFP16 ? " (FP16)" : " (FP32)")")
     }
 
     /// Run inference on a batch using MPSGraph (GPU).
@@ -704,7 +712,8 @@ public func createMPSGraphOnlyHandle(
         modelDesc: modelDesc,
         nnXLen: context.nnXLen,
         nnYLen: context.nnYLen,
-        optimizeIdentityMask: requireExactNNLen
+        optimizeIdentityMask: requireExactNNLen,
+        useFP16: context.useFP16
     ) else {
         printError("Metal backend \(serverThreadIdx): Failed to create MPSGraph handle")
         return nil
