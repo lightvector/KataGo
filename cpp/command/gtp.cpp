@@ -78,6 +78,10 @@ static const vector<string> knownCommands = {
   "final_score",
   "final_status_list",
   "kata-final-area",
+  "kata-get-walls",
+  "kata-list-wallsets",
+  "kata-set-wallset",
+  "kata-set-walls",
 
   "loadsgf",
   "printsgf",
@@ -435,7 +439,12 @@ struct GTPEngine {
   //Positions during this game when genmove was called
   std::vector<Sgf::PositionSample> genmoveSamples;
   //Points to turn into walls whenever a new board is created. Empty means no walls.
-  const std::vector<std::string> wallPoints;
+  //Can be changed at runtime with kata-set-wallset / kata-set-walls.
+  std::vector<std::string> wallPoints;
+  //Name of the wall set in use ("none" for no walls, "custom" for walls set directly by GTP).
+  std::string wallSetName;
+  //All wallSet_<name> entries from the config, in config key order.
+  std::vector<std::pair<std::string,std::vector<std::string>>> wallSets;
 
   GTPEngine(
     const string& modelFile, const string& hModelFile,
@@ -447,7 +456,9 @@ struct GTPEngine {
     double delayScale, double delayMax,
     Player persp, int pvLen,
     std::unique_ptr<PatternBonusTable>&& pbTable,
-    const std::vector<std::string>& walls
+    const std::vector<std::string>& walls,
+    const std::string& wallName,
+    const std::vector<std::pair<std::string,std::vector<std::string>>>& allWallSets
   )
     :nnModelFile(modelFile),
      humanModelFile(hModelFile),
@@ -483,7 +494,9 @@ struct GTPEngine {
      genmoveTimeSum(0.0),
      genmoveExpectedId(0),
      genmoveSamples(),
-     wallPoints(walls)
+     wallPoints(walls),
+     wallSetName(wallName),
+     wallSets(allWallSets)
 
   {
   }
@@ -509,15 +522,52 @@ struct GTPEngine {
   void clearStatsForNewGame() {
   }
 
- //Places walls on an empty board. Throws if a point is invalid for this board size.
+ //Places walls on an empty board. Points that don't exist on this board size are skipped
+ //(e.g. a 19x19 wall set while the GUI uses 9x9), so changing the board size never fails.
+ //Use kata-get-walls to see which walls actually are on the board.
   void applyWalls(Board& board) const {
     for(const std::string& s : wallPoints) {
       Loc loc;
       if(!Location::tryOfString(s, board.x_size, board.y_size, loc) || !board.isOnBoard(loc))
-        throw StringError("Invalid wallPoints entry for this board size: " + s);
-      if(!board.setWall(loc))
-        throw StringError("Could not place wall at: " + s);
+        continue;
+      board.setWall(loc);
     }
+  }
+
+  //Replace the walls and clear the board. Every point must be valid for the current board size,
+  //otherwise nothing changes and false is returned with an error message.
+  bool trySetWalls(const std::string& name, const std::vector<std::string>& points, std::string& error) {
+    Board test(bot->getRootBoard().x_size, bot->getRootBoard().y_size);
+    for(const std::string& s : points) {
+      Loc loc;
+      if(!Location::tryOfString(s, test.x_size, test.y_size, loc) || !test.isOnBoard(loc)) {
+        error = "Invalid wall point for this board size: " + s;
+        return false;
+      }
+      if(!test.setWall(loc)) {
+        error = "Could not place wall at: " + s;
+        return false;
+      }
+    }
+    wallPoints = points;
+    wallSetName = name;
+    clearBoard();
+    return true;
+  }
+
+  //"walls <name> <p1,p2,...>" using the walls actually on the current board ("none" if there are none).
+  std::string wallsResponse() const {
+    const Board& board = bot->getRootBoard();
+    std::vector<std::string> pts;
+    for(int y = 0; y<board.y_size; y++) {
+      for(int x = 0; x<board.x_size; x++) {
+        Loc loc = Location::getLoc(x,y,board.x_size);
+        if(board.colors[loc] == C_WALL)
+          pts.push_back(Location::toString(loc,board));
+      }
+    }
+    std::string name = wallSetName == "" ? (wallPoints.size() == 0 ? "none" : "custom") : wallSetName;
+    return "walls " + name + " " + (pts.size() == 0 ? std::string("none") : Global::concat(pts,","));
   }
 
   //Specify -1 for the sizes for a default
@@ -2209,9 +2259,51 @@ int MainCmds::gtp(const vector<string>& args) {
   //Defaults to 7.5 komi, gtp will generally override this
   const bool loadKomiFromCfg = false;
   Rules initialRules = Setup::loadSingleRules(cfg,loadKomiFromCfg);
+  //Walls: either a single "wallPoints" list, or several named sets "wallSet_<name> = ..."
+  //plus "useWallSet = <name>" to pick one (can also be picked with -override-config useWallSet=<name>).
+  //"useWallSet = none" (or leaving useWallSet out) means no walls from the named sets.
   std::vector<std::string> wallPoints;
-  if(cfg.contains("wallPoints")){
+  std::string wallSetName;
+  if(cfg.contains("useWallSet")) {
+    if(cfg.contains("wallPoints"))
+      throw StringError("Cannot specify both wallPoints and useWallSet in config");
+    wallSetName = Global::trim(cfg.getString("useWallSet"));
+    if(wallSetName != "" && wallSetName != "none") {
+      const std::string key = "wallSet_" + wallSetName;
+      if(!cfg.contains(key))
+        throw StringError("useWallSet = " + wallSetName + " but config has no key " + key);
+      wallPoints = cfg.getStringsNonEmptyTrim(key);
+    }
+  }
+  else if(cfg.contains("wallPoints")){
     wallPoints = cfg.getStrings("wallPoints");
+  }
+  //Unselected wall sets are not errors, so don't warn about them as unused keys.
+  cfg.markAllKeysUsedWithPrefix("wallSet_");
+  //Collect all named wall sets so the GUI can list and switch between them.
+  std::vector<std::pair<std::string,std::vector<std::string>>> allWallSets;
+  {
+    std::istringstream kvs(cfg.getAllKeyVals());
+    std::string line;
+    while(std::getline(kvs,line)) {
+      if(!Global::isPrefix(line,"wallSet_"))
+        continue;
+      size_t eq = line.find(" = ");
+      if(eq == std::string::npos)
+        continue;
+      std::string key = line.substr(0,eq);
+      std::string name = key.substr(std::string("wallSet_").size());
+      if(name == "" || name == "none" || name == "custom")
+        throw StringError("Invalid wall set name: " + key);
+      allWallSets.push_back(std::make_pair(name, cfg.getStringsNonEmptyTrim(key)));
+    }
+  }
+  {
+    std::string wallMsg = "Walls: " + (wallSetName == "" ? std::string("") : "set '" + wallSetName + "', ") +
+      (wallPoints.size() == 0 ? std::string("none") : Global::concat(wallPoints, ","));
+    logger.write(wallMsg);
+    if(startupPrintMessageToStderr && !logger.isLoggingToStderr())
+      cerr << wallMsg << endl;
   }
   logger.write("Using " + initialRules.toStringNoKomiMaybeNice() + " rules initially, unless GTP/GUI overrides this");
   if(startupPrintMessageToStderr && !logger.isLoggingToStderr()) {
@@ -2329,7 +2421,9 @@ int MainCmds::gtp(const vector<string>& args) {
     initialDelayMoveScale,initialDelayMoveMax,
     perspective,analysisPVLen,
     std::move(patternBonusTable),
-    wallPoints
+    wallPoints,
+    wallSetName,
+    allWallSets
   );
   engine->setOrResetBoardSize(cfg,logger,seedRand,defaultBoardXSize,defaultBoardYSize,logger.isLoggingToStderr());
 
@@ -3539,6 +3633,71 @@ int MainCmds::gtp(const vector<string>& args) {
       }
       response = "finalarea " + Global::intToString(blackArea) + " " + Global::intToString(whiteArea) + " " +
         Global::doubleToString(engine->bot->getRootHist().rules.komi) + points;
+    }
+
+    else if(command == "kata-get-walls") {
+      //"walls <setName> <p1,p2,...>" or "walls none none"
+      response = engine->wallsResponse();
+    }
+
+    else if(command == "kata-list-wallsets") {
+      //"wallsets <name>:<p1,p2,...> <name>:<p1,...> ..." for every wallSet_<name> in the config
+      response = "wallsets";
+      for(const auto& ws : engine->wallSets)
+        response += " " + ws.first + ":" + (ws.second.size() == 0 ? std::string("none") : Global::concat(ws.second,","));
+    }
+
+    else if(command == "kata-set-wallset") {
+      //Switch to a named wall set from the config (or "none") and clear the board.
+      if(pieces.size() != 1) {
+        responseIsError = true;
+        response = "Expected one argument (wall set name or none) for kata-set-wallset";
+      }
+      else {
+        const string& name = pieces[0];
+        bool found = false;
+        vector<string> pts;
+        if(name == "none")
+          found = true;
+        for(const auto& ws : engine->wallSets) {
+          if(ws.first == name) { found = true; pts = ws.second; }
+        }
+        string err;
+        if(!found) {
+          responseIsError = true;
+          response = "Unknown wall set: " + name;
+        }
+        else if(!engine->trySetWalls(name,pts,err)) {
+          responseIsError = true;
+          response = err;
+        }
+        else {
+          response = engine->wallsResponse();
+          logger.write("Walls changed by GTP: " + response);
+        }
+      }
+    }
+
+    else if(command == "kata-set-walls") {
+      //Set walls directly, e.g. "kata-set-walls D4,E5,F6" or "kata-set-walls D4 E5 F6".
+      //No arguments or "none" removes all walls. Clears the board.
+      vector<string> pts;
+      for(const string& piece : pieces) {
+        for(const string& t : Global::split(piece,',')) {
+          string tt = Global::trim(t);
+          if(tt != "" && Global::toLower(tt) != "none")
+            pts.push_back(tt);
+        }
+      }
+      string err;
+      if(!engine->trySetWalls(pts.size() == 0 ? "none" : "custom",pts,err)) {
+        responseIsError = true;
+        response = err;
+      }
+      else {
+        response = engine->wallsResponse();
+        logger.write("Walls changed by GTP: " + response);
+      }
     }
 
     else if(command == "final_status_list") {

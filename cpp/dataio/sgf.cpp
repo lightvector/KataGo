@@ -1841,8 +1841,10 @@ void CompactSgf::setupInitialBoardAndHist(const Rules& initialRules, Board& boar
   board = Board(xSize,ySize);
    for(const std::string& s : wallPoints) {
     Loc loc;
-    if(!Location::tryOfString(s, xSize, ySize, loc) || !board.isOnBoard(loc) || !board.setWall(loc))
-      throw StringError("setupInitialBoardAndHist: invalid wallPoints entry: " + s);
+    //Skip points that don't exist on this board size, same as GTPEngine::applyWalls
+    if(!Location::tryOfString(s, xSize, ySize, loc) || !board.isOnBoard(loc))
+      continue;
+    board.setWall(loc);
   }
   bool suc = board.setStonesFailIfNoLibs(placements);
   if(!suc)
