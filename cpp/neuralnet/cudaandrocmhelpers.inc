@@ -2147,7 +2147,8 @@ void applyCScaleBiasNHWCSiluMaskHalfKernel(const half* in, half* out, const half
 }
 
 //==============================================================================================
-// Vectorized elementwise kernels (CUDA only). Same per-element math as the scalar kernels they
+// Vectorized elementwise kernels, CUDA only except where marked (ROCm has its own versions of the
+// others further down). Same per-element math as the scalar kernels they
 // replace, but each thread moves 8 halfs per memory op and RMSNorm uses one warp per position
 // with shuffle-only reductions instead of one block per position. These ops are memory/latency
 // bound, and on a mid-size GPU running two NN server threads they take a large share of SM time.
@@ -2314,6 +2315,9 @@ __global__ void __launch_bounds__(256) rmsNormWarpNHWCHalfKernel(
 #endif
 }
 
+#endif  // KATAGO_GPU_CUDA
+
+// Shared with ROCm.
 // Learnable 2D RoPE on Q and K, one thread per (token, kv head, group of 4 pairs). Same math as
 // applyRoPEQKLearnableRecomputeHalfKernel, with each cos/sin computed once and applied to K and
 // to every query head sharing that kv head. Requires numPairs % 4 == 0 and 16-byte aligned rows.
@@ -2340,7 +2344,7 @@ __global__ void applyRoPEQKLearnableRecomputeHalfVecKernel(
     float freqX = freqs[(kvh * numPairs + p0 + j) * 2 + 0];
     float freqY = freqs[(kvh * numPairs + p0 + j) * 2 + 1];
     float angle = (float)x * freqX + (float)y * freqY;
-    __sincosf(angle, &sn[j], &cs[j]);
+    KATAGO_GPU_SINCOSF(angle, &sn[j], &cs[j]);
   }
   auto rot = [&](half* p) {
     uint4 u = *reinterpret_cast<uint4*>(p);
@@ -2361,7 +2365,6 @@ __global__ void applyRoPEQKLearnableRecomputeHalfVecKernel(
   }
 #endif
 }
-#endif  // KATAGO_GPU_CUDA
 
 #ifdef KATAGO_GPU_HIP
 // ROCm only so far: these vectorized FP16 kernels (here and the masked residual add, wave-per-row
@@ -3074,7 +3077,6 @@ void customCudaApplyRoPEQKLearnableRecompute(
   int totalHP = numHeads * numPairs;
   if(totalHP > 1024)
     throw std::runtime_error("customCudaApplyRoPEQKLearnableRecompute: numHeads*numPairs (" + std::to_string(totalHP) + ") exceeds the 1024 threads/block limit");
-#ifdef KATAGO_GPU_CUDA
   if(numPairs % 4 == 0 && qHeadDim % 8 == 0 && qTotalDim % 8 == 0 && kTotalDim % 8 == 0 &&
      ((((uintptr_t)qBuf) | ((uintptr_t)kBuf)) & 15) == 0) {
     int totalTokens = batchSize * seqLen;
@@ -3084,7 +3086,6 @@ void customCudaApplyRoPEQKLearnableRecompute(
       qBuf, kBuf, freqs, totalTokens, seqLen, numHeads, numKVHeads, qHeadDim, qTotalDim, kTotalDim, numPairs, nnXLen);
     return;
   }
-#endif
   int threads = ((totalHP + 31) / 32) * 32;
   dim3 blocks(seqLen, batchSize, 1);
   applyRoPEQKLearnableRecomputeHalfKernel<<<blocks, threads, 0, stream>>>(
