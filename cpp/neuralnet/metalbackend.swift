@@ -419,7 +419,7 @@ public func createCoreMLComputeHandle(
 
 /// Print available Metal compute devices
 public func printMetalDevices() {
-    printError("Metal backend: Available modes - GPU (MPSGraph), CPU+ANE (CoreML)")
+    printError("Metal backend: Available devices: 0 = GPU, 100 = Apple Neural Engine (through Core ML)")
 }
 
 // MARK: - MPSGraph-based Model for GPU Inference

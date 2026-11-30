@@ -401,10 +401,17 @@ vector<NNEvaluator*> Setup::initializeNNEvaluators(
 int Setup::computeFixedShapeMaxBatchSize(int expectedConcurrentEvals, int numDevices) {
   numDevices = std::max(1, numDevices);
   const int perDevice = (expectedConcurrentEvals + numDevices - 1) / numDevices;
-  // Floor of 2 rather than 1: batch size 1 makes OpenVINO's NPU inference produce nonfinite
-  // policy outputs (a provider bug, observed with OpenVINO 2026.2.1), and a 2-row batch costs
-  // low-thread-count configurations only a little on the other providers.
-  return std::max(2, (perDevice + 1) / 2);
+  // The ONNX backend uses a floor of 2 rather than 1: batch size 1 makes OpenVINO's NPU inference
+  // produce nonfinite policy outputs (a provider bug, observed with OpenVINO 2026.2.1), and a 2-row
+  // batch costs low-thread-count configurations only a little on the other providers. On Metal a
+  // floor of 2 would pad every single evaluation to 2 rows when one or two search threads run,
+  // which costs much more there.
+#ifdef USE_ONNX_BACKEND
+  const int minBatchSize = 2;
+#else
+  const int minBatchSize = 1;
+#endif
+  return std::max(minBatchSize, (perDevice + 1) / 2);
 }
 
 int Setup::computeDefaultEigenBackendThreads(int expectedConcurrentEvals, Logger& logger) {

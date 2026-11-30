@@ -79,9 +79,9 @@ static ExtraGpuTuneResult doExtraGpuTuning(
 );
 static void printExtraGpuTuningAdvice(ConfigParser& cfg, const ExtraGpuTuneResult& extra);
 
-// -half-batch-size means half the search threads, rounding up. On fixed-shape backends this
-// shares computeFixedShapeMaxBatchSize's floor of 2, so the flag cannot request the batch size 1
-// that the floor exists to avoid.
+// -half-batch-size means half the search threads, rounding up. On fixed-shape backends this goes
+// through computeFixedShapeMaxBatchSize, so it gets the same floor, which on ONNX keeps the flag
+// from requesting batch size 1.
 static int computeHalfBatchSize(NeuralNet::BatchPolicy backendPolicy, int numThreads) {
   if(backendPolicy == NeuralNet::BatchPolicy::FixedShape)
     return Setup::computeFixedShapeMaxBatchSize(numThreads, 1);
@@ -110,6 +110,23 @@ static int computeDesiredBatchSize(
   return nnEval->getMaxBatchSize();
 }
 
+// On Metal, unless metalPadBatch is set, whether the config sets nnMaxBatchSize also decides whether
+// GPU batches are padded, so following the nnMaxBatchSize advice could change that as well.
+static void printMetalPadBatchNote(ConfigParser& cfg, NeuralNet::BatchPolicy backendPolicy) {
+#ifdef USE_METAL_BACKEND
+  if(cfg.contains("metalPadBatch"))
+    return;
+  const bool padded = backendPolicy == NeuralNet::BatchPolicy::FixedShape;
+  cout << "NOTE: On Metal, adding or removing nnMaxBatchSize in your config also turns GPU batch padding on or off. "
+       << "This benchmark ran with padding " << (padded ? "on" : "off")
+       << ", so if you change nnMaxBatchSize, also set metalPadBatch = " << (padded ? "true" : "false")
+       << " to keep it that way." << endl;
+#else
+  (void)cfg;
+  (void)backendPolicy;
+#endif
+}
+
 // Printed at the end of the benchmark: how to make normal runs use the batch sizing that was
 // actually measured.
 static void printBatchSizeAdvice(
@@ -133,7 +150,7 @@ static void printBatchSizeAdvice(
   }
 
   // -half-batch-size coincides with the fixed-shape default when there is one device (the floor
-  // of 2 is shared), so treat it as the default rather than as an override.
+  // is shared), so treat it as the default rather than as an override.
   const bool matchesBackendDefault =
     usesBackendDefaultSizing(scheme) ||
     (scheme == BatchSizeScheme::HALF_THREADS && backendPolicy == NeuralNet::BatchPolicy::FixedShape &&
@@ -150,6 +167,7 @@ static void printBatchSizeAdvice(
       cout << "(Your config currently sets nnMaxBatchSize = " << configBatchSizeStr << ".)" << endl;
     else
       cout << "(Your config does not currently set nnMaxBatchSize.)" << endl;
+    printMetalPadBatchNote(cfg, backendPolicy);
   }
   else if(configHasBatchSize) {
     cout << "WARNING: Your config hardcodes nnMaxBatchSize = " << configBatchSizeStr
@@ -159,6 +177,7 @@ static void printBatchSizeAdvice(
            << Setup::computeFixedShapeMaxBatchSize(exampleNumThreads, nnEval->getNumGpus()) << " if you use " << exampleNumThreads << " threads)." << endl;
     else
       cout << "To make normal runs match what was measured, delete nnMaxBatchSize from your config (recommended), or set it to at least the numSearchThreads you choose." << endl;
+    printMetalPadBatchNote(cfg, backendPolicy);
   }
 }
 
