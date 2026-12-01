@@ -448,6 +448,7 @@ public class MPSGraphModelHandle {
     let policyHead: PolicyHead
     let valueHead: ValueHead
     let targetTensors: [MPSGraphTensor]
+    let executionDescriptor: MPSGraphExecutionDescriptor
 
     public init?(
         modelDesc: SWModelDesc,
@@ -581,6 +582,15 @@ public class MPSGraphModelHandle {
             valueHead.ownershipTensor,
         ]
 
+        // The default optimization level, level1, adds a placement pass that may move parts of an
+        // FP16 graph to the Neural Engine. On some Macs that made the outputs much less accurate
+        // and slower, so keep the whole graph on the GPU. Core ML threads are the way to use the
+        // Neural Engine.
+        let compilationDescriptor = MPSGraphCompilationDescriptor()
+        compilationDescriptor.optimizationLevel = .level0
+        executionDescriptor = MPSGraphExecutionDescriptor()
+        executionDescriptor.compilationDescriptor = compilationDescriptor
+
         printError("Metal backend: MPSGraph initialized on \(device.name)\(optimizeIdentityMask ? " (mask optimized)" : "")\(useFP16 ? " (FP16)" : " (FP32)")")
     }
 
@@ -674,7 +684,7 @@ public class MPSGraphModelHandle {
             feeds: feeds,
             targetTensors: targetTensors,
             targetOperations: nil,
-            executionDescriptor: nil)
+            executionDescriptor: executionDescriptor)
 
         commandBuffer.commit()
         commandBuffer.waitUntilCompleted()
