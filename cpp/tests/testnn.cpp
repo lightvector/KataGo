@@ -1,5 +1,9 @@
 #include "../tests/tests.h"
 #include "../neuralnet/nninterface.h"
+#ifdef USE_CUDA_BACKEND
+#include "../neuralnet/cudahelpers.h"
+#include "../neuralnet/cudautils.h"
+#endif
 
 #include <cmath>
 
@@ -922,6 +926,88 @@ static void testGlobalPoolingResidualBlock(int64_t& numTestsRun) {
 }
 
 
+#ifdef USE_CUDA_BACKEND
+static void testCudaAttentionRange(int64_t& numTestsRun) {
+  if(!customCudaFlashAttentionMmaSupported()) {
+    cout << "Skipping CUDA MMA attention range tests (kernel unavailable)" << endl;
+    return;
+  }
+  enum class Case { LargeValues, LargeScores, OneLargeRow, CancellingScores };
+  auto run = [&](Case example, const char* name, int dim, bool fp16QK) {
+    const int rows = example == Case::CancellingScores ? 4 : 64;
+    const int size = rows * dim;
+    vector<float> data(4 * size, 0.0f);
+    float* q = data.data();
+    float* k = q + size;
+    float* v = k + size;
+    std::fill(v + size, v + 2 * size, -1.0f);
+    vector<float> expected(size, 0.0f);
+    for(int row = 0; row < rows; row++) {
+      int i = row * dim;
+      if(example == Case::LargeValues) {
+        // Uniform attention. The unnormalized numerator is 64 * 2048.
+        v[i] = expected[i] = 2048.0f;
+      }
+      else if(example == Case::LargeScores) {
+        // All dot products are 90000, so all softmax weights are equal.
+        q[i] = k[i] = 300.0f;
+        v[i] = expected[i] = 1.0f;
+      }
+      else if(example == Case::OneLargeRow) {
+        // Only one query row overflows, in just two columns of its warp tile.
+        q[i] = row == 7 ? 300.0f : 0.0f;
+        k[i] = row == 0 ? 300.0f : row == 1 ? 299.0f : 0.0f;
+        v[i] = row == 0 ? 3.0f : 0.0f;
+        expected[i] = row == 7 ? 3.0f : 3.0f / rows;
+      }
+      else {
+        // 16384 + 1 + 1 - 16384 versus 16384 + 7 + 7 - 16384.
+        if(row % 2 == 0) {
+          q[i] = q[i+48] = 128.0f;
+          q[i+16] = q[i+32] = 1.0f;
+        }
+        k[i] = 128.0f;
+        k[i+48] = -128.0f;
+        k[i+16] = k[i+32] = row % 2 == 0 ? 1.0f : 7.0f;
+        v[i] = row % 2 == 0 ? 0.0f : 1.0f;
+        expected[i] = row % 2 == 0 ? 1.0f / (1.0f + std::exp(-1.5f)) : 0.5f;
+      }
+    }
+
+    void* deviceBuf = nullptr;
+    CudaUtils::mallocAndCopyToDevice(name,data,deviceBuf,true);
+    Global::CustomScopeGuard cleanup([&]() { (void)cudaFree(deviceBuf); });
+    half* buf = static_cast<half*>(deviceBuf);
+    testAssert(customCudaFlashAttentionMma(
+      buf,buf+size,buf+2*size,nullptr,buf+3*size,1,rows,1,1,dim,dim,dim,dim,fp16QK,nullptr
+    ));
+    vector<float> actual(size);
+    CudaUtils::expensiveCopyFromDevice(name,actual.data(),size,buf+3*size,true);
+    numTestsRun++;
+    for(int i = 0; i < size; i++) {
+      // Allow for final FP16 rounding, and reject NaNs.
+      if(!(std::abs(actual[i] - expected[i]) <= 0.0005f)) {
+        cout << name << ", dim " << dim << ", fp16QK " << fp16QK << ", index " << i
+             << ": expected " << expected[i] << ", got " << actual[i] << endl;
+        return false;
+      }
+    }
+    return true;
+  };
+
+  bool ok = true;
+  for(int dim : {32,64}) {
+    for(bool fp16QK : {false,true}) {
+      ok &= run(Case::LargeValues, "Large attention values", dim, fp16QK);
+      ok &= run(Case::LargeScores, "Large attention scores", dim, fp16QK);
+      ok &= run(Case::OneLargeRow, "One overflowing attention row", dim, fp16QK);
+    }
+  }
+  ok &= run(Case::CancellingScores, "Cancelling attention scores", 64, false);
+  testAssert(ok);
+}
+#endif
+
 void Tests::runNNLayerTests() {
   NeuralNet::globalInitialize();
   int64_t numTestsRun = 0;
@@ -929,6 +1015,9 @@ void Tests::runNNLayerTests() {
   testBatchNormLayer(numTestsRun);
   testResidualBlock(numTestsRun);
   testGlobalPoolingResidualBlock(numTestsRun);
+#ifdef USE_CUDA_BACKEND
+  testCudaAttentionRange(numTestsRun);
+#endif
   NeuralNet::globalCleanup();
   cout << "Tested " << numTestsRun << " configurations" << endl;
   cout << "Done" << endl;
