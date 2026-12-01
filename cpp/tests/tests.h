@@ -72,6 +72,7 @@ namespace Tests {
   //testtrainingwrite.cpp
   void runTrainingWriteTests();
   void runPassAliveSuicideGameTests();
+  void runStartPosRulesTests();
   void runSelfplayInitTestsWithNN(const std::string& modelFile);
   void runSekiTrainWriteTests(const std::string& modelFile);
   void runMoreSelfplayTestsWithNN(const std::string& modelFile);

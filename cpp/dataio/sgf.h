@@ -121,6 +121,13 @@ struct Sgf {
     std::string metadata;
     //Scaling of training weight in the training data
     double trainingWeight = 1.0;
+    //Optional rules for games started from this sample, in any format Rules::parseRules accepts. Empty means
+    //unspecified. Kept unparsed so that each user of the sample decides how to handle rules it cannot parse
+    //or does not support. Any komi in the rules is ignored by self-play, which chooses komi itself.
+    std::string rules;
+    //Encore phase (0, 1, or 2) in effect at board, before any of the moves are played. Only meaningful with
+    //territory scoring. -1 if the json value was not one of those, which users of the sample should reject.
+    int encorePhase = 0;
 
     static std::string toJsonLine(const PositionSample& sample);
     static PositionSample ofJsonLine(const std::string& s);
@@ -132,7 +139,17 @@ struct Sgf {
     Sgf::PositionSample previousPosition(double newWeight) const;
     bool hasPreviousPositions(int numPrevious) const;
 
-    bool tryGetCurrentBoardHistory(const Rules& rules, Player& nextPlaToMove, BoardHistory& hist, const BoardHistoryModes& modes) const;
+    //Determine the rules and initial encore phase for replaying this sample, where defaultRules are the rules
+    //that would otherwise be used. Rules in the sample replace defaultRules, except that komi, friendlyPassOk,
+    //and whiteHandicapBonusRule are kept from defaultRules, since self-play chooses komi itself and never varies
+    //the other two. encorePhase is used if the resulting rules have territory scoring and ignored otherwise.
+    //Returns false and sets errorMessage if the rules fail to parse, encorePhase is invalid, or a nonzero
+    //encorePhase comes with rules that use area scoring. In that case, the outputs are defaultRules and 0.
+    bool tryGetRulesAndEncorePhase(const Rules& defaultRules, Rules& rulesOut, int& encorePhaseOut, std::string& errorMessage) const;
+
+    //Replays the moves under histRules, starting from encorePhase if histRules has territory scoring.
+    //Returns false if a move is illegal or encorePhase is invalid.
+    bool tryGetCurrentBoardHistory(const Rules& histRules, Player& nextPlaToMove, BoardHistory& hist, const BoardHistoryModes& modes) const;
 
     int64_t getCurrentTurnNumber() const;
 
