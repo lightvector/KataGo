@@ -58,8 +58,7 @@ CMODELBASE=$(basename "$CMODEL")
 # which any one suffices.
 MMA_USED="using tensor-core mma flash attention kernel"
 MMA_REJECTED="mma flash attention kernel rejected this launch"
-# Suffix on the MMA_USED line when cudaMmaAttentionFP16Accum=false. run_case forbids it in every
-# other case. This checks that only that config key can turn on FP32 accumulation.
+# The default and explicit false both use FP32 QK accumulation.
 MMA_FP32_ACCUM="mma flash attention kernel with FP32 accumulation"
 SDPA_USED="using cudnn graph SDPA attention"
 # Older cuDNN (e.g. 8.9.x) rejects some attention shapes that newer cuDNN accepts, in which case
@@ -148,8 +147,12 @@ run_case() {
   esac
   forbids="$forbids@$GRAPHS_FAILED"
   case "$overrides" in
-    *cudaMmaAttentionFP16Accum=false*) ;;
-    *) forbids="$forbids@$MMA_FP32_ACCUM" ;;
+    *cudaMmaAttentionFP16Accum=true*) forbids="$forbids@$MMA_FP32_ACCUM" ;;
+    *)
+      if [[ "@$expects@" == *"@$MMA_USED@"* ]]; then
+        expects="$expects@$MMA_FP32_ACCUM"
+      fi
+      ;;
   esac
   local outfile="$RESULTSDIR/$name.txt"
   local qflag=()
@@ -350,16 +353,19 @@ run_case t_fuseresnorm_off_rect "$TMODEL" rectangle quick "$TMODELBASE"_sizerect
   "$MMA_USED@$QKV_COMBINED@$FFN_USED" \
   "$FUSED_RESNORM"
 
-# FP32 instead of FP16 accumulation inside the mma attention kernel, masked and exact-size paths.
-run_case t_attn_fp32_accum_rect "$TMODEL" rectangle quick "$TMODELBASE"_sizerect_quick.txt \
-  "requireMaxBoardSize=False,cudaMmaAttentionFP16Accum=false" \
-  "$MMA_USED@$MMA_FP32_ACCUM@$QKV_COMBINED@$FUSED_RESNORM@$FFN_USED" \
-  "$SDPA_USED"
-
-run_case t_attn_fp32_accum_exact19 "$TMODEL" 19 quick "$TMODELBASE"_size19_quick.txt \
-  "requireMaxBoardSize=True,cudaMmaAttentionFP16Accum=false" \
-  "$MMA_USED@$MMA_FP32_ACCUM@$QKV_COMBINED@$FFN_USED" \
-  "$SDPA_USED@$FUSED_RESNORM"
+# Check both explicit QK precision settings on masked and exact-size inputs.
+for precision in fp32 fp16; do
+  fp16_accum=false
+  if [ "$precision" = "fp16" ]; then fp16_accum=true; fi
+  run_case "t_attn_${precision}_accum_rect" "$TMODEL" rectangle quick "$TMODELBASE"_sizerect_quick.txt \
+    "requireMaxBoardSize=False,cudaMmaAttentionFP16Accum=$fp16_accum" \
+    "$MMA_USED@$QKV_COMBINED@$FUSED_RESNORM@$FFN_USED" \
+    "$SDPA_USED"
+  run_case "t_attn_${precision}_accum_exact19" "$TMODEL" 19 quick "$TMODELBASE"_size19_quick.txt \
+    "requireMaxBoardSize=True,cudaMmaAttentionFP16Accum=$fp16_accum" \
+    "$MMA_USED@$QKV_COMBINED@$FFN_USED" \
+    "$SDPA_USED@$FUSED_RESNORM"
+done
 
 # CUDA graphs off: every forward pass launches its kernels directly.
 run_case t_graphs_off_rect "$TMODEL" rectangle quick "$TMODELBASE"_sizerect_quick.txt \

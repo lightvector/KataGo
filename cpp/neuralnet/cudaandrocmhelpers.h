@@ -131,12 +131,12 @@ void customCudaFlashAttention(
   int batchSize, int seqLen, int numHeads, int numKVHeads, int qHeadDim, int vHeadDim, cudaStream_t stream
 );
 
-//Tensor-core (mma.sync) flash attention, CUDA-only and sm_80+ only. Same semantics as
+//Tensor-core (mma.sync) flash attention, CUDA-only and sm_75+ only. Same semantics as
 //customCudaFlashAttention except that Q and K/V take explicit per-token row strides (in
 //halfs), allowing them to be interior slices of a combined projection output. Returns false
 //without launching anything if the build, shape, strides, or alignment do not support it -
-//the caller must check the device architecture and fall back. fp16Accum selects FP16 instead of
-//FP32 accumulation inside the QK^T and PV matrix multiplies.
+//the caller must check the device architecture and fall back. fp16Accum allows FP16 QK^T
+//accumulation with an FP32 retry on overflow. PV always accumulates in FP32.
 bool customCudaFlashAttentionMma(
   const half* Q, const half* K, const half* V, const half* mask, half* output,
   int batchSize, int seqLen, int numHeads, int numKVHeads, int qHeadDim, int vHeadDim,

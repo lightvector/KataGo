@@ -189,7 +189,7 @@ parser.add_argument('-filename-prefix', help='filename prefix to save to within 
 parser.add_argument('-use-swa', help='Use SWA model', action="store_true", required=False)
 parser.add_argument('-export-14-as-15', help='Export model version 14 as 15', action="store_true", required=False)
 parser.add_argument('-export-15-or-16-as-17', help='Export model version 15 or 16 as 17', action="store_true", required=False)
-parser.add_argument('-attn-logit-bound-limit', help='Refuse to export if the data-free attention logit bound of any layer is above this. In fp16 inference backends attention logits overflow at 65504/sqrt(q head dim), which is about 11600 for head dim 32 and 8200 for head dim 64. The default leaves some room below that.', type=float, default=7500.0, required=False)
+parser.add_argument('-attn-logit-bound-limit', help='Refuse to export if the data-free attention logit bound of any layer is above this. With unguarded fp16 QK accumulation, attention logits can overflow at 65504/sqrt(q head dim), which is about 11600 for head dim 32 and 8200 for head dim 64. The default leaves some room below that.', type=float, default=7500.0, required=False)
 parser.add_argument('-ignore-attn-logit-bound', help='Export anyway when the attention logit bound limit is exceeded', action="store_true", required=False)
 parser.add_argument('-prune-dead-ffn-channels', help='Leave out transformer FFN hidden channels whose weights are all zero, to improve performance', action="store_true", required=False)
 parser.add_argument('-prune-ffn-scratch-factor', help='With -prune-dead-ffn-channels, the sum of the distinct FFN widths in use may be at most this multiple of the original width. Inference backends keep scratch memory for each distinct width, so this bounds the growth of that memory (default 2.0)', type=float, default=2.0, required=False)
@@ -244,8 +244,8 @@ def main(args):
 
     # ATTN LOGIT BOUND GUARD -------------------------------------------------------
     # Check from the weights alone that attention logits stay within what fp16 inference backends
-    # can handle, for any input. Some backends compute the q.k dot product in fp16, for example the
-    # CUDA backend's default tensor-core attention. These overflow when a logit reaches
+    # can handle, for any input. Older CUDA builds use unguarded fp16 QK accumulation by default.
+    # Their raw dot products can overflow when the scaled logit reaches
     # 65504/sqrt(q head dim), which is about 11600 for head dim 32 and 8200 for head dim 64.
     # Other backends mask off-board keys by adding -3e4, so logits must also stay well below 3e4.
     # See compute_attn_logit_dataless_bounds for the derivation and its tightness.
@@ -265,7 +265,7 @@ def main(args):
         if worst > args["attn_logit_bound_limit"]:
             msg = (
                 f"Attention logit bound of layer {worst_name} is {worst:.0f}, exceeding the export limit "
-                f"{args['attn_logit_bound_limit']:.0f}. FP16 inference backends overflow when an attention logit "
+                f"{args['attn_logit_bound_limit']:.0f}. With unguarded FP16 QK accumulation, overflow can occur when an attention logit "
                 f"reaches 65504/sqrt(q head dim), which is about 11600 for head dim 32 and 8200 for head dim 64. "
                 f"They also mask off-board keys by adding -3e4, which needs logits well below 3e4. "
                 f"This bound is computed from the weights alone and is usually several times larger than the "

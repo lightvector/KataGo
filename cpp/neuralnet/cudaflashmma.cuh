@@ -4,17 +4,15 @@
 //   - Q/K/V/output are BSHD row-major FP16: element (b, s, h, d) at offset
 //     ((b*seqLen + s)*numHeads + h)*headDim + d, with numKVHeads for K/V.
 //   - GQA: query head h uses kv head (h * numKVHeads / numHeads).
-//   - Softmax scale 1/sqrt(qHeadDim), applied to the FP32 QK^T result.
+//   - Softmax scale 1/sqrt(qHeadDim), applied after the QK^T dot product.
 //   - mask: optional [batchSize, seqLen] FP16, NULL = no mask. mask[b*s+k] == 0 excludes
 //     key position k (as if score were -inf). A query row whose own mask is 0, or whose
 //     keys are all masked, outputs zeros.
 //
 // FlashAttention-2 style: online softmax in FP32, K/V tiled through shared memory,
 // Q fragments held in registers, one warp per 16 query rows. P (the softmax numerator) is
-// rounded to FP16 for the PV mma, as in standard FlashAttention implementations. The QK^T and
-// PV mmas accumulate in FP16 (2x issue rate on consumer GeForce GPUs) or in FP32, selected per
-// launch through the kernel's F16ACC template parameter. FP16 accumulation overflows when a raw
-// QK^T sum exceeds the FP16 range, which bounds attention logits at about 65504/sqrt(head dim).
+// rounded to FP16 for the PV mma, as in standard FlashAttention implementations. PV always
+// accumulates in FP32: the numerator can exceed the FP16 range before row normalization.
 //
 // Requires sm_75+ at runtime. sm_80+ uses mma.sync.aligned.m16n8k16 with cp.async prefetch.
 // sm_75 uses pairs of mma.sync.aligned.m16n8k8 and synchronous copies instead. For older archs
@@ -155,11 +153,9 @@ __device__ __forceinline__ void fmmaCpAsyncWaitAll() {
 #define FMMA_NEG_BIG (-1e30f)
 
 // D = qHeadDim = vHeadDim; 32 or 64.
-// F16ACC: QK^T accumulates in FP16 (its k = D is short), and PV accumulates each kv tile in FP16
-// before being added into the FP32 running output, so FP16 rounding never compounds across kv
-// tiles. Softmax statistics stay FP32. This matches the FP16-accumulate precision the FP16 path
-// already uses for its GEMMs (cublasHgemm), and doubles tensor core throughput on GeForce cards.
-template<int D, bool F16ACC>
+// A finite scaled logit can have a raw dot product outside the FP16 range.
+// When FP16 QK accumulation is enabled, retry those warp tiles in FP32.
+template<int D, bool FP16_QK>
 __global__ void __launch_bounds__(FMMA_NWARPS * 32)
 flashAttentionMmaKernel(
   const half* __restrict__ Q, const half* __restrict__ K, const half* __restrict__ V,
@@ -315,7 +311,8 @@ flashAttentionMmaKernel(
     // S = Q K^T for this warp's 16 rows x BKV cols. B fragments via ldmatrix: per
     // (kt, ntp) one x4 covers score n-tiles 2*ntp and 2*ntp+1 (kv rows ntp*16..+15,
     // head-dim cols kt*16..+15).
-    if constexpr(F16ACC) {
+    bool useFP32QK = !FP16_QK;
+    if(FP16_QK) {
       uint32_t sH[NT_S][2];
       #pragma unroll
       for(int nt = 0; nt < NT_S; nt++) { sH[nt][0] = 0u; sH[nt][1] = 0u; }
@@ -331,14 +328,18 @@ flashAttentionMmaKernel(
           fmmaMma16816F16(sH[2 * ntp + 1], qA[kt], b + 2);
         }
       }
+      bool overflow = false;
       #pragma unroll
       for(int nt = 0; nt < NT_S; nt++) {
         float2 lo = fmmaUnpackHalf2(sH[nt][0]);
         float2 hi = fmmaUnpackHalf2(sH[nt][1]);
         sFrag[nt][0] = lo.x; sFrag[nt][1] = lo.y; sFrag[nt][2] = hi.x; sFrag[nt][3] = hi.y;
+        overflow |= !isfinite(lo.x) || !isfinite(lo.y) || !isfinite(hi.x) || !isfinite(hi.y);
       }
+      // ldmatrix and mma require every lane of the warp to take the same path.
+      useFP32QK = __any_sync(0xffffffff, overflow);
     }
-    else {
+    if(useFP32QK) {
       #pragma unroll
       for(int nt = 0; nt < NT_S; nt++) {
         sFrag[nt][0] = 0.0f; sFrag[nt][1] = 0.0f; sFrag[nt][2] = 0.0f; sFrag[nt][3] = 0.0f;
@@ -451,39 +452,15 @@ flashAttentionMmaKernel(
 
     // O += P V. B fragments via transposed ldmatrix: per (c, nt) one x4 covers PV
     // k-tiles 2*c and 2*c+1 (kv rows c*32 + lane, output cols nt*8..+7).
-    if constexpr(F16ACC) {
-      uint32_t oH[NT_O][2];
-      #pragma unroll
-      for(int nt = 0; nt < NT_O; nt++) { oH[nt][0] = 0u; oH[nt][1] = 0u; }
-      #pragma unroll
-      for(int c = 0; c < KT_PV / 2; c++) {
-        #pragma unroll
-        for(int nt = 0; nt < NT_O; nt++) {
-          uint32_t b[4];
-          const half* rp = &vTile[(c * 32 + lane) * ST + nt * 8];
-          fmmaLdmatrixX4Trans(b[0], b[1], b[2], b[3], rp);
-          fmmaMma16816F16(oH[nt], pA[2 * c], b);
-          fmmaMma16816F16(oH[nt], pA[2 * c + 1], b + 2);
-        }
-      }
+    #pragma unroll
+    for(int c = 0; c < KT_PV / 2; c++) {
       #pragma unroll
       for(int nt = 0; nt < NT_O; nt++) {
-        float2 lo = fmmaUnpackHalf2(oH[nt][0]);
-        float2 hi = fmmaUnpackHalf2(oH[nt][1]);
-        oFrag[nt][0] += lo.x; oFrag[nt][1] += lo.y; oFrag[nt][2] += hi.x; oFrag[nt][3] += hi.y;
-      }
-    }
-    else {
-      #pragma unroll
-      for(int c = 0; c < KT_PV / 2; c++) {
-        #pragma unroll
-        for(int nt = 0; nt < NT_O; nt++) {
-          uint32_t b[4];
-          const half* rp = &vTile[(c * 32 + lane) * ST + nt * 8];
-          fmmaLdmatrixX4Trans(b[0], b[1], b[2], b[3], rp);
-          fmmaMma16816(oFrag[nt], pA[2 * c], b);
-          fmmaMma16816(oFrag[nt], pA[2 * c + 1], b + 2);
-        }
+        uint32_t b[4];
+        const half* rp = &vTile[(c * 32 + lane) * ST + nt * 8];
+        fmmaLdmatrixX4Trans(b[0], b[1], b[2], b[3], rp);
+        fmmaMma16816(oFrag[nt], pA[2 * c], b);
+        fmmaMma16816(oFrag[nt], pA[2 * c + 1], b + 2);
       }
     }
   }
