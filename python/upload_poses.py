@@ -129,7 +129,8 @@ def handle_file(poses_by_key, poses_file):
                 pos["board"] + "$" +
                 pos["hintLoc"] + "$" +
                 str(pos.get("rules") or "") + "$" +
-                str(pos.get("encorePhase") or 0)
+                str(pos.get("encorePhase") or 0) + "$" +
+                str(pos.get("exactStart") or False)
             )
 
             if len(pos["movePlas"]) > 0:
@@ -169,8 +170,8 @@ for poses_file_or_dir in poses_files_or_dirs:
 
 if len(rules_errors) > 0:
     for error in rules_errors[:20]:
-        log("Invalid rules or encorePhase: " + error)
-    log("Found %d positions with invalid rules or encorePhase, not uploading anything" % len(rules_errors))
+        log("Invalid rules, encorePhase, or exactStart: " + error)
+    log("Found %d positions with invalid rules, encorePhase, or exactStart, not uploading anything" % len(rules_errors))
     write_log()
     sys.exit(1)
 

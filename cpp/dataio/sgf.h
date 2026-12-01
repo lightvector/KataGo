@@ -128,6 +128,10 @@ struct Sgf {
     //Encore phase (0, 1, or 2) in effect at board, before any of the moves are played. Only meaningful with
     //territory scoring. -1 if the json value was not one of those, which users of the sample should reject.
     int encorePhase = 0;
+    //1 if games should start exactly at this sample, without the random policy moves and other randomization that
+    //self-play may otherwise apply to a start position without a hint. 0 by default. -1 if the json value was not
+    //a bool, which users of the sample should reject.
+    int exactStart = 0;
 
     static std::string toJsonLine(const PositionSample& sample);
     static PositionSample ofJsonLine(const std::string& s);
@@ -145,6 +149,7 @@ struct Sgf {
     //the other two. encorePhase is used if the resulting rules have territory scoring and ignored otherwise.
     //Returns false and sets errorMessage if the rules fail to parse, encorePhase is invalid, or a nonzero
     //encorePhase comes with rules that use area scoring. In that case, the outputs are defaultRules and 0.
+    //Since all users of the optional fields run this check, it also returns false if exactStart is invalid.
     bool tryGetRulesAndEncorePhase(const Rules& defaultRules, Rules& rulesOut, int& encorePhaseOut, std::string& errorMessage) const;
 
     //Replays the moves under histRules, starting from encorePhase if histRules has territory scoring.

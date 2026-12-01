@@ -1197,6 +1197,10 @@ string Sgf::PositionSample::toJsonLine(const Sgf::PositionSample& sample) {
     data["rules"] = sample.rules;
   if(sample.encorePhase != 0)
     data["encorePhase"] = sample.encorePhase;
+  if(sample.exactStart == 1)
+    data["exactStart"] = true;
+  else if(sample.exactStart != 0)
+    data["exactStart"] = sample.exactStart;
   return data.dump();
 }
 
@@ -1253,6 +1257,13 @@ Sgf::PositionSample Sgf::PositionSample::ofJsonLine(const string& s) {
         if(encorePhase >= 0 && encorePhase <= 2)
           sample.encorePhase = (int)encorePhase;
       }
+    }
+    sample.exactStart = 0;
+    if(data.find("exactStart") != data.end() && !data["exactStart"].is_null()) {
+      if(data["exactStart"].is_boolean())
+        sample.exactStart = data["exactStart"].get<bool>() ? 1 : 0;
+      else
+        sample.exactStart = -1;
     }
   }
   catch(nlohmann::detail::exception& e) {
@@ -1317,6 +1328,10 @@ bool Sgf::PositionSample::tryGetRulesAndEncorePhase(
     errorMessage = "encorePhase must be 0, 1, or 2";
     return false;
   }
+  if(exactStart < 0 || exactStart > 1) {
+    errorMessage = "exactStart must be true or false";
+    return false;
+  }
   int initialEncorePhase = 0;
   if(encorePhase > 0) {
     if(parsedRules.scoringRule == Rules::SCORING_TERRITORY)
@@ -1378,6 +1393,8 @@ bool Sgf::PositionSample::isEqualForTesting(const Sgf::PositionSample& other, bo
   if(rules != other.rules)
     return false;
   if(encorePhase != other.encorePhase)
+    return false;
+  if(exactStart != other.exactStart)
     return false;
   return true;
 }

@@ -57,6 +57,8 @@ struct OtherGameProperties {
   bool isSgfPos = false;
   bool isHintPos = false;
   bool allowPolicyInit = true;
+  //Start position that asked to start exactly as given, with no random policy moves or cleanup-training start.
+  bool isExactStart = false;
   bool isFork = false;
   bool isHintFork = false;
 

@@ -341,7 +341,7 @@ void GameInitializer::initShared(ConfigParser& cfg, Logger& logger) {
           int encorePhaseBuf;
           string errorMessage;
           if(!tryGetStartPosRules(posSample, Rules(), rulesBuf, encorePhaseBuf, errorMessage))
-            throw StringError("Invalid rules or encorePhase in " + files[i] + ": " + errorMessage + "\n" + line);
+            throw StringError("Invalid rules, encorePhase, or exactStart in " + files[i] + ": " + errorMessage + "\n" + line);
           hintPoses.push_back(posSample);
         }
       }
@@ -587,6 +587,7 @@ void GameInitializer::createGameSharedUnsynchronized(
     otherGameProps.isSgfPos = false;
     otherGameProps.isHintPos = false;
     otherGameProps.allowPolicyInit = false; //On fork positions, don't play extra moves at start
+    otherGameProps.isExactStart = false;
     otherGameProps.isFork = true;
     otherGameProps.isHintFork = initialPosition->isHintFork;
     otherGameProps.hintLoc = Board::NULL_LOC;
@@ -665,7 +666,9 @@ void GameInitializer::createGameSharedUnsynchronized(
 
     otherGameProps.isSgfPos = hintLoc == Board::NULL_LOC;
     otherGameProps.isHintPos = hintLoc != Board::NULL_LOC;
-    otherGameProps.allowPolicyInit = hintLoc == Board::NULL_LOC; //On sgf positions, do allow extra moves at start
+    otherGameProps.isExactStart = startPos.exactStart == 1;
+    //On sgf positions, do allow extra moves at start, unless the position asks to start exactly as given
+    otherGameProps.allowPolicyInit = hintLoc == Board::NULL_LOC && !otherGameProps.isExactStart;
     otherGameProps.isFork = false;
     otherGameProps.isHintFork = false;
     otherGameProps.hintLoc = hintLoc;
@@ -694,6 +697,7 @@ void GameInitializer::createGameSharedUnsynchronized(
     otherGameProps.isSgfPos = false;
     otherGameProps.isHintPos = false;
     otherGameProps.allowPolicyInit = true; //Handicap and regular games do allow policy init
+    otherGameProps.isExactStart = false;
     otherGameProps.isFork = false;
     otherGameProps.isHintFork = false;
     otherGameProps.hintLoc = Board::NULL_LOC;
@@ -1794,6 +1798,7 @@ FinishedGameData* Play::runGame(
   if(
     playSettings.forSelfPlay &&
     !otherGameProps.isHintPos &&
+    !otherGameProps.isExactStart &&
     hist.rules.scoringRule == Rules::SCORING_TERRITORY &&
     hist.encorePhase == 0 &&
     gameRand.nextBool(0.04) &&

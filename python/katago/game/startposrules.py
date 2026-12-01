@@ -1,6 +1,6 @@
 """
-Validation of the optional "rules" and "encorePhase" fields of start position json lines, mirroring what
-KataGo's C++ does with them (Rules::parseRules, Sgf::PositionSample::tryGetRulesAndEncorePhase, and
+Validation of the optional "rules", "encorePhase", and "exactStart" fields of start position json lines,
+mirroring what KataGo's C++ does with them (Rules::parseRules, Sgf::PositionSample::tryGetRulesAndEncorePhase, and
 GameInitializer::isAllowedRules).
 
 The parser accepts the same three formats as Rules::parseRules: named rulesets like "japanese", rules json,
@@ -169,8 +169,8 @@ def read_allowed_rules_from_config(path: str) -> Dict[str, List[Any]]:
 
 def validate_startpos_rules(pos: Dict[str, Any], allowed: Optional[Dict[str, List[Any]]] = None) -> Optional[str]:
     """
-    Check the "rules" and "encorePhase" fields of a parsed start position line. If allowed is given (from
-    read_allowed_rules_from_config), also check that the rules are ones that run can choose.
+    Check the "rules", "encorePhase", and "exactStart" fields of a parsed start position line. If allowed is given
+    (from read_allowed_rules_from_config), also check that the rules are ones that run can choose.
     Returns None if fine, otherwise an error message.
     """
     rules = pos.get("rules")
@@ -196,4 +196,8 @@ def validate_startpos_rules(pos: Dict[str, Any], allowed: Optional[Dict[str, Lis
             return "encorePhase must be 0, 1, or 2, got %r" % (encore_phase,)
         if encore_phase > 0 and parsed is not None and parsed["scoring"] != "TERRITORY":
             return "encorePhase %d requires territory scoring, but rules are %s" % (encore_phase, rules)
+
+    exact_start = pos.get("exactStart")
+    if exact_start is not None and not isinstance(exact_start, bool):
+        return "exactStart must be true or false, got %r" % (exact_start,)
     return None

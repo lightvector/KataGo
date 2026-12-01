@@ -3546,6 +3546,23 @@ void Tests::runStartPosRulesTests() {
     Sgf::PositionSample odd2 = Sgf::PositionSample::ofJsonLine(data.dump());
     testAssert(odd2.rules == "");
     testAssert(odd2.encorePhase == 2);
+
+    Sgf::PositionSample exact = makeSample({Move(e5,P_BLACK)}, "", 0);
+    exact.exactStart = 1;
+    string exactLine = Sgf::PositionSample::toJsonLine(exact);
+    testAssert(exactLine.find("\"exactStart\":true") != string::npos);
+    testAssert(Sgf::PositionSample::ofJsonLine(exactLine).exactStart == 1);
+    Rules rulesBuf;
+    int encorePhaseBuf;
+    string errorMessage;
+    testAssert(exact.tryGetRulesAndEncorePhase(Rules(), rulesBuf, encorePhaseBuf, errorMessage));
+    nlohmann::json exactData = nlohmann::json::parse(exactLine);
+    exactData["exactStart"] = "yes";
+    Sgf::PositionSample badExact = Sgf::PositionSample::ofJsonLine(exactData.dump());
+    testAssert(badExact.exactStart == -1);
+    testAssert(!badExact.tryGetRulesAndEncorePhase(Rules(), rulesBuf, encorePhaseBuf, errorMessage));
+    exactData["exactStart"] = nullptr;
+    testAssert(Sgf::PositionSample::ofJsonLine(exactData.dump()).exactStart == 0);
   }
 
   std::map<string,string> cfgParams = {
@@ -3694,7 +3711,7 @@ void Tests::runStartPosRulesTests() {
       GameInitializer init(hintCfg, logger, "startposrulestesthint");
     };
     loadHintPoses("tests/data/startposrules/good");
-    for(const string& dir: {string("tests/data/startposrules/badrules"), string("tests/data/startposrules/badencore")}) {
+    for(const string& dir: {string("tests/data/startposrules/badrules"), string("tests/data/startposrules/badencore"), string("tests/data/startposrules/badexactstart")}) {
       bool threw = false;
       try {
         loadHintPoses(dir);
@@ -3822,6 +3839,41 @@ void Tests::runStartPosRulesTests() {
       testAssert(fork->hist.moveHistory.size() == 2);
       testAssert(fork->hist.moveHistory[1].loc == hintLoc);
       delete data;
+    }
+    //exactStart skips the random policy moves and the cleanup-training start, which otherwise change the start
+    {
+      PlaySettings initSettings = playSettings;
+      initSettings.startPosesPolicyInitAreaProp = 1.0;
+      std::map<string,string> gameParams = cfgParams;
+      gameParams["maxMovesPerGame"] = "2";
+      gameParams["logSearchInfo"] = "false";
+      gameParams["logMoves"] = "false";
+      ConfigParser gameCfg(gameParams);
+      Sgf::PositionSample plainSample = makeSample({Move(e5,P_BLACK),Move(pass,P_WHITE)}, "japanese", 0);
+      Sgf::PositionSample exactSample = plainSample;
+      exactSample.exactStart = 1;
+      int numPlainChanged = 0;
+      for(int i = 0; i<60; i++) {
+        string seed = "startposrulesexactstart" + Global::intToString(i);
+        for(bool isExact: {false, true}) {
+          ForkData forkData;
+          GameRunner gameRunner(gameCfg, seed, initSettings, logger);
+          auto shouldStop = []() noexcept { return false; };
+          const Sgf::PositionSample& sample = isExact ? exactSample : plainSample;
+          FinishedGameData* data = gameRunner.runGame(seed, botSpec, botSpec, &forkData, &sample, logger, shouldStop, nullptr, nullptr, nullptr, nullptr);
+          testAssert(data != nullptr);
+          bool unchanged =
+            data->mode == FinishedGameData::MODE_SGFPOS &&
+            data->startHist.moveHistory.size() == sample.moves.size() &&
+            data->startHist.encorePhase == 0;
+          if(isExact)
+            testAssert(unchanged);
+          else if(!unchanged)
+            numPlainChanged += 1;
+          delete data;
+        }
+      }
+      testAssert(numPlainChanged > 0);
     }
     delete nnEval;
     NeuralNet::globalCleanup();

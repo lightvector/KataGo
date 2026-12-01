@@ -2107,7 +2107,7 @@ int MainCmds::trystartposes(const vector<string>& args) {
     int encorePhase;
     string errorMessage;
     if(!startPos.tryGetRulesAndEncorePhase(PlayUtils::genRandomRules(seedRand), rules, encorePhase, errorMessage))
-      throw StringError("Invalid rules or encorePhase in startpos: " + errorMessage + "\n" + Sgf::PositionSample::toJsonLine(startPos));
+      throw StringError("Invalid rules, encorePhase, or exactStart in startpos: " + errorMessage + "\n" + Sgf::PositionSample::toJsonLine(startPos));
     Board board = startPos.board;
     Player pla = startPos.nextPla;
     BoardHistory hist;
@@ -2291,7 +2291,7 @@ int MainCmds::viewstartposes(const vector<string>& args) {
     int encorePhase;
     string errorMessage;
     if(!startPos.tryGetRulesAndEncorePhase(rules, startPosRules, encorePhase, errorMessage)) {
-      string message = "Invalid rules or encorePhase in startpos in " + Global::concat(startPosesFiles,",") + ": " + errorMessage + "\n" + Sgf::PositionSample::toJsonLine(startPos);
+      string message = "Invalid rules, encorePhase, or exactStart in startpos in " + Global::concat(startPosesFiles,",") + ": " + errorMessage + "\n" + Sgf::PositionSample::toJsonLine(startPos);
       if(checkLegality) {
         cout << message << endl;
         continue;
@@ -2361,6 +2361,8 @@ int MainCmds::viewstartposes(const vector<string>& args) {
       cout << "Rules: " << hist.rules.toStringNoKomiMaybeNice() << (startPos.rules.size() > 0 ? " (from startpos)" : "") << "\n";
       if(hist.encorePhase > 0)
         cout << "Encore phase: " << hist.encorePhase << "\n";
+      if(startPos.exactStart == 1)
+        cout << "Exact start: true\n";
       cout << "Auto komi: " << hist.rules.komi << "\n";
       Board::printBoard(cout, board, hintLoc, &(hist.moveHistory));
       cout << endl;
