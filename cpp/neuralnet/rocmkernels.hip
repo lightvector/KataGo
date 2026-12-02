@@ -33,9 +33,11 @@ bool rocmArchHasDot2(const char* gcnArchName) {
 
 bool rocmDot2AttentionPreferredArch(const char* gcnArchName) {
   const std::string arch = rkArchBaseName(gcnArchName);
+  // Matched by family rather than by "gfx1x" prefix, so that a future arch sharing a prefix (such as
+  // gfx1250) does not skip CK without being measured.
   return
-    arch.compare(0, 5, "gfx10") == 0 || arch.compare(0, 5, "gfx11") == 0 || arch.compare(0, 5, "gfx12") == 0 ||
-    arch.compare(0, 5, "gfx94") == 0;
+    arch.compare(0, 6, "gfx103") == 0 || arch.compare(0, 6, "gfx110") == 0 || arch.compare(0, 6, "gfx115") == 0 ||
+    arch.compare(0, 6, "gfx120") == 0 || arch.compare(0, 5, "gfx94") == 0;
 }
 
 typedef _Float16 rk_h2 __attribute__((ext_vector_type(2)));

@@ -2936,8 +2936,8 @@ struct TransformerAttentionBlock {
 #else
     // ROCm: one combined GEMM is at least as fast as the three strided-batched projections (0-3%
     // faster end to end on gfx942 with hipBLAS, more with the CK GEMM kernels on gfx103x). Only
-    // when the dot2 kernels are the sole consumer of Q/K/V, since they apply RoPE themselves and
-    // the CK fused attention path takes only separate Q, K and V buffers.
+    // when the dot2 kernels are the sole consumer of Q/K/V, since they apply RoPE themselves and the
+    // CK fused attention path is only set up for separate Q, K and V buffers.
     const bool dot2SupportsShape =
       rocmDot2AttentionSupportsShape(desc->numHeads, desc->numKVHeads, desc->qHeadDim, desc->vHeadDim);
     return
@@ -3387,11 +3387,11 @@ struct TransformerAttentionBlock {
     }
 #endif
 #else  // KATAGO_GPU_HIP
-    // Step 4: Scaled dot-product attention. When enabled and available, try the CK FMHA fused path
-    // first (only supports FP16, matching the CUDA backend's cudnn-frontend SDPA path, which is
-    // also FP16-only). Otherwise, or if CK reports the shape/traits as unsupported at runtime,
-    // fall back to the plain online-softmax kernel, which is fully adequate at KataGo's sequence
-    // lengths.
+    // Step 4: Scaled dot-product attention. When enabled and available, and the dot2 kernels are not
+    // preferred for this shape (rocmDot2PreferredForShape), try the CK FMHA fused path first (FP16
+    // only, like the CUDA backend's cudnn-frontend SDPA path). Otherwise, or if CK reports the
+    // shape as unsupported at runtime, use the dot2 kernels where they apply, else the plain
+    // online-softmax kernel.
     SizedBuf<void*> attnOutBuf(scratch->allocator, scratch->getBufSizeXY(numHeads * vHeadDim));
 
     bool usedSDPA = false;
@@ -5548,6 +5548,20 @@ struct ComputeHandle {
   {
     // See rocmGraphCaptureMutex.
     std::unique_lock<std::shared_mutex> captureExclusion(rocmGraphCaptureMutex());
+    // If construction throws partway, this releases what was already built while the lock above is
+    // still held, rather than leaving it to the member destructors after the lock is released.
+    struct ReleaseOnFailure {
+      ComputeHandle* handle;
+      bool armed;
+      ~ReleaseOnFailure() {
+        if(armed) {
+          handle->buffers.reset();
+          handle->scratch.reset();
+          handle->model.reset();
+          handle->cudaHandles.reset();
+        }
+      }
+    } releaseOnFailure{this, true};
     cudaHandles = std::make_unique<CudaHandles>(
       majorComputeCapability,minorComputeCapability,logger,ckFmhaArchSupported,context->disableFusedAttention);
     // Must be set before building the model: the weight-owning layers and ConvLayer read them
@@ -5590,6 +5604,7 @@ struct ComputeHandle {
     //another handle on this GPU may be capturing a graph (see ForwardGraphCache).
     CUDA_ERR("ComputeHandle", hipStreamSynchronize(cudaHandles->stream.stream));
     CUDA_ERR("ComputeHandle", hipStreamSynchronize(0));
+    releaseOnFailure.armed = false;
   }
 #endif
   ~ComputeHandle() {
@@ -6157,8 +6172,14 @@ static void runForwardMaybeGraph(ComputeHandle* gpuHandle, int batchSize, cudaSt
     giveUp(string("instantiate: ") + cudaGetErrorString(instErr));
     return;
   }
+  // A failed first launch is treated like a failed capture rather than as a fatal error.
+  cudaError_t launchErr = cudaGraphLaunch(exec, stream);
+  if(launchErr != cudaSuccess) {
+    (void)cudaGraphExecDestroy(exec);
+    giveUp(string("first launch: ") + cudaGetErrorString(launchErr));
+    return;
+  }
   gc.execs[batchSize] = exec;
-  CUDA_ERR("getOutput graph launch", cudaGraphLaunch(exec, stream));
 }
 
 void NeuralNet::getOutput(
