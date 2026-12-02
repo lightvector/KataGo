@@ -12,10 +12,13 @@
 // hipDeviceProp_t::gcnArchName (e.g. "gfx1030" or "gfx90a:sramecc+:xnack-"). The archs without it
 // (GCN gfx900-class and RDNA1 gfx1010/gfx1013) get empty kernel bodies, so callers must check this.
 bool rocmArchHasDot2(const char* gcnArchName);
-// Whether rocmUseDot2Attention = auto enables the dot2 attention kernels on this arch: only RDNA2
-// (gfx1030-gfx1036), where they were developed and measured (on gfx1030). Other archs with
-// v_dot2_f32_f16 run them only with rocmUseDot2Attention = true.
-bool rocmDot2AttentionAutoArch(const char* gcnArchName);
+// Whether rocmUseDot2Attention = auto prefers the dot2 attention kernels over CK's fused attention
+// on this arch, for head dim 32 (see rocmDot2PreferredForShape in the backend): RDNA2 (gfx103x),
+// RDNA3/3.5 (gfx110x, gfx115x), RDNA4 (gfx120x) and gfx94x. Wherever both exist (gfx1100,
+// gfx1151, gfx1200, gfx1201, gfx942), dot2 at head dim 32 measured as fast as CK FMHA or up to 45%
+// faster end to end, at batch sizes 1 to 256. On the other archs, which were not measured, auto
+// uses dot2 only when the CK path does not run.
+bool rocmDot2AttentionPreferredArch(const char* gcnArchName);
 
 //==============================================================================================
 // dot2 scaled dot product attention

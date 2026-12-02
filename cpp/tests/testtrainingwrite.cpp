@@ -3492,3 +3492,391 @@ void Tests::runPassAliveSuicideGameTests() {
   NeuralNet::globalCleanup();
   cout << "Done" << endl;
 }
+
+void Tests::runStartPosRulesTests() {
+  cout << "Running start position rules tests" << endl;
+  Logger logger(nullptr, false, false, false);
+
+  auto makeSample = [](const vector<Move>& moves, const string& rules, int encorePhase) {
+    Sgf::PositionSample sample;
+    sample.board = Board(9,9);
+    sample.nextPla = P_BLACK;
+    sample.moves = moves;
+    sample.initialTurnNumber = 0;
+    sample.hintLoc = Board::NULL_LOC;
+    sample.weight = 1.0;
+    sample.rules = rules;
+    sample.encorePhase = encorePhase;
+    return sample;
+  };
+  const Loc e5 = Location::getLoc(4,4,9);
+  const Loc pass = Board::PASS_LOC;
+
+  //Json round trip, lines without rules or encorePhase, and tolerance of bad values for them
+  {
+    Sgf::PositionSample sample = makeSample({Move(e5,P_BLACK),Move(pass,P_WHITE)}, "japanese", 1);
+    string line = Sgf::PositionSample::toJsonLine(sample);
+    testAssert(line.find("\"rules\":\"japanese\"") != string::npos);
+    testAssert(line.find("\"encorePhase\":1") != string::npos);
+    testAssert(sample.isEqualForTesting(Sgf::PositionSample::ofJsonLine(line),true,true));
+
+    Sgf::PositionSample plain = makeSample({Move(e5,P_BLACK)}, "", 0);
+    string plainLine = Sgf::PositionSample::toJsonLine(plain);
+    testAssert(plainLine.find("rules") == string::npos);
+    testAssert(plainLine.find("encorePhase") == string::npos);
+    Sgf::PositionSample plainReloaded = Sgf::PositionSample::ofJsonLine(plainLine);
+    testAssert(plainReloaded.rules == "");
+    testAssert(plainReloaded.encorePhase == 0);
+
+    nlohmann::json data = nlohmann::json::parse(plainLine);
+    data["rules"] = nlohmann::json::parse(Rules::parseRules("japanese").toJsonString());
+    data["encorePhase"] = "one";
+    Sgf::PositionSample odd = Sgf::PositionSample::ofJsonLine(data.dump());
+    testAssert(odd.rules.size() > 0 && odd.rules[0] == '{');
+    testAssert(odd.encorePhase == -1);
+    {
+      Player nextPlaBuf;
+      BoardHistory histBuf;
+      testAssert(!odd.tryGetCurrentBoardHistory(Rules::parseRules("japanese"), nextPlaBuf, histBuf, BoardHistoryModes()));
+    }
+    data["encorePhase"] = 3;
+    testAssert(Sgf::PositionSample::ofJsonLine(data.dump()).encorePhase == -1);
+    data["rules"] = nullptr;
+    data["encorePhase"] = 2;
+    Sgf::PositionSample odd2 = Sgf::PositionSample::ofJsonLine(data.dump());
+    testAssert(odd2.rules == "");
+    testAssert(odd2.encorePhase == 2);
+
+    Sgf::PositionSample exact = makeSample({Move(e5,P_BLACK)}, "", 0);
+    exact.exactStart = 1;
+    string exactLine = Sgf::PositionSample::toJsonLine(exact);
+    testAssert(exactLine.find("\"exactStart\":true") != string::npos);
+    testAssert(Sgf::PositionSample::ofJsonLine(exactLine).exactStart == 1);
+    Rules rulesBuf;
+    int encorePhaseBuf;
+    string errorMessage;
+    testAssert(exact.tryGetRulesAndEncorePhase(Rules(), rulesBuf, encorePhaseBuf, errorMessage));
+    nlohmann::json exactData = nlohmann::json::parse(exactLine);
+    exactData["exactStart"] = "yes";
+    Sgf::PositionSample badExact = Sgf::PositionSample::ofJsonLine(exactData.dump());
+    testAssert(badExact.exactStart == -1);
+    testAssert(!badExact.tryGetRulesAndEncorePhase(Rules(), rulesBuf, encorePhaseBuf, errorMessage));
+    exactData["exactStart"] = nullptr;
+    testAssert(Sgf::PositionSample::ofJsonLine(exactData.dump()).exactStart == 0);
+  }
+
+  std::map<string,string> cfgParams = {
+    {"koRules","SIMPLE,POSITIONAL,SITUATIONAL"},
+    {"scoringRules","AREA,TERRITORY"},
+    {"taxRules","NONE,SEKI,ALL"},
+    {"multiStoneSuicideLegals","false,true"},
+    {"hasButtons","false,true"},
+    {"bSizes","9"},
+    {"bSizeRelProbs","1"},
+    {"komiMean","7"},
+  };
+  ConfigParser cfg(cfgParams);
+  GameInitializer gameInit(cfg, logger, "startposrulestest");
+
+  auto createGame = [&](GameInitializer& init, const Sgf::PositionSample& sample, BoardHistory& hist) {
+    Board board;
+    Player pla;
+    ExtraBlackAndKomi extraBlackAndKomi;
+    PlaySettings playSettings;
+    OtherGameProperties otherGameProps;
+    init.createGame(board,pla,hist,extraBlackAndKomi,NULL,playSettings,otherGameProps,&sample,BoardHistoryModes());
+  };
+
+  //Specified rules and encore phase are used every time
+  {
+    const Rules japanese = Rules::parseRules("japanese");
+    for(int i = 0; i<20; i++) {
+      BoardHistory hist;
+      createGame(gameInit, makeSample({Move(e5,P_BLACK)}, "japanese", 1), hist);
+      testAssert(hist.rules.equalsIgnoringKomi(japanese));
+      testAssert(hist.encorePhase == 1);
+      testAssert(!hist.isGameFinished);
+      testAssert(hist.moveHistory.size() == 1);
+    }
+  }
+  //Passes in the history advance the encore under territory scoring, and end the game in the last phase
+  {
+    BoardHistory hist;
+    createGame(gameInit, makeSample({Move(pass,P_BLACK),Move(pass,P_WHITE)}, "japanese", 1), hist);
+    testAssert(hist.encorePhase == 2);
+    testAssert(!hist.isGameFinished);
+    createGame(gameInit, makeSample({Move(pass,P_BLACK),Move(pass,P_WHITE)}, "japanese", 2), hist);
+    testAssert(hist.isGameFinished);
+    createGame(gameInit, makeSample({Move(pass,P_BLACK),Move(pass,P_WHITE)}, "tromp-taylor", 0), hist);
+    testAssert(hist.rules.scoringRule == Rules::SCORING_AREA);
+    testAssert(hist.isGameFinished);
+  }
+  //Compact and json rules formats, with any komi in them ignored
+  {
+    Rules r(Rules::KO_SITUATIONAL, Rules::SCORING_AREA, Rules::TAX_ALL, true, true, Rules::WHB_ZERO, false, 100.0f);
+    for(const string& rulesStr: {r.toStringNoKomi(), r.toString(), r.toJsonString()}) {
+      BoardHistory hist;
+      createGame(gameInit, makeSample({Move(e5,P_BLACK)}, rulesStr, 0), hist);
+      testAssert(hist.rules.equalsIgnoringKomi(r));
+      testAssert(hist.rules.komi != 100.0f);
+    }
+  }
+  //friendlyPassOk and the white handicap bonus in specified rules are replaced by the run's values
+  {
+    Rules expected(Rules::KO_SIMPLE, Rules::SCORING_AREA, Rules::TAX_NONE, false, false, Rules::WHB_ZERO, false, 7.0f);
+    vector<string> rulesStrs = {"chinese", "koSIMPLEscoreAREAtaxNONEsui0whbNfpok1", "{\"ko\":\"SIMPLE\",\"suicide\":false,\"friendlyPassOk\":true}"};
+    for(const string& rulesStr: rulesStrs) {
+      BoardHistory hist;
+      createGame(gameInit, makeSample({Move(e5,P_BLACK)}, rulesStr, 0), hist);
+      testAssert(hist.rules.equalsIgnoringKomi(expected));
+    }
+    Rules aga = Rules::parseRules("aga");
+    aga.whiteHandicapBonusRule = Rules::WHB_ZERO;
+    aga.friendlyPassOk = false;
+    BoardHistory hist;
+    createGame(gameInit, makeSample({Move(e5,P_BLACK)}, "aga", 0), hist);
+    testAssert(hist.rules.equalsIgnoringKomi(aga));
+  }
+  //Bad or unsupported specifications fall back to the run's own random rules and encore phase 0
+  {
+    vector<Sgf::PositionSample> badSamples = {
+      makeSample({Move(e5,P_BLACK)}, "notarules", 1),
+      makeSample({Move(e5,P_BLACK)}, "koSPIGHTscoreAREAtaxNONEsui1", 0),
+      makeSample({Move(e5,P_BLACK)}, "koSIMPLEscoreTERRITORYtaxSEKIsui1button1", 0),
+      makeSample({Move(e5,P_BLACK)}, "tromp-taylor", 1),
+      makeSample({Move(e5,P_BLACK)}, "japanese", -1),
+    };
+    Rules rulesBuf;
+    int encorePhaseBuf;
+    string errorMessage;
+    for(const Sgf::PositionSample& sample: badSamples) {
+      testAssert(!gameInit.tryGetStartPosRules(sample, Rules(), rulesBuf, encorePhaseBuf, errorMessage));
+      bool sawArea = false;
+      bool sawTerritory = false;
+      for(int i = 0; i<40; i++) {
+        BoardHistory hist;
+        createGame(gameInit, sample, hist);
+        testAssert(hist.encorePhase == 0);
+        testAssert(!hist.rules.friendlyPassOk);
+        testAssert(hist.moveHistory.size() == 1);
+        sawArea = sawArea || hist.rules.scoringRule == Rules::SCORING_AREA;
+        sawTerritory = sawTerritory || hist.rules.scoringRule == Rules::SCORING_TERRITORY;
+      }
+      testAssert(sawArea && sawTerritory);
+    }
+  }
+  //Without rules, the encore phase applies only when the run picks territory scoring
+  {
+    bool sawArea = false;
+    bool sawTerritory = false;
+    for(int i = 0; i<40; i++) {
+      BoardHistory hist;
+      createGame(gameInit, makeSample({Move(e5,P_BLACK)}, "", 2), hist);
+      if(hist.rules.scoringRule == Rules::SCORING_TERRITORY) {
+        sawTerritory = true;
+        testAssert(hist.encorePhase == 2);
+      }
+      else {
+        sawArea = true;
+        testAssert(hist.encorePhase == 0);
+      }
+    }
+    testAssert(sawArea && sawTerritory);
+  }
+  //Rules outside the run's configured choices are rejected
+  {
+    std::map<string,string> narrowParams = cfgParams;
+    narrowParams["koRules"] = "POSITIONAL";
+    narrowParams["scoringRules"] = "AREA";
+    narrowParams["hasButtons"] = "false";
+    ConfigParser narrowCfg(narrowParams);
+    GameInitializer narrowInit(narrowCfg, logger, "startposrulestestnarrow");
+    string errorMessage;
+    testAssert(narrowInit.isAllowedRules(Rules::parseRules("tromp-taylor"), errorMessage));
+    testAssert(!narrowInit.isAllowedRules(Rules::parseRules("japanese"), errorMessage));
+    testAssert(!narrowInit.isAllowedRules(Rules::parseRules("aga-button"), errorMessage));
+    BoardHistory hist;
+    createGame(narrowInit, makeSample({Move(e5,P_BLACK)}, "japanese", 1), hist);
+    testAssert(hist.rules.scoringRule == Rules::SCORING_AREA);
+    testAssert(hist.rules.koRule == Rules::KO_POSITIONAL);
+    testAssert(hist.encorePhase == 0);
+  }
+  //Locally loaded positions are validated at load time
+  {
+    auto loadHintPoses = [&](const string& dir) {
+      std::map<string,string> params = cfgParams;
+      params["hintPosesDir"] = dir;
+      params["hintPosesProb"] = "1.0";
+      ConfigParser hintCfg(params);
+      GameInitializer init(hintCfg, logger, "startposrulestesthint");
+    };
+    loadHintPoses("tests/data/startposrules/good");
+    for(const string& dir: {string("tests/data/startposrules/badrules"), string("tests/data/startposrules/badencore"), string("tests/data/startposrules/badexactstart")}) {
+      bool threw = false;
+      try {
+        loadHintPoses(dir);
+      }
+      catch(const StringError& e) {
+        threw = true;
+        cout << "Expected error: " << e.what() << endl;
+      }
+      testAssert(threw);
+    }
+  }
+  //A start position whose history already ends the game gives a game with no moves and no training rows
+  {
+    bool inputsNHWC = true;
+    bool useNHWC = false;
+    TestCommon::overrideForBackends(inputsNHWC, useNHWC);
+    NeuralNet::globalInitialize();
+    NNEvaluator* nnEval = startNNEval("/dev/null","startposrulesnneval",logger,0,inputsNHWC,useNHWC,false);
+
+    SearchParams params;
+    params.maxVisits = 20;
+    params.drawEquivalentWinsForWhite = 0.5;
+    MatchPairer::BotSpec botSpec;
+    botSpec.botIdx = 0;
+    botSpec.botName = "testbot";
+    botSpec.nnEval = nnEval;
+    botSpec.baseParams = params;
+
+    PlaySettings playSettings;
+    playSettings.initGamesWithPolicy = true;
+    playSettings.policyInitAreaProp = 0.04;
+    playSettings.startPosesPolicyInitAreaProp = 0.04;
+    playSettings.compensateAfterPolicyInitProb = 1.0;
+    playSettings.sidePositionProb = 0.1;
+    playSettings.earlyForkGameProb = 0.1;
+    playSettings.forkGameProb = 0.1;
+    playSettings.sekiForkHackProb = 0.1;
+    playSettings.forSelfPlay = true;
+
+    for(bool komiAuto: {false, true}) {
+      std::map<string,string> gameParams = cfgParams;
+      gameParams["maxMovesPerGame"] = "20";
+      gameParams["logSearchInfo"] = "false";
+      gameParams["logMoves"] = "false";
+      gameParams["sgfCompensateKomiProb"] = "1.0";
+      if(komiAuto) {
+        gameParams.erase("komiMean");
+        gameParams["komiAuto"] = "true";
+      }
+      ConfigParser gameCfg(gameParams);
+      vector<Sgf::PositionSample> finishedSamples = {
+        makeSample({Move(e5,P_BLACK),Move(pass,P_WHITE),Move(pass,P_BLACK)}, "tromp-taylor", 0),
+        makeSample({Move(pass,P_BLACK),Move(pass,P_WHITE)}, "japanese", 2),
+      };
+      for(const Sgf::PositionSample& sample: finishedSamples) {
+        string seed = "startposrulesfinished" + Global::boolToString(komiAuto) + sample.rules;
+        ForkData forkData;
+        GameRunner gameRunner(gameCfg, seed, playSettings, logger);
+        auto shouldStop = []() noexcept { return false; };
+        FinishedGameData* data = gameRunner.runGame(seed, botSpec, botSpec, &forkData, &sample, logger, shouldStop, nullptr, nullptr, nullptr, nullptr);
+        testAssert(data != nullptr);
+        testAssert(data->endHist.isGameFinished);
+        testAssert(data->endHist.moveHistory.size() == sample.moves.size());
+        testAssert(data->startHist.moveHistory.size() == sample.moves.size());
+
+        TrainingDataWriter dataWriter(nullptr, 7, 256, 1.0, 9, 9, 1, seed);
+        dataWriter.writeGame(*data);
+        testAssert(dataWriter.isEmpty());
+        std::ostringstream sgfOut;
+        WriteSgf::writeSgf(sgfOut, data->bName, data->wName, data->endHist, data, false, true);
+        testAssert(sgfOut.str().find("RE[") != string::npos);
+        delete data;
+      }
+    }
+    //A start position in an encore phase, with komiAuto fairing on the empty board, and a hint fork from it
+    {
+      PlaySettings noForkSettings = playSettings;
+      noForkSettings.startPosesPolicyInitAreaProp = 0.0;
+      noForkSettings.sidePositionProb = 0.0;
+      noForkSettings.earlyForkGameProb = 0.0;
+      noForkSettings.forkGameProb = 0.0;
+      noForkSettings.sekiForkHackProb = 0.0;
+      std::map<string,string> gameParams = cfgParams;
+      gameParams["maxMovesPerGame"] = "6";
+      gameParams["logSearchInfo"] = "false";
+      gameParams["logMoves"] = "false";
+      gameParams.erase("komiMean");
+      gameParams["komiAuto"] = "true";
+      gameParams["sgfCompensateKomiProb"] = "0.0";
+      ConfigParser gameCfg(gameParams);
+      Sgf::PositionSample sample = makeSample({Move(e5,P_BLACK)}, "japanese", 1);
+      string seed = "startposrulesencorestart";
+      ForkData forkData;
+      GameRunner gameRunner(gameCfg, seed, noForkSettings, logger);
+      auto shouldStop = []() noexcept { return false; };
+      FinishedGameData* data = gameRunner.runGame(seed, botSpec, botSpec, &forkData, &sample, logger, shouldStop, nullptr, nullptr, nullptr, nullptr);
+      testAssert(data != nullptr);
+      testAssert(data->beganInEncorePhase == 1);
+      testAssert(data->startHist.initialEncorePhase == 1);
+      testAssert(data->startHist.moveHistory.size() == 1);
+      testAssert(data->endHist.moveHistory.size() > 1);
+      testAssert(forkData.forks.size() == 0);
+
+      //Use a hint that differs from the move actually played, so that a hint fork is made
+      Loc played = data->endHist.moveHistory[1].loc;
+      Loc hintLoc = Board::NULL_LOC;
+      for(int y = 0; y<9 && hintLoc == Board::NULL_LOC; y++) {
+        for(int x = 0; x<9 && hintLoc == Board::NULL_LOC; x++) {
+          Loc loc = Location::getLoc(x,y,9);
+          if(loc != played && data->startHist.isLegal(data->startBoard,loc,P_WHITE))
+            hintLoc = loc;
+        }
+      }
+      OtherGameProperties hintProps;
+      hintProps.isHintPos = true;
+      hintProps.hintLoc = hintLoc;
+      hintProps.hintTurn = (int)data->startHist.moveHistory.size();
+      hintProps.hintPosHash = data->startBoard.pos_hash;
+      Play::maybeHintForkGame(data, &forkData, hintProps);
+      testAssert(forkData.forks.size() == 1);
+      const InitialPosition* fork = forkData.forks[0];
+      testAssert(fork->isHintFork);
+      testAssert(fork->hist.initialEncorePhase == 1);
+      testAssert(fork->hist.encorePhase == 1);
+      testAssert(fork->hist.moveHistory.size() == 2);
+      testAssert(fork->hist.moveHistory[1].loc == hintLoc);
+      delete data;
+    }
+    //exactStart skips the random policy moves and the cleanup-training start, which otherwise change the start
+    {
+      PlaySettings initSettings = playSettings;
+      initSettings.startPosesPolicyInitAreaProp = 1.0;
+      std::map<string,string> gameParams = cfgParams;
+      gameParams["maxMovesPerGame"] = "2";
+      gameParams["logSearchInfo"] = "false";
+      gameParams["logMoves"] = "false";
+      ConfigParser gameCfg(gameParams);
+      Sgf::PositionSample plainSample = makeSample({Move(e5,P_BLACK),Move(pass,P_WHITE)}, "japanese", 0);
+      Sgf::PositionSample exactSample = plainSample;
+      exactSample.exactStart = 1;
+      int numPlainChanged = 0;
+      for(int i = 0; i<60; i++) {
+        string seed = "startposrulesexactstart" + Global::intToString(i);
+        for(bool isExact: {false, true}) {
+          ForkData forkData;
+          GameRunner gameRunner(gameCfg, seed, initSettings, logger);
+          auto shouldStop = []() noexcept { return false; };
+          const Sgf::PositionSample& sample = isExact ? exactSample : plainSample;
+          FinishedGameData* data = gameRunner.runGame(seed, botSpec, botSpec, &forkData, &sample, logger, shouldStop, nullptr, nullptr, nullptr, nullptr);
+          testAssert(data != nullptr);
+          bool unchanged =
+            data->mode == FinishedGameData::MODE_SGFPOS &&
+            data->startHist.moveHistory.size() == sample.moves.size() &&
+            data->startHist.encorePhase == 0;
+          if(isExact)
+            testAssert(unchanged);
+          else if(!unchanged)
+            numPlainChanged += 1;
+          delete data;
+        }
+      }
+      testAssert(numPlainChanged > 0);
+    }
+    delete nnEval;
+    NeuralNet::globalCleanup();
+  }
+  cout << "Done" << endl;
+}

@@ -81,13 +81,13 @@ const InitialPosition* ForkData::getSeki(Rand& rand) {
 //------------------------------------------------------------------------------------------------
 
 GameInitializer::GameInitializer(ConfigParser& cfg, Logger& logger)
-  :createGameMutex(),rand()
+  :createGameMutex(),rand(),startPosRulesLogger(&logger)
 {
   initShared(cfg,logger);
 }
 
 GameInitializer::GameInitializer(ConfigParser& cfg, Logger& logger, const string& randSeed)
-  :createGameMutex(),rand(randSeed)
+  :createGameMutex(),rand(randSeed),startPosRulesLogger(&logger)
 {
   initShared(cfg,logger);
 }
@@ -327,13 +327,22 @@ void GameInitializer::initShared(ConfigParser& cfg, Logger& logger) {
       for(size_t j = 0; j<lines.size(); j++) {
         string line = Global::trim(lines[j]);
         if(line.size() > 0) {
+          Sgf::PositionSample posSample;
           try {
-            Sgf::PositionSample posSample = Sgf::PositionSample::ofJsonLine(line);
-            hintPoses.push_back(posSample);
+            posSample = Sgf::PositionSample::ofJsonLine(line);
           }
           catch(const StringError& err) {
             logger.write(string("ERROR parsing hintpos: ") + err.what());
+            continue;
           }
+          //Unlike positions sent by a server to contribute, which fall back to this run's own choice of rules,
+          //locally loaded positions with bad rules or encore phase are an error in the run's setup.
+          Rules rulesBuf;
+          int encorePhaseBuf;
+          string errorMessage;
+          if(!tryGetStartPosRules(posSample, Rules(), rulesBuf, encorePhaseBuf, errorMessage))
+            throw StringError("Invalid rules, encorePhase, or exactStart in " + files[i] + ": " + errorMessage + "\n" + line);
+          hintPoses.push_back(posSample);
         }
       }
     }
@@ -446,6 +455,70 @@ bool GameInitializer::isAllowedBSize(int xSize, int ySize) const {
   return true;
 }
 
+bool GameInitializer::isAllowedRules(const Rules& r, string& errorMessage) const {
+  if(!contains(allowedKoRules,r.koRule)) {
+    errorMessage = "ko rule " + Rules::writeKoRule(r.koRule) + " is not in koRules";
+    return false;
+  }
+  if(!contains(allowedScoringRules,r.scoringRule)) {
+    errorMessage = "scoring rule " + Rules::writeScoringRule(r.scoringRule) + " is not in scoringRules";
+    return false;
+  }
+  if(!contains(allowedTaxRules,r.taxRule)) {
+    errorMessage = "tax rule " + Rules::writeTaxRule(r.taxRule) + " is not in taxRules";
+    return false;
+  }
+  if(!contains(allowedMultiStoneSuicideLegals,r.multiStoneSuicideLegal)) {
+    errorMessage = string("multiStoneSuicideLegal ") + (r.multiStoneSuicideLegal ? "true" : "false") + " is not in multiStoneSuicideLegals";
+    return false;
+  }
+  if(r.hasButton && (r.scoringRule != Rules::SCORING_AREA || !contains(allowedButtons,true))) {
+    errorMessage = "hasButton true is not allowed with these rules and hasButtons";
+    return false;
+  }
+  if(!r.hasButton && r.scoringRule == Rules::SCORING_AREA && !contains(allowedButtons,false)) {
+    errorMessage = "hasButton false is not in hasButtons";
+    return false;
+  }
+  //createRulesUnsynchronized never changes these from the defaults.
+  const Rules defaults;
+  if(r.whiteHandicapBonusRule != defaults.whiteHandicapBonusRule) {
+    errorMessage = "white handicap bonus " + Rules::writeWhiteHandicapBonusRule(r.whiteHandicapBonusRule) + " is not supported, only " +
+      Rules::writeWhiteHandicapBonusRule(defaults.whiteHandicapBonusRule);
+    return false;
+  }
+  if(r.friendlyPassOk != defaults.friendlyPassOk) {
+    errorMessage = string("friendlyPassOk ") + (r.friendlyPassOk ? "true" : "false") + " is not supported";
+    return false;
+  }
+  return true;
+}
+
+bool GameInitializer::tryGetStartPosRules(
+  const Sgf::PositionSample& startPos, const Rules& defaultRules,
+  Rules& rulesOut, int& encorePhaseOut, string& errorMessage
+) const {
+  Rules rules;
+  int encorePhase;
+  if(!startPos.tryGetRulesAndEncorePhase(defaultRules, rules, encorePhase, errorMessage)) {
+    rulesOut = defaultRules;
+    encorePhaseOut = 0;
+    return false;
+  }
+  if(startPos.rules.size() > 0) {
+    string notAllowedMessage;
+    if(!isAllowedRules(rules, notAllowedMessage)) {
+      errorMessage = "rules " + startPos.rules + " not supported: " + notAllowedMessage;
+      rulesOut = defaultRules;
+      encorePhaseOut = 0;
+      return false;
+    }
+  }
+  rulesOut = rules;
+  encorePhaseOut = encorePhase;
+  return true;
+}
+
 std::vector<std::pair<int,int>> GameInitializer::getAllowedBSizes() const {
   return allowedBSizes;
 }
@@ -514,6 +587,7 @@ void GameInitializer::createGameSharedUnsynchronized(
     otherGameProps.isSgfPos = false;
     otherGameProps.isHintPos = false;
     otherGameProps.allowPolicyInit = false; //On fork positions, don't play extra moves at start
+    otherGameProps.isExactStart = false;
     otherGameProps.isFork = true;
     otherGameProps.isHintFork = initialPosition->isHintFork;
     otherGameProps.hintLoc = Board::NULL_LOC;
@@ -551,9 +625,18 @@ void GameInitializer::createGameSharedUnsynchronized(
 
   if(posSample != NULL) {
     const Sgf::PositionSample& startPos = *posSample;
+    int encorePhase = 0;
+    {
+      Rules startPosRules;
+      string errorMessage;
+      bool suc = tryGetStartPosRules(startPos, rules, startPosRules, encorePhase, errorMessage);
+      rules = startPosRules;
+      if(!suc)
+        startPosRulesLogger->write("WARNING: Using this run's own rules for a start position: " + errorMessage);
+    }
     board = startPos.board;
     pla = startPos.nextPla;
-    hist.clear(board,pla,rules,0);
+    hist.clear(board,pla,rules,encorePhase);
     hist.setInitialTurnNumber(startPos.initialTurnNumber);
     Loc hintLoc = startPos.hintLoc;
     testAssert(startPos.moves.size() < 0xFFFFFF);
@@ -583,7 +666,9 @@ void GameInitializer::createGameSharedUnsynchronized(
 
     otherGameProps.isSgfPos = hintLoc == Board::NULL_LOC;
     otherGameProps.isHintPos = hintLoc != Board::NULL_LOC;
-    otherGameProps.allowPolicyInit = hintLoc == Board::NULL_LOC; //On sgf positions, do allow extra moves at start
+    otherGameProps.isExactStart = startPos.exactStart == 1;
+    //On sgf positions, do allow extra moves at start, unless the position asks to start exactly as given
+    otherGameProps.allowPolicyInit = hintLoc == Board::NULL_LOC && !otherGameProps.isExactStart;
     otherGameProps.isFork = false;
     otherGameProps.isHintFork = false;
     otherGameProps.hintLoc = hintLoc;
@@ -612,6 +697,7 @@ void GameInitializer::createGameSharedUnsynchronized(
     otherGameProps.isSgfPos = false;
     otherGameProps.isHintPos = false;
     otherGameProps.allowPolicyInit = true; //Handicap and regular games do allow policy init
+    otherGameProps.isExactStart = false;
     otherGameProps.isFork = false;
     otherGameProps.isHintFork = false;
     otherGameProps.hintLoc = Board::NULL_LOC;
@@ -1575,7 +1661,8 @@ FinishedGameData* Play::runGame(
     if(playSettings.flipKomiProbWhenNoCompensate != 0.0 && gameRand.nextBool(playSettings.flipKomiProbWhenNoCompensate))
       makeFairPla = P_WHITE;
     //Use the game-level BoardHistoryModes for the komi-fairing evals too.
-    BoardHistory h(b,makeFairPla,startHist.rules,startHist.encorePhase,hist.modes);
+    //The empty board baseline is in the main phase even if the game starts in an encore phase.
+    BoardHistory h(b,makeFairPla,startHist.rules,0,hist.modes);
     //Restore baseline on empty hist, adjust empty hist to fair, then apply to real history.
     PlayUtils::setKomiWithoutNoise(extraBlackAndKomi,h);
     PlayUtils::adjustKomiToEven(botB,botW,b,h,makeFairPla,playSettings.compensateKomiVisits,otherGameProps,gameRand);
@@ -1634,7 +1721,8 @@ FinishedGameData* Play::runGame(
   gameData->numExtraBlack = extraBlackAndKomi.extraBlack;
   gameData->handicapForSgf = extraBlackAndKomi.extraBlack; //overwritten later
   gameData->mode = FinishedGameData::MODE_NORMAL;
-  gameData->beganInEncorePhase = 0;
+  //Nonzero for start positions that specify an encore phase, and for forks of games that started in one.
+  gameData->beganInEncorePhase = hist.initialEncorePhase;
   gameData->usedInitialPosition = 0;
 
   if(extraBlackAndKomi.extraBlack > 0)
@@ -1710,6 +1798,7 @@ FinishedGameData* Play::runGame(
   if(
     playSettings.forSelfPlay &&
     !otherGameProps.isHintPos &&
+    !otherGameProps.isExactStart &&
     hist.rules.scoringRule == Rules::SCORING_TERRITORY &&
     hist.encorePhase == 0 &&
     gameRand.nextBool(0.04) &&
@@ -2569,9 +2658,7 @@ void Play::maybeHintForkGame(
 ) {
   if(forkData == NULL)
     return;
-  //Just for conceptual simplicity, don't early fork games that started in the encore
-  if(finishedGameData->startHist.encorePhase != 0)
-    return;
+  //Hint positions may start in an encore phase. replayGameUpToMove handles that.
   bool hintFork =
     otherGameProps.hintLoc != Board::NULL_LOC &&
     finishedGameData->startBoard.pos_hash == otherGameProps.hintPosHash &&

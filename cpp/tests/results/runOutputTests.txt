@@ -24774,6 +24774,14 @@ Last moves F2 E7 C3 A5 D5 B7 B1 C5 G3 A2 B4 D2 G4 A7 B3 B6 G1 G7 D3 E1 F4 pass F
 : GPU 0 finishing, processed 0 rows 0 batches
 Auto with a non-declaring net produced a game identical to explicit False
 Done
+Running start position rules tests
+Expected error: Invalid rules, encorePhase, or exactStart in tests/data/startposrules/badrules/0.hintposes.txt: could not parse rules: notarules
+{"board":"........./........./........./........./........./........./........./........./........./","hintLoc":"null","initialTurnNumber":0,"moveLocs":["E5"],"movePlas":["B"],"nextPla":"B","weight":1.0,"xSize":9,"ySize":9,"rules":"notarules"}
+Expected error: Invalid rules, encorePhase, or exactStart in tests/data/startposrules/badencore/0.hintposes.txt: encorePhase 1 requires territory scoring, but rules are tromp-taylor
+{"board":"........./........./........./........./........./........./........./........./........./","hintLoc":"null","initialTurnNumber":0,"moveLocs":["E5"],"movePlas":["B"],"nextPla":"B","weight":1.0,"xSize":9,"ySize":9,"rules":"tromp-taylor","encorePhase":1}
+Expected error: Invalid rules, encorePhase, or exactStart in tests/data/startposrules/badexactstart/0.hintposes.txt: exactStart must be true or false
+{"board":"........./........./........./........./........./........./........./........./........./","hintLoc":"null","initialTurnNumber":0,"moveLocs":["E5"],"movePlas":["B"],"nextPla":"B","weight":1.0,"xSize":9,"ySize":9,"exactStart":"yes"}
+Done
 ===================================================================
 Unlimited time controls
 ===================================================================

@@ -83,6 +83,7 @@ int MainCmds::runoutputtests(const vector<string>& args) {
   Tests::runNNLessSearchTests();
   Tests::runTrainingWriteTests();
   Tests::runPassAliveSuicideGameTests();
+  Tests::runStartPosRulesTests();
   Tests::runTimeControlsTests();
   Tests::runScoreTests();
   Tests::runNNSymmetryTests();

@@ -1193,6 +1193,14 @@ string Sgf::PositionSample::toJsonLine(const Sgf::PositionSample& sample) {
     data["metadata"] = sample.metadata;
   if(sample.trainingWeight != 1.0)
     data["trainingWeight"] = sample.trainingWeight;
+  if(sample.rules.size() > 0)
+    data["rules"] = sample.rules;
+  if(sample.encorePhase != 0)
+    data["encorePhase"] = sample.encorePhase;
+  if(sample.exactStart == 1)
+    data["exactStart"] = true;
+  else if(sample.exactStart != 0)
+    data["exactStart"] = sample.exactStart;
   return data.dump();
 }
 
@@ -1235,6 +1243,28 @@ Sgf::PositionSample Sgf::PositionSample::ofJsonLine(const string& s) {
       sample.trainingWeight = data["trainingWeight"].get<double>();
     else
       sample.trainingWeight = 1.0;
+
+    //rules and encorePhase are not validated here, and a value of the wrong type does not fail the whole line,
+    //since a contribute client parses start positions in bulk from the server. Users of the sample validate them.
+    sample.rules = string();
+    if(data.find("rules") != data.end() && !data["rules"].is_null())
+      sample.rules = data["rules"].is_string() ? data["rules"].get<string>() : data["rules"].dump();
+    sample.encorePhase = 0;
+    if(data.find("encorePhase") != data.end() && !data["encorePhase"].is_null()) {
+      sample.encorePhase = -1;
+      if(data["encorePhase"].is_number_integer()) {
+        int64_t encorePhase = data["encorePhase"].get<int64_t>();
+        if(encorePhase >= 0 && encorePhase <= 2)
+          sample.encorePhase = (int)encorePhase;
+      }
+    }
+    sample.exactStart = 0;
+    if(data.find("exactStart") != data.end() && !data["exactStart"].is_null()) {
+      if(data["exactStart"].is_boolean())
+        sample.exactStart = data["exactStart"].get<bool>() ? 1 : 0;
+      else
+        sample.exactStart = -1;
+    }
   }
   catch(nlohmann::detail::exception& e) {
     throw StringError("Error parsing position sample json\n" + s + "\n" + e.what());
@@ -1277,12 +1307,54 @@ Sgf::PositionSample Sgf::PositionSample::previousPosition(double newWeight) cons
   return other;
 }
 
-bool Sgf::PositionSample::tryGetCurrentBoardHistory(const Rules& rules, Player& nextPlaToMove, BoardHistory& hist, const BoardHistoryModes& modes) const {
-  int encorePhase = 0;
+bool Sgf::PositionSample::tryGetRulesAndEncorePhase(
+  const Rules& defaultRules, Rules& rulesOut, int& encorePhaseOut, string& errorMessage
+) const {
+  rulesOut = defaultRules;
+  encorePhaseOut = 0;
+
+  Rules parsedRules = defaultRules;
+  if(rules.size() > 0) {
+    if(!Rules::tryParseRules(rules, parsedRules)) {
+      errorMessage = "could not parse rules: " + rules;
+      return false;
+    }
+    parsedRules.komi = defaultRules.komi;
+    parsedRules.friendlyPassOk = defaultRules.friendlyPassOk;
+    parsedRules.whiteHandicapBonusRule = defaultRules.whiteHandicapBonusRule;
+  }
+
+  if(encorePhase < 0 || encorePhase > 2) {
+    errorMessage = "encorePhase must be 0, 1, or 2";
+    return false;
+  }
+  if(exactStart < 0 || exactStart > 1) {
+    errorMessage = "exactStart must be true or false";
+    return false;
+  }
+  int initialEncorePhase = 0;
+  if(encorePhase > 0) {
+    if(parsedRules.scoringRule == Rules::SCORING_TERRITORY)
+      initialEncorePhase = encorePhase;
+    else if(rules.size() > 0) {
+      errorMessage = "encorePhase " + Global::intToString(encorePhase) + " requires territory scoring, but rules are " + rules;
+      return false;
+    }
+  }
+
+  rulesOut = parsedRules;
+  encorePhaseOut = initialEncorePhase;
+  return true;
+}
+
+bool Sgf::PositionSample::tryGetCurrentBoardHistory(const Rules& histRules, Player& nextPlaToMove, BoardHistory& hist, const BoardHistoryModes& modes) const {
+  if(encorePhase < 0 || encorePhase > 2)
+    return false;
+  int initialEncorePhase = histRules.scoringRule == Rules::SCORING_TERRITORY ? encorePhase : 0;
   Player pla = nextPla;
   Board boardCopy = board;
   hist.setModes(modes);
-  hist.clear(boardCopy,pla,rules,encorePhase);
+  hist.clear(boardCopy,pla,histRules,initialEncorePhase);
   int numSampleMoves = (int)moves.size();
   for(int i = 0; i<numSampleMoves; i++) {
     if(!hist.isLegal(boardCopy,moves[i].loc,moves[i].pla))
@@ -1317,6 +1389,12 @@ bool Sgf::PositionSample::isEqualForTesting(const Sgf::PositionSample& other, bo
   if(hintLoc != other.hintLoc)
     return false;
   if(weight != other.weight)
+    return false;
+  if(rules != other.rules)
+    return false;
+  if(encorePhase != other.encorePhase)
+    return false;
+  if(exactStart != other.exactStart)
     return false;
   return true;
 }

@@ -2103,11 +2103,15 @@ int MainCmds::trystartposes(const vector<string>& args) {
     if(startPos.weight < minWeight)
       continue;
 
-    Rules rules = PlayUtils::genRandomRules(seedRand);
+    Rules rules;
+    int encorePhase;
+    string errorMessage;
+    if(!startPos.tryGetRulesAndEncorePhase(PlayUtils::genRandomRules(seedRand), rules, encorePhase, errorMessage))
+      throw StringError("Invalid rules, encorePhase, or exactStart in startpos: " + errorMessage + "\n" + Sgf::PositionSample::toJsonLine(startPos));
     Board board = startPos.board;
     Player pla = startPos.nextPla;
     BoardHistory hist;
-    hist.clear(board,pla,rules,0);
+    hist.clear(board,pla,rules,encorePhase);
     hist.setInitialTurnNumber(startPos.initialTurnNumber);
     bool allLegal = true;
     for(size_t i = 0; i<startPos.moves.size(); i++) {
@@ -2138,6 +2142,8 @@ int MainCmds::trystartposes(const vector<string>& args) {
       cout << "Weight: " << startPos.weight << "\n";
       cout << "Training Weight: " << startPos.trainingWeight << "\n";
       cout << search->getRootHist().rules.toString() << "\n";
+      if(search->getRootHist().encorePhase > 0)
+        cout << "Encore phase: " << search->getRootHist().encorePhase << "\n";
       Board::printBoard(cout, search->getRootBoard(), search->getChosenMoveLoc(), &(search->getRootHist().moveHistory));
       search->printTree(cout, search->rootNode, PrintTreeOptions().maxDepth(1),P_WHITE);
       cout << endl;
@@ -2281,10 +2287,23 @@ int MainCmds::viewstartposes(const vector<string>& args) {
     if(idxToView >= 0 && s != idxToView)
       continue;
 
+    Rules startPosRules;
+    int encorePhase;
+    string errorMessage;
+    if(!startPos.tryGetRulesAndEncorePhase(rules, startPosRules, encorePhase, errorMessage)) {
+      string message = "Invalid rules, encorePhase, or exactStart in startpos in " + Global::concat(startPosesFiles,",") + ": " + errorMessage + "\n" + Sgf::PositionSample::toJsonLine(startPos);
+      if(checkLegality) {
+        cout << message << endl;
+        continue;
+      }
+      else
+        throw StringError(message);
+    }
+
     Board board = startPos.board;
     Player pla = startPos.nextPla;
     BoardHistory hist;
-    hist.clear(board,pla,rules,0);
+    hist.clear(board,pla,startPosRules,encorePhase);
     hist.setInitialTurnNumber(startPos.initialTurnNumber);
 
     bool allLegal = true;
@@ -2339,6 +2358,11 @@ int MainCmds::viewstartposes(const vector<string>& args) {
       for(int i = 0; i<(int)startPos.moves.size(); i++)
         cout << (startPos.moves[i].pla == P_WHITE ? "w" : "b") << Location::toString(startPos.moves[i].loc,board) << " ";
       cout << "\n";
+      cout << "Rules: " << hist.rules.toStringNoKomiMaybeNice() << (startPos.rules.size() > 0 ? " (from startpos)" : "") << "\n";
+      if(hist.encorePhase > 0)
+        cout << "Encore phase: " << hist.encorePhase << "\n";
+      if(startPos.exactStart == 1)
+        cout << "Exact start: true\n";
       cout << "Auto komi: " << hist.rules.komi << "\n";
       Board::printBoard(cout, board, hintLoc, &(hist.moveHistory));
       cout << endl;

@@ -86,18 +86,19 @@ As also mentioned in the instructions below but repeated here for visibility, if
         can also run on a machine with a different (soname-compatible) ROCm version installed.
       * On first run, MIOpen will search for optimal convolution algorithms for your specific GPU and network size. This may take up to a minute and results are cached (compiled kernels in `~/.cache/miopen/`, the tuning find-db in `~/.config/miopen/`) for subsequent runs.
       * **Transformer/attention models (model version 17+):** supported on all architectures via
-        built-in kernels. On RDNA2 (gfx103x) GPUs the built-in attention is a dedicated dot2 kernel
-        by default (on a gfx1030/RX 6800 XT, transformer nets ran ~1.5x faster end to end with it
-        than with the generic kernel); other GPUs with `v_dot2_f32_f16` can opt into it with
-        `rocmUseDot2Attention = true`, untested there. If a matching version of AMD's Composable
-        Kernel (CK, packaged as `composablekernel-dev` / `amdrocm-ck*`) is also installed, the build
-        additionally enables a fused-attention fast path
-        (measured ~2x faster on a gfx1100/RX 7900 XTX) for CDNA and RDNA3/RDNA3.5/RDNA4 GPUs -
-        RDNA1/RDNA2 always use the built-in kernels, as does any GPU if the fused path isn't
-        available or is explicitly disabled with `rocmDisableFusedAttention = true` in the config.
-        See `cpp/external/composable_kernel_fmha/README.md` for details. For RDNA2 (gfx103x)
-        targets, an installed CK also enables its DPP GEMM kernels, which the backend uses for the
-        FP16 transformer projections and 1x1 convs where they time faster than hipBLAS.
+        built-in kernels. For the official transformer models (head dim 32), attention runs by
+        default on a built-in dot2 kernel on RDNA2 and newer and MI300-series (gfx94x) GPUs, and on
+        most other GPUs whenever the fused path below is not available (`rocmUseDot2Attention`). If
+        a matching version of AMD's Composable Kernel (CK, packaged as `composablekernel-dev` /
+        `amdrocm-ck*`) is installed, the build also enables CK's fused attention for CDNA and
+        RDNA3/RDNA3.5/RDNA4 GPUs. For head dim 32, which the official transformer models use, the
+        dot2 kernel measured as fast as CK's fused attention or up to 45% faster end to end on every
+        GPU where both were compared (RX 7900 XTX, Radeon 8060S, RX 9060 XT, Radeon AI PRO R9700,
+        MI300X), so CK's fused attention is only the default on the other CDNA GPUs and for other
+        head dims. `rocmDisableFusedAttention = true` turns it off. See
+        `cpp/external/composable_kernel_fmha/README.md` for details. For RDNA2 (gfx103x) targets, an
+        installed CK also enables its DPP GEMM kernels, which the backend uses for the FP16
+        transformer projections and 1x1 convs where they time faster than hipBLAS.
 
 ## Windows
    * TLDR:

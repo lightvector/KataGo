@@ -57,6 +57,8 @@ struct OtherGameProperties {
   bool isSgfPos = false;
   bool isHintPos = false;
   bool allowPolicyInit = true;
+  //Start position that asked to start exactly as given, with no random policy moves or cleanup-training start.
+  bool isExactStart = false;
   bool isFork = false;
   bool isHintFork = false;
 
@@ -115,6 +117,17 @@ class GameInitializer {
   Rules createRules();
   bool isAllowedBSize(int xSize, int ySize) const;
 
+  //Returns true if this run could choose these rules for a game, ignoring komi. Otherwise sets errorMessage.
+  bool isAllowedRules(const Rules& rules, std::string& errorMessage) const;
+
+  //Determine the rules and starting encore phase for a game from startPos, where defaultRules are the rules
+  //the game would otherwise use. Same as Sgf::PositionSample::tryGetRulesAndEncorePhase, except that it also
+  //returns false if startPos specifies rules that isAllowedRules rejects.
+  bool tryGetStartPosRules(
+    const Sgf::PositionSample& startPos, const Rules& defaultRules,
+    Rules& rulesOut, int& encorePhaseOut, std::string& errorMessage
+  ) const;
+
   std::vector<std::pair<int,int>> getAllowedBSizes() const;
   int getMinBoardXSize() const;
   int getMinBoardYSize() const;
@@ -136,6 +149,7 @@ class GameInitializer {
 
   std::mutex createGameMutex;
   Rand rand;
+  Logger* startPosRulesLogger;
 
   std::vector<std::string> allowedKoRuleStrs;
   std::vector<std::string> allowedScoringRuleStrs;

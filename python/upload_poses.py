@@ -10,6 +10,8 @@ import json
 
 from requests.auth import HTTPBasicAuth
 
+from katago.game.startposrules import validate_startpos_rules, read_allowed_rules_from_config
+
 #Command and args-------------------------------------------------------------------
 
 description = """
@@ -27,6 +29,7 @@ parser.add_argument('-separate-summaries', help='summarize dirs separately', act
 parser.add_argument('-separate-summaries-separate-files', help='not merging files in dir for summaries', action="store_true", required=False)
 parser.add_argument('-extra-stats', help='show some extra stats', action="store_true", required=False)
 parser.add_argument('-notes', help='notes or description label for poses', required=False)
+parser.add_argument('-rules-config', help='also check that rules in poses are allowed by this selfplay config', required=False)
 args = vars(parser.parse_args())
 
 run_name = args["run_name"]
@@ -39,6 +42,7 @@ separate_summaries = args["separate_summaries"]
 separate_summaries_separate_files = args["separate_summaries_separate_files"]
 extra_stats = args["extra_stats"]
 notes = args["notes"]
+allowed_rules = read_allowed_rules_from_config(args["rules_config"]) if args["rules_config"] is not None else None
 
 loglines = []
 def log(s):
@@ -93,6 +97,7 @@ def print_extra_stats(poses):
 log("Loading positions")
 poses_by_key = {}
 poses_by_key_by_separate_files = {}
+rules_errors = []
 
 def handle_file(poses_by_key, poses_file):
     log("Loading" + ": " + poses_file)
@@ -106,11 +111,14 @@ def handle_file(poses_by_key, poses_file):
     poses_by_key_this_file = poses_by_key_by_separate_files[separate_files_key]
 
     with open(poses_file,"r") as f:
-        for line in f:
+        for lineno, line in enumerate(f):
             line = line.strip()
             if len(line) <= 0:
                 continue
             pos = json.loads(line)
+            error = validate_startpos_rules(pos, allowed_rules)
+            if error is not None:
+                rules_errors.append("%s:%d: %s" % (poses_file, lineno+1, error))
             key = (
                 str(pos["initialTurnNumber"]) + "$" +
                 "@".join(pos["moveLocs"]) + "$" +
@@ -119,7 +127,10 @@ def handle_file(poses_by_key, poses_file):
                 str(pos["ySize"]) + "$" +
                 pos["nextPla"] + "$" +
                 pos["board"] + "$" +
-                pos["hintLoc"]
+                pos["hintLoc"] + "$" +
+                str(pos.get("rules") or "") + "$" +
+                str(pos.get("encorePhase") or 0) + "$" +
+                str(pos.get("exactStart") or False)
             )
 
             if len(pos["movePlas"]) > 0:
@@ -156,6 +167,13 @@ for poses_file_or_dir in poses_files_or_dirs:
                     handle_file(poses_by_key, os.path.join(path,filename))
     else:
         handle_file(poses_by_key, poses_file_or_dir)
+
+if len(rules_errors) > 0:
+    for error in rules_errors[:20]:
+        log("Invalid rules, encorePhase, or exactStart: " + error)
+    log("Found %d positions with invalid rules, encorePhase, or exactStart, not uploading anything" % len(rules_errors))
+    write_log()
+    sys.exit(1)
 
 csvlines = []
 

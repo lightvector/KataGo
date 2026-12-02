@@ -1,0 +1,3 @@
+{"board":"........./........./........./........./........./........./........./........./........./","hintLoc":"null","initialTurnNumber":0,"moveLocs":["E5","pass"],"movePlas":["B","W"],"nextPla":"B","weight":1.0,"xSize":9,"ySize":9,"rules":"japanese","encorePhase":1}
+{"board":"........./........./........./........./........./........./........./........./........./","hintLoc":"null","initialTurnNumber":0,"moveLocs":["E5","pass"],"movePlas":["B","W"],"nextPla":"B","weight":1.0,"xSize":9,"ySize":9}
+{"board":"........./........./........./........./........./........./........./........./........./","hintLoc":"null","initialTurnNumber":0,"moveLocs":["E5","pass"],"movePlas":["B","W"],"nextPla":"B","weight":1.0,"xSize":9,"ySize":9,"rules":"japanese","exactStart":true}
