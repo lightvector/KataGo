@@ -700,14 +700,19 @@ coremlOnlyHandle(createCoreMLOnlyHandleIfNeeded(context, loadedModel, requireExa
   metaEncoderVersion = modelDesc->metaEncoderVersion;
   this->inputsUseNHWC = inputsUseNHWC;
   this->requireExactNNLen = requireExactNNLen;
-  // Report what this handle actually computes with. The MPSGraph (GPU) path builds its graph
-  // entirely in FP32 regardless of useFP16Mode; the CoreML (ANE) path converts at FP16 EXCEPT
-  // that the converter demotes narrow transformer trunks to full FP32 for accuracy - query the
-  // converter's predicate so that case reports FP32 too. If the MPSGraph path is ever switched
-  // to honor useFP16Mode, update this.
-  bool aneWouldDemoteToFP32 = katagocoreml::KataGoConverter::wouldBuildFullyFp32(
-    modelDesc->trunk.trunkNumChannels, trunkHasTransformerBlocks(modelDesc->trunk.blocks));
-  useFP16 = (gpuIdx == METAL_MUX_ANE) && (context->useFP16Mode != enabled_t::False) && !aneWouldDemoteToFP32;
+  // Report what this handle actually computes with. The MPSGraph (GPU) path runs its trunk in
+  // FP16 unless FP16 is disabled. The CoreML (ANE) path converts at FP16 EXCEPT that the
+  // converter demotes narrow transformer trunks to full FP32 for accuracy - query the
+  // converter's predicate so that case reports FP32 too.
+  bool fp16Enabled = context->useFP16Mode != enabled_t::False;
+  if(gpuIdx == METAL_MUX_ANE) {
+    bool aneWouldDemoteToFP32 = katagocoreml::KataGoConverter::wouldBuildFullyFp32(
+      modelDesc->trunk.trunkNumChannels, trunkHasTransformerBlocks(modelDesc->trunk.blocks));
+    useFP16 = fp16Enabled && !aneWouldDemoteToFP32;
+  }
+  else {
+    useFP16 = fp16Enabled;
+  }
 }
 
 ComputeHandle::~ComputeHandle() {
