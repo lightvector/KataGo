@@ -562,7 +562,7 @@ struct CudaHandles {
   enabled_t use1x1MatmulMode;
   // Whether attention blocks try the tensor-core mma flash kernel first (requires sm_80+).
   bool mmaAttentionEnabled;
-  // Whether the mma attention kernel first tries FP16 accumulation for QK dot products.
+  // Whether the mma attention kernel's matrix multiplies accumulate in FP16 instead of FP32.
   bool mmaAttentionFP16Accum;
   // Fuse each transformer block's masked residual add into the next block's pre-norm kernel.
   // Numerically identical to the unfused path, kept as an escape hatch for debugging and
@@ -603,7 +603,7 @@ struct CudaHandles {
       loggedGraphSDPADisabled(false),
       use1x1MatmulMode(enabled_t::Auto),
       mmaAttentionEnabled(false),
-      mmaAttentionFP16Accum(false),
+      mmaAttentionFP16Accum(true),
       fuseResidualNorm(true),
       combineQKV(true),
       fusedFFNEnabled(false),
@@ -5227,8 +5227,10 @@ struct ComputeContext {
   // CUTLASS fused FFN (dual GEMM + SwiGLU epilogue). Auto = on when the build has CUTLASS and
   // the GPU and model are eligible (FP16, sm_80+).
   enabled_t useFusedFFNMode;
-  // QK defaults to FP32 to preserve small score differences when large terms cancel.
-  // The FP16 option retries overflowing QK tiles in FP32. PV always accumulates in FP32.
+  // Whether the mma attention kernel accumulates in FP16. This is slightly faster on consumer
+  // GPUs and slightly less accurate. On by default. Turn it off to use FP32 accumulation, for
+  // debugging and benchmarking, or for a model whose attention logits come near the FP16 limit
+  // described in cudaflashmma.cuh.
   bool mmaAttentionFP16Accum;
   // Whether FP16 forward passes are replayed as captured CUDA graphs (see ForwardGraphCache).
   // On by default. Turn it off to save the GPU memory that the graphs hold, or for debugging and
@@ -5299,7 +5301,7 @@ ComputeContext* NeuralNet::createComputeContext(
   context->useCudaGraphs =
     cfg.contains("cudaUseCudaGraphs") ? cfg.getBool("cudaUseCudaGraphs") : true;
   context->mmaAttentionFP16Accum =
-    cfg.contains("cudaMmaAttentionFP16Accum") ? cfg.getBool("cudaMmaAttentionFP16Accum") : false;
+    cfg.contains("cudaMmaAttentionFP16Accum") ? cfg.getBool("cudaMmaAttentionFP16Accum") : true;
   return context;
 }
 #else  // KATAGO_GPU_HIP
