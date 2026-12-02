@@ -31,9 +31,13 @@ bool rocmArchHasDot2(const char* gcnArchName) {
   );
 }
 
-bool rocmDot2AttentionAutoArch(const char* gcnArchName) {
+bool rocmDot2AttentionPreferredArch(const char* gcnArchName) {
   const std::string arch = rkArchBaseName(gcnArchName);
-  return arch.size() == 7 && arch.compare(0, 6, "gfx103") == 0 && arch[6] >= '0' && arch[6] <= '6';
+  // Matched by family rather than by "gfx1x" prefix, so that a future arch sharing a prefix (such as
+  // gfx1250) does not skip CK without being measured.
+  return
+    arch.compare(0, 6, "gfx103") == 0 || arch.compare(0, 6, "gfx110") == 0 || arch.compare(0, 6, "gfx115") == 0 ||
+    arch.compare(0, 6, "gfx120") == 0 || arch.compare(0, 5, "gfx94") == 0;
 }
 
 typedef _Float16 rk_h2 __attribute__((ext_vector_type(2)));
@@ -535,7 +539,20 @@ void rocmDot2Attention(
   // merge costs it occupancy, only from 2 splits below half.
   const long long waves = (long long)((seqLen + NT * TM - 1) / (NT * TM)) * batchSize * numHeads * (NT / waveSize);
   const long long targetWaves = 32LL * numMultiprocessors;
-  if(headDim == 32)
+  if(headDim == 32 && waveSize == 64) {
+    // Measured on gfx942 with tf3 nets: with 64-wide waves one query row per lane is best. Small
+    // launches gain from 8 key splits (10-25% faster end to end than the RDNA configuration at
+    // batch sizes 1-8), medium ones from 4 (8 splits lost 2-4% at batch sizes 64-256), and the
+    // largest are about even between 4 splits and none.
+    const long long waves64 = (long long)((seqLen + 63) / 64) * batchSize * numHeads;
+    if(waves64 * 8 <= targetWaves)
+      rkLaunchDot2Attention<32, 1, 64, 8>(
+        true, q, kc, vcw, perm, output, batchSize, seqLen, numHeads, numKVHeads, qStride, stream);
+    else
+      rkLaunchDot2Attention<32, 1, 64, 4>(
+        waves64 <= 2 * targetWaves, q, kc, vcw, perm, output, batchSize, seqLen, numHeads, numKVHeads, qStride, stream);
+  }
+  else if(headDim == 32)
     rkLaunchDot2Attention<32, TM32, NT32, 4>(
       waves <= 2 * targetWaves, q, kc, vcw, perm, output, batchSize, seqLen, numHeads, numKVHeads, qStride, stream);
   else

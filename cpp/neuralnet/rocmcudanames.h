@@ -61,6 +61,25 @@ static inline hipError_t cudaHostAlloc(void** ptr, size_t size, unsigned int fla
 }
 static inline hipError_t cudaFreeHost(void* ptr) { return hipHostFree(ptr); }
 
+// Stream capture and graphs, for ForwardGraphCache.
+using cudaError_t = hipError_t;
+using cudaGraph_t = hipGraph_t;
+using cudaGraphExec_t = hipGraphExec_t;
+constexpr auto cudaStreamCaptureModeRelaxed = hipStreamCaptureModeRelaxed;
+static inline const char* cudaGetErrorString(hipError_t err) { return hipGetErrorString(err); }
+static inline hipError_t cudaStreamBeginCapture(hipStream_t stream, hipStreamCaptureMode mode) {
+  return hipStreamBeginCapture(stream, mode);
+}
+static inline hipError_t cudaStreamEndCapture(hipStream_t stream, hipGraph_t* graph) {
+  return hipStreamEndCapture(stream, graph);
+}
+static inline hipError_t cudaGraphInstantiate(hipGraphExec_t* exec, hipGraph_t graph, hipGraphNode_t* errorNode, char* logBuffer, size_t bufferSize) {
+  return hipGraphInstantiate(exec, graph, errorNode, logBuffer, bufferSize);
+}
+static inline hipError_t cudaGraphLaunch(hipGraphExec_t exec, hipStream_t stream) { return hipGraphLaunch(exec, stream); }
+static inline hipError_t cudaGraphDestroy(hipGraph_t graph) { return hipGraphDestroy(graph); }
+static inline hipError_t cudaGraphExecDestroy(hipGraphExec_t exec) { return hipGraphExecDestroy(exec); }
+
 // hipBLAS
 static inline hipblasStatus_t cublasCreate(hipblasHandle_t* handle) { return hipblasCreate(handle); }
 static inline hipblasStatus_t cublasDestroy(hipblasHandle_t handle) { return hipblasDestroy(handle); }

@@ -52,6 +52,7 @@
 #include <atomic>
 #include <map>
 #include <mutex>
+#include <shared_mutex>
 #include <tuple>
 
 #include "../neuralnet/modelversion.h"
@@ -666,9 +667,16 @@ struct CudaHandles {
   // against the GPU architecture, so Auto here means on. Set before Model construction.
   enabled_t use1x1MatmulMode;
   // Whether FP16 attention may use the dot2 kernels in rocmkernels.h: the arch has
-  // v_dot2_f32_f16, and rocmUseDot2Attention is true, or auto on an arch it is measured on (see
-  // rocmDot2AttentionAutoArch). Set before Model construction, which picks the QKV layout by it.
+  // v_dot2_f32_f16 and rocmUseDot2Attention is not false. Set before Model construction, which
+  // picks the QKV layout by it.
   bool dot2AttentionEnabled;
+  // Whether the dot2 kernels run instead of trying the CK fused path first: rocmUseDot2Attention
+  // is true, or auto on an arch where dot2 measured faster (rocmDot2AttentionPreferredArch). See
+  // also rocmDot2PreferredForShape.
+  bool dot2AttentionPreferred;
+  // Whether rocmUseDot2Attention = true, which prefers the dot2 kernels for every head shape they
+  // support.
+  bool dot2AttentionForced;
   bool loggedUsingDot2Attention;
   // hipDeviceProp_t::multiProcessorCount and warpSize, which size the dot2 attention launch.
   int numMultiprocessors;
@@ -697,6 +705,13 @@ struct CudaHandles {
     }
   };
   std::map<std::array<int,7>, CkGemmChoice> ckGemmChoices;
+  // Set by rocmTokenGemmCkOrHipblas whenever a call is still timing candidates or deciding
+  // between them, which records and queries events and so must not be captured in a graph.
+  // Cleared by runForwardMaybeGraph before each uncaptured forward pass.
+  bool ckGemmTuningActive;
+  // Set while warming up (see NNEvaluator::maybeWarmupComputeHandle). Warmup passes are never
+  // captured as graphs.
+  bool isWarmup;
 
   CudaHandles(int major, int minor, Logger* logger_, bool ckFmhaArchSupported_, bool disableFusedAttention_)
     : majorComputeCapability(major),
@@ -713,10 +728,14 @@ struct CudaHandles {
       loggedUsing1x1Matmul(false),
       use1x1MatmulMode(enabled_t::Auto),
       dot2AttentionEnabled(false),
+      dot2AttentionPreferred(false),
+      dot2AttentionForced(false),
       loggedUsingDot2Attention(false),
       numMultiprocessors(0),
       waveSize(0),
-      ckGemmEnabled(false)
+      ckGemmEnabled(false),
+      ckGemmTuningActive(false),
+      isWarmup(false)
   {
     CUBLAS_ERR("CudaHandles",cublasSetStream(cublas.handle,stream.stream));
     CUDNN_ERR("CudaHandles",cudnnSetStream(cudnn.handle,stream.stream));
@@ -779,6 +798,7 @@ static void rocmTokenGemmCkOrHipblas(
   const std::array<int,7> key = {tokens, outChannels, inChannels, inStride, inChannels, outStride, accumulate ? 1 : 0};
   CudaHandles::CkGemmChoice& choice = cudaHandles->ckGemmChoices[key];
   if(!choice.decided) {
+    cudaHandles->ckGemmTuningActive = true;
     if(choice.candidates.empty()) {
       choice.candidates.push_back(-1);
       for(int i = 0; i < rocmCkGemmNumInstances(); i++) {
@@ -844,16 +864,28 @@ static vector<float> transposeInMajorWeights(const vector<float>& w, int inChann
   return t;
 }
 
-//Whether TransformerAttentionBlock::apply attempts the CK fused attention path for FP16 attention.
-//Over a handle's lifetime this can only turn from true to false (fusedAttentionRuntimeDisabled),
-//so a false at model construction holds for every apply.
-static bool rocmCkFmhaWillBeTried(const CudaHandles* cudaHandles) {
+//Whether an attention block with this head shape runs the dot2 kernels without trying the CK fused
+//path first. With rocmUseDot2Attention = auto, only at head dim 32: at head dim 64 the CK fused
+//attention was faster on RDNA3 and RDNA4 (dot2 measured 0.85-0.94x of it), while at head dim 32
+//dot2 was faster on every GPU compared.
+static bool rocmDot2PreferredForShape(const CudaHandles* cudaHandles, int numHeads, int numKVHeads, int qHeadDim, int vHeadDim) {
+  return
+    cudaHandles->dot2AttentionPreferred &&
+    rocmDot2AttentionSupportsShape(numHeads, numKVHeads, qHeadDim, vHeadDim) &&
+    (cudaHandles->dot2AttentionForced || qHeadDim == 32);
+}
+
+//Whether TransformerAttentionBlock::apply attempts the CK fused attention path for FP16 attention,
+//given rocmDot2PreferredForShape for the block. Over a handle's lifetime this can only turn from
+//true to false (fusedAttentionRuntimeDisabled), so a false at model construction holds for every
+//apply.
+static bool rocmCkFmhaWillBeTried(const CudaHandles* cudaHandles, bool dot2PreferredForShape) {
 #if KATAGO_ROCM_HAS_CK_FMHA && KATAGO_ROCM_CK_FMHA_ARCH_OK
   return
     !cudaHandles->disableFusedAttention && cudaHandles->ckFmhaArchSupported &&
-    !cudaHandles->fusedAttentionRuntimeDisabled;
+    !cudaHandles->fusedAttentionRuntimeDisabled && !dot2PreferredForShape;
 #else
-  (void)cudaHandles;
+  (void)cudaHandles; (void)dot2PreferredForShape;
   return false;
 #endif
 }
@@ -2865,15 +2897,15 @@ struct TransformerAttentionBlock {
   // three projections run as a single strided-batched GEMM sharing the input. Otherwise the
   // three separate projection layers below are constructed and applied individually.
   const bool sameQKVShapes;
-  // When the mma attention path (CUDA) or the dot2 attention path (ROCm, with the CK GEMM
-  // kernels enabled) will consume Q/K/V, the three projections instead run as ONE combined GEMM
-  // writing an interleaved [tokens, q|k|v] buffer that downstream kernels read via strides.
+  // When the mma attention path (CUDA) or the dot2 attention path (ROCm) will consume Q/K/V, the
+  // three projections instead run as ONE combined GEMM writing an interleaved [tokens, q|k|v]
+  // buffer that downstream kernels read via strides.
   // qkvPackedWeights then holds the combined interleaved layout (SharedWeightsKind::QKV_COMBINED)
   // instead of the strided-batched slices.
   const bool useCombinedQKV;
   SharedDeviceBuf qkvPackedWeights;
-  // ROCm only, with useCombinedQKV: the combined weights out-major ([q|k|v][inC]) for the CK GEMM
-  // kernels, see rocmTokenGemmCkOrHipblas.
+  // ROCm only, with useCombinedQKV and the CK GEMM kernels enabled: the combined weights
+  // out-major ([q|k|v][inC]) for the CK GEMM kernels, see rocmTokenGemmCkOrHipblas.
   SharedDeviceBuf qkvCombinedOutMajorWeights;
   std::unique_ptr<MatMulLayer> qProj;
   std::unique_ptr<MatMulLayer> kProj;
@@ -2902,18 +2934,20 @@ struct TransformerAttentionBlock {
       desc->qProj.inChannels == desc->vProj.inChannels &&
       customCudaFlashAttentionMmaSupportsShape(desc->numHeads, desc->numKVHeads, desc->qHeadDim, desc->vHeadDim);
 #else
-    // ROCm: for the CK GEMM kernels, which run one combined GEMM faster than hipBLAS runs the
-    // projections at small batch sizes. Only when dot2 attention is the sole consumer of Q/K/V:
-    // it reads them through strides and applies RoPE itself, while the CK fused attention path,
-    // which would otherwise be tried first, and Step 3's separate RoPE kernels do not.
+    // ROCm: one combined GEMM is at least as fast as the three strided-batched projections (0-3%
+    // faster end to end on gfx942 with hipBLAS, more with the CK GEMM kernels on gfx103x). Only
+    // when the dot2 kernels are the sole consumer of Q/K/V, since they apply RoPE themselves and the
+    // CK fused attention path is only set up for separate Q, K and V buffers.
+    const bool dot2SupportsShape =
+      rocmDot2AttentionSupportsShape(desc->numHeads, desc->numKVHeads, desc->qHeadDim, desc->vHeadDim);
     return
       useFP16 &&
-      cudaHandles->ckGemmEnabled &&
       cudaHandles->dot2AttentionEnabled &&
-      !rocmCkFmhaWillBeTried(cudaHandles) &&
+      dot2SupportsShape &&
+      !rocmCkFmhaWillBeTried(
+        cudaHandles, rocmDot2PreferredForShape(cudaHandles, desc->numHeads, desc->numKVHeads, desc->qHeadDim, desc->vHeadDim)) &&
       desc->qProj.inChannels == desc->kProj.inChannels &&
-      desc->qProj.inChannels == desc->vProj.inChannels &&
-      rocmDot2AttentionSupportsShape(desc->numHeads, desc->numKVHeads, desc->qHeadDim, desc->vHeadDim);
+      desc->qProj.inChannels == desc->vProj.inChannels;
 #endif
   }
 
@@ -3001,10 +3035,11 @@ struct TransformerAttentionBlock {
         [&](void*& b){ CudaUtils::mallocAndCopyToDevice(name + ":qkvCombined", packed, b, useFP16); },
         desc, SharedWeightsKind::QKV_COMBINED, useFP16, cudaHandles->shareModelWeights);
 #ifdef KATAGO_GPU_HIP
-      qkvCombinedOutMajorWeights = mallocAndCopyToDeviceMaybeShared(
-        name + ":qkvCombinedOutMajor",
-        [&](void*& b){ CudaUtils::mallocAndCopyToDevice(name + ":qkvCombinedOutMajor", transposeInMajorWeights(packed, inChannels, (int)combinedN), b, useFP16); },
-        desc, SharedWeightsKind::QKV_COMBINED_OUT_MAJOR, useFP16, cudaHandles->shareModelWeights);
+      if(cudaHandles->ckGemmEnabled)
+        qkvCombinedOutMajorWeights = mallocAndCopyToDeviceMaybeShared(
+          name + ":qkvCombinedOutMajor",
+          [&](void*& b){ CudaUtils::mallocAndCopyToDevice(name + ":qkvCombinedOutMajor", transposeInMajorWeights(packed, inChannels, (int)combinedN), b, useFP16); },
+          desc, SharedWeightsKind::QKV_COMBINED_OUT_MAJOR, useFP16, cudaHandles->shareModelWeights);
 #endif
     }
     else if(sameQKVShapes) {
@@ -3089,10 +3124,10 @@ struct TransformerAttentionBlock {
     // The dot2 attention path (rocmkernels.h) compacts and re-lays-out Q/K/V in a prep kernel that
     // can apply RoPE on the way, replacing Step 3's separate RoPE launch. That only happens when
     // nothing else will consume Q/K first, i.e. when the CK fused path will not be attempted.
-    const bool useDot2Attention =
-      usingFP16 && cudaHandles->dot2AttentionEnabled &&
-      rocmDot2AttentionSupportsShape(numHeads, numKVHeads, qHeadDim, vHeadDim);
-    const bool ckWillBeTried = usingFP16 && rocmCkFmhaWillBeTried(cudaHandles);
+    const bool dot2SupportsShape = rocmDot2AttentionSupportsShape(numHeads, numKVHeads, qHeadDim, vHeadDim);
+    const bool useDot2Attention = usingFP16 && cudaHandles->dot2AttentionEnabled && dot2SupportsShape;
+    const bool dot2PreferredForShape = rocmDot2PreferredForShape(cudaHandles, numHeads, numKVHeads, qHeadDim, vHeadDim);
+    const bool ckWillBeTried = usingFP16 && rocmCkFmhaWillBeTried(cudaHandles, dot2PreferredForShape);
     const bool fuseRopeIntoDot2Prep = useRope && useDot2Attention && !ckWillBeTried;
     // The combined layout is chosen at construction only for dot2 attention as the sole consumer.
     testAssert(!useCombinedQKV || (useDot2Attention && !ckWillBeTried));
@@ -3137,9 +3172,12 @@ struct TransformerAttentionBlock {
         );
       };
 #ifdef KATAGO_GPU_HIP
-      rocmTokenGemmCkOrHipblas(
-        cudaHandles, name, qkvCombinedOutMajorWeights.buf, combinedN, inChannels,
-        trunkScratchBuf, inChannels, qkvBuf.buf, combinedN, matBatchSize, false, runBlas);
+      if(qkvCombinedOutMajorWeights.buf != nullptr)
+        rocmTokenGemmCkOrHipblas(
+          cudaHandles, name, qkvCombinedOutMajorWeights.buf, combinedN, inChannels,
+          trunkScratchBuf, inChannels, qkvBuf.buf, combinedN, matBatchSize, false, runBlas);
+      else
+        runBlas();
 #else
       runBlas();
 #endif
@@ -3349,11 +3387,11 @@ struct TransformerAttentionBlock {
     }
 #endif
 #else  // KATAGO_GPU_HIP
-    // Step 4: Scaled dot-product attention. When enabled and available, try the CK FMHA fused path
-    // first (only supports FP16, matching the CUDA backend's cudnn-frontend SDPA path, which is
-    // also FP16-only). Otherwise, or if CK reports the shape/traits as unsupported at runtime,
-    // fall back to the plain online-softmax kernel, which is fully adequate at KataGo's sequence
-    // lengths.
+    // Step 4: Scaled dot-product attention. When enabled and available, and the dot2 kernels are not
+    // preferred for this shape (rocmDot2PreferredForShape), try the CK FMHA fused path first (FP16
+    // only, like the CUDA backend's cudnn-frontend SDPA path). Otherwise, or if CK reports the
+    // shape as unsupported at runtime, use the dot2 kernels where they apply, else the plain
+    // online-softmax kernel.
     SizedBuf<void*> attnOutBuf(scratch->allocator, scratch->getBufSizeXY(numHeads * vHeadDim));
 
     bool usedSDPA = false;
@@ -3475,6 +3513,7 @@ struct TransformerAttentionBlock {
     // Report once if rocmDisableFusedAttention is the only reason the CK path is not taken, so
     // that the knob can be distinguished from an arch or shape that never supported it anyway.
     if(usingFP16 && cudaHandles->disableFusedAttention && cudaHandles->ckFmhaArchSupported &&
+       !dot2PreferredForShape &&
        !cudaHandles->loggedCkFmhaDisabled) {
       cudaHandles->loggedCkFmhaDisabled = true;
       if(cudaHandles->logger != NULL)
@@ -5211,11 +5250,13 @@ struct ComputeContext {
   bool fuseResidualNorm;
   // See CudaHandles::use1x1MatmulMode.
   enabled_t use1x1MatmulMode;
-  // See CudaHandles::dot2AttentionEnabled. Auto = on for the archs the kernels were measured on
-  // (rocmDot2AttentionAutoArch), True = on wherever the arch has v_dot2_f32_f16.
+  // See CudaHandles::dot2AttentionEnabled and dot2AttentionPreferred.
   enabled_t useDot2AttentionMode;
   // See CudaHandles::ckGemmEnabled. Auto = on where this build has CK GEMM kernels for the arch.
   enabled_t useCkGemmMode;
+  // Whether FP16 forward passes are replayed as captured HIP graphs (see ForwardGraphCache), as
+  // with useCudaGraphs on CUDA.
+  bool useGraphs;
 };
 #endif
 
@@ -5306,6 +5347,8 @@ ComputeContext* NeuralNet::createComputeContext(
     cfg.contains("rocmUseDot2Attention") ? cfg.getEnabled("rocmUseDot2Attention") : enabled_t::Auto;
   context->useCkGemmMode =
     cfg.contains("rocmUseCkGemm") ? cfg.getEnabled("rocmUseCkGemm") : enabled_t::Auto;
+  context->useGraphs =
+    cfg.contains("rocmUseGraphs") ? cfg.getBool("rocmUseGraphs") : true;
   return context;
 }
 #endif
@@ -5316,9 +5359,8 @@ void NeuralNet::freeComputeContext(ComputeContext* computeContext) {
 
 //------------------------------------------------------------------------------
 
-#ifdef KATAGO_GPU_CUDA
-// Per-batch-size CUDA graphs of the device side of a forward pass (FP16 input conversion plus
-// Model::apply).
+// Per-batch-size CUDA graphs (HIP graphs on ROCm) of the device side of a forward pass (FP16
+// input conversion plus Model::apply).
 //
 // The graph for a batch size is captured the second time that batch size is used. The first use
 // does one-time setup for that batch size, such as scratch allocation and lazy initialization
@@ -5339,20 +5381,37 @@ void NeuralNet::freeComputeContext(ComputeContext* computeContext) {
 // cublasDestroy synchronizes the device internally. This does no harm to its caller, but
 // destroying one handle can invalidate a capture in progress on another handle. Such a capture
 // fails cleanly, and the batch size gets a few more capture attempts before it is left
-// uncaptured.
+// uncaptured. ROCm is stricter, and keeps captures and handle creation and destruction apart
+// (see rocmGraphCaptureMutex).
 struct ForwardGraphCache {
-  // Set once at handle creation. Only FP16 handles use graphs. Graphs were also tried for FP32
-  // and gave no speedup on the GPUs that normally run FP32, so FP32 was left without them.
+  // Set once at handle creation. Only FP16 handles use graphs. Graphs were also tried for FP32 on
+  // CUDA and gave no speedup on the GPUs that normally run FP32, so FP32 was left without them.
   bool enabled = false;
   static constexpr int MAX_CAPTURE_ATTEMPTS = 3;
   std::vector<cudaGraphExec_t> execs;
   std::vector<int> calls;
   std::vector<int> failedCaptures;
   ~ForwardGraphCache() {
+    destroyAll();
+  }
+  void destroyAll() {
     for(cudaGraphExec_t e: execs)
       if(e != nullptr) (void)cudaGraphExecDestroy(e);
+    execs.clear();
   }
 };
+
+#ifdef KATAGO_GPU_HIP
+// HIP rejects operations on the legacy default stream, such as the synchronous weight uploads and
+// the default-stream synchronize of handle creation, while any stream in the process is capturing
+// a graph, and the capture then fails too. CUDA allows them while a non-blocking stream captures.
+// GPU library setup and teardown may also do this internally. So on ROCm, creating and destroying
+// a compute handle holds this lock exclusively, and a capture holds it shared and is skipped when
+// it is not immediately available (see runForwardMaybeGraph).
+static std::shared_mutex& rocmGraphCaptureMutex() {
+  static std::shared_mutex mutex;
+  return mutex;
+}
 #endif
 
 struct ComputeHandle {
@@ -5360,9 +5419,7 @@ struct ComputeHandle {
   std::unique_ptr<Model> model;
   std::unique_ptr<ScratchBuffers> scratch;
   std::unique_ptr<Buffers> buffers;
-#ifdef KATAGO_GPU_CUDA
   ForwardGraphCache graphCache;
-#endif
   const bool usingFP16;
   const int nnXLen;
   const int nnYLen;
@@ -5471,7 +5528,7 @@ struct ComputeHandle {
     bool ckFmhaArchSupported,
     bool preferMiopen1x1Conv,
     bool archHasDot2,
-    bool archDot2AttentionAuto,
+    bool archDot2AttentionPreferred,
     bool archHasCkGemm,
     int numMultiprocessors,
     int waveSize,
@@ -5489,6 +5546,22 @@ struct ComputeHandle {
     usingNHWC(useNHWC),
     hasTransformerBlocks(loadedModel->modelDesc.hasAnyTransformerBlocks())
   {
+    // See rocmGraphCaptureMutex.
+    std::unique_lock<std::shared_mutex> captureExclusion(rocmGraphCaptureMutex());
+    // If construction throws partway, this releases what was already built while the lock above is
+    // still held, rather than leaving it to the member destructors after the lock is released.
+    struct ReleaseOnFailure {
+      ComputeHandle* handle;
+      bool armed;
+      ~ReleaseOnFailure() {
+        if(armed) {
+          handle->buffers.reset();
+          handle->scratch.reset();
+          handle->model.reset();
+          handle->cudaHandles.reset();
+        }
+      }
+    } releaseOnFailure{this, true};
     cudaHandles = std::make_unique<CudaHandles>(
       majorComputeCapability,minorComputeCapability,logger,ckFmhaArchSupported,context->disableFusedAttention);
     // Must be set before building the model: the weight-owning layers and ConvLayer read them
@@ -5504,10 +5577,11 @@ struct ComputeHandle {
       ? enabled_t::False : context->use1x1MatmulMode;
     if(context->useDot2AttentionMode == enabled_t::True && !archHasDot2)
       throw StringError("rocmUseDot2Attention = true, but this GPU does not support the dot2 attention kernels (it has no v_dot2_f32_f16 instruction); set rocmUseDot2Attention = auto");
-    cudaHandles->dot2AttentionEnabled =
-      archHasDot2 &&
-      (context->useDot2AttentionMode == enabled_t::True ||
-       (context->useDot2AttentionMode == enabled_t::Auto && archDot2AttentionAuto));
+    cudaHandles->dot2AttentionEnabled = archHasDot2 && context->useDot2AttentionMode != enabled_t::False;
+    cudaHandles->dot2AttentionPreferred =
+      cudaHandles->dot2AttentionEnabled &&
+      (context->useDot2AttentionMode == enabled_t::True || archDot2AttentionPreferred);
+    cudaHandles->dot2AttentionForced = cudaHandles->dot2AttentionEnabled && context->useDot2AttentionMode == enabled_t::True;
     cudaHandles->numMultiprocessors = numMultiprocessors;
     cudaHandles->waveSize = waveSize;
     if(context->useCkGemmMode == enabled_t::True && !archHasCkGemm)
@@ -5515,6 +5589,7 @@ struct ComputeHandle {
     // Only the FP16 GEMMs have CK kernels; must be set before building the model, whose layers
     // choose their weight layout by it.
     cudaHandles->ckGemmEnabled = useFP16 && archHasCkGemm && context->useCkGemmMode != enabled_t::False;
+    graphCache.enabled = context->useGraphs && useFP16;
     if(cudaHandles->ckGemmEnabled && logger != NULL)
       logger->write("ROCm backend: CK DPP GEMM kernels enabled for FP16 token GEMMs, used per shape where faster than hipBLAS");
     model = std::make_unique<Model>(
@@ -5524,16 +5599,32 @@ struct ComputeHandle {
     scratch = std::make_unique<ScratchBuffers>(maxBatchSize, nnXLen, nnYLen, useFP16);
     buffers = std::make_unique<Buffers>(cudaHandles.get(), *model, *scratch);
 
-    //Synchronize after creating buffers and copying all the weights, just in case
-    CUDA_ERR("ComputeHandle", hipDeviceSynchronize());
+    //Synchronize after creating buffers and copying all the weights, just in case. As in the CUDA
+    //variant, only this handle's stream and the default stream, not the whole device, since
+    //another handle on this GPU may be capturing a graph (see ForwardGraphCache).
+    CUDA_ERR("ComputeHandle", hipStreamSynchronize(cudaHandles->stream.stream));
+    CUDA_ERR("ComputeHandle", hipStreamSynchronize(0));
+    releaseOnFailure.armed = false;
   }
 #endif
   ~ComputeHandle() {
+#ifdef KATAGO_GPU_HIP
+    // See rocmGraphCaptureMutex. The GPU resources are released below under the lock, rather than
+    // by the member destructors after this body returns.
+    std::unique_lock<std::shared_mutex> captureExclusion(rocmGraphCaptureMutex());
+#endif
     // The member destructors below free device and host buffers without waiting for pending
     // stream work. Normal paths are safe because getOutput ends with a stream synchronize, but
     // teardown after an error partway through getOutput could otherwise free memory that async
     // copies or kernels still reference.
     (void)cudaStreamSynchronize(cudaHandles->stream.stream);
+#ifdef KATAGO_GPU_HIP
+    graphCache.destroyAll();
+    buffers.reset();
+    scratch.reset();
+    model.reset();
+    cudaHandles.reset();
+#endif
   }
 
   ComputeHandle() = delete;
@@ -5719,11 +5810,13 @@ ComputeHandle* NeuralNet::createComputeHandle(
   // same ones that prefer NHWC at all.
   ComputeHandle* gpuHandle = new ComputeHandle(
     context,loadedModel,logger,prop.major,prop.minor,isCkFmhaSupportedArch(prop),
-    isNhwcFp16PreferredArch(prop), rocmArchHasDot2(prop.gcnArchName), rocmDot2AttentionAutoArch(prop.gcnArchName),
+    isNhwcFp16PreferredArch(prop), rocmArchHasDot2(prop.gcnArchName), rocmDot2AttentionPreferredArch(prop.gcnArchName),
     archHasCkGemm,
     prop.multiProcessorCount, prop.warpSize,
     maxBatchSize,requireExactNNLen,inputsUseNHWC,useFP16,useNHWC
   );
+  if(logger != NULL && gpuHandle->graphCache.enabled)
+    logger->write("ROCm backend thread " + Global::intToString(serverThreadIdx) + ": using HIP graphs for forward passes");
   return gpuHandle;
 }
 #endif
@@ -5736,20 +5829,12 @@ bool NeuralNet::isUsingFP16(const ComputeHandle* handle) {
   return handle->usingFP16;
 }
 
-#ifdef KATAGO_GPU_CUDA
 bool NeuralNet::setIsWarmup(const ComputeHandle* handle, bool isWarmup) {
   CudaHandles* cudaHandles = handle->cudaHandles.get();
   bool prev = cudaHandles->isWarmup;
   cudaHandles->isWarmup = isWarmup;
   return prev;
 }
-#else  // KATAGO_GPU_HIP
-bool NeuralNet::setIsWarmup(const ComputeHandle* handle, bool isWarmup) {
-  (void)handle;
-  (void)isWarmup;
-  return false;
-}
-#endif
 
 #ifdef KATAGO_GPU_CUDA
 NeuralNet::WarmupMode NeuralNet::getWarmupMode(const ComputeHandle* handle) {
@@ -5763,7 +5848,13 @@ NeuralNet::WarmupMode NeuralNet::getWarmupMode(const ComputeHandle* handle) {
 }
 #else  // KATAGO_GPU_HIP
 NeuralNet::WarmupMode NeuralNet::getWarmupMode(const ComputeHandle* handle) {
-  (void)handle;
+  // As on CUDA, graphs are captured the second time a batch size is used, and with the CK GEMM
+  // kernels only once every GEMM choice the batch size uses has settled (see
+  // rocmTokenGemmCkOrHipblas). Unlike cuDNN's SDPA, nothing here needs a pass at every batch size
+  // before the first query, and that warmup took 30 seconds at nnMaxBatchSize = 256 for a large
+  // transformer on an RX 7900 XTX, so only timing runs warm up every batch size.
+  if(handle->graphCache.enabled)
+    return WarmupMode::ONE_QUERY_OR_TWO_PASSES_FOR_TIMING;
   return WarmupMode::ONE_QUERY;
 }
 #endif
@@ -5952,16 +6043,22 @@ struct InputBuffers {
 };
 
 InputBuffers* NeuralNet::createInputBuffers(const LoadedModel* loadedModel, int maxBatchSize, int nnXLen, int nnYLen) {
+#ifdef KATAGO_GPU_HIP
+  // Pinned host allocation, see rocmGraphCaptureMutex.
+  std::unique_lock<std::shared_mutex> captureExclusion(rocmGraphCaptureMutex());
+#endif
   return new InputBuffers(loadedModel,maxBatchSize,nnXLen,nnYLen);
 }
 void NeuralNet::freeInputBuffers(InputBuffers* inputBuffers) {
+#ifdef KATAGO_GPU_HIP
+  std::unique_lock<std::shared_mutex> captureExclusion(rocmGraphCaptureMutex());
+#endif
   delete inputBuffers;
 }
 
 //---------------------------------------------------------------------------------------
 
 
-#ifdef KATAGO_GPU_CUDA
 template<class F>
 static void runForwardMaybeGraph(ComputeHandle* gpuHandle, int batchSize, cudaStream_t stream, F&& runDeviceForward) {
   CudaHandles* cudaHandles = gpuHandle->cudaHandles.get();
@@ -5975,10 +6072,22 @@ static void runForwardMaybeGraph(ComputeHandle* gpuHandle, int batchSize, cudaSt
     gc.calls.resize(batchSize + 1, 0);
     gc.failedCaptures.resize(batchSize + 1, 0);
   }
+  // An uncaptured pass. On ROCm, a pass during which a CK GEMM choice was still being timed or
+  // decided does not count as a use, since the next pass may still take different kernels.
+  auto runUncaptured = [&]() {
+#ifdef KATAGO_GPU_HIP
+    cudaHandles->ckGemmTuningActive = false;
+    runDeviceForward();
+    if(cudaHandles->ckGemmTuningActive)
+      gc.calls[batchSize] = 0;
+#else
+    runDeviceForward();
+#endif
+  };
   if(cudaHandles->isWarmup) {
     if(gc.calls[batchSize] < 1)
       gc.calls[batchSize] = 1;
-    runDeviceForward();
+    runUncaptured();
     return;
   }
   if(gc.execs[batchSize] != nullptr) {
@@ -5986,7 +6095,7 @@ static void runForwardMaybeGraph(ComputeHandle* gpuHandle, int batchSize, cudaSt
     return;
   }
   if(gc.failedCaptures[batchSize] >= ForwardGraphCache::MAX_CAPTURE_ATTEMPTS || ++gc.calls[batchSize] < 2) {
-    runDeviceForward();
+    runUncaptured();
     return;
   }
   auto giveUp = [&](const string& why) {
@@ -5994,16 +6103,33 @@ static void runForwardMaybeGraph(ComputeHandle* gpuHandle, int batchSize, cudaSt
     gc.failedCaptures[batchSize]++;
     if(cudaHandles->logger != NULL)
       cudaHandles->logger->write(
+#ifdef KATAGO_GPU_HIP
+        "ROCm backend: HIP graph capture failed for batch size " + Global::intToString(batchSize) + " (" + why + "), " +
+#else
         "Cuda backend: CUDA graph capture failed for batch size " + Global::intToString(batchSize) + " (" + why + "), " +
+#endif
         (gc.failedCaptures[batchSize] >= ForwardGraphCache::MAX_CAPTURE_ATTEMPTS ?
          "this batch size will run uncaptured from now on" : "running this batch uncaptured and retrying the capture later"));
-    runDeviceForward();
+    runUncaptured();
   };
+#ifdef KATAGO_GPU_HIP
+  // See rocmGraphCaptureMutex. While another handle is being created or destroyed, run this pass
+  // uncaptured and capture on a later use of this batch size.
+  std::shared_lock<std::shared_mutex> captureLock(rocmGraphCaptureMutex(), std::try_to_lock);
+  if(!captureLock.owns_lock()) {
+    gc.calls[batchSize] = 1;
+    runUncaptured();
+    return;
+  }
+#endif
   if(cudaStreamBeginCapture(stream, cudaStreamCaptureModeRelaxed) != cudaSuccess) {
     giveUp("begin capture");
     return;
   }
   bool threw = false;
+#ifdef KATAGO_GPU_HIP
+  cudaHandles->ckGemmTuningActive = false;
+#endif
   try {
     runDeviceForward();
   }
@@ -6012,9 +6138,26 @@ static void runForwardMaybeGraph(ComputeHandle* gpuHandle, int batchSize, cudaSt
   }
   cudaGraph_t graph = nullptr;
   cudaError_t endErr = cudaStreamEndCapture(stream, &graph);
-  if(threw || endErr != cudaSuccess || graph == nullptr) {
+#ifdef KATAGO_GPU_HIP
+  // Should not happen, since the previous pass of this batch size had no tuning activity and
+  // takes the same GEMM shapes, but a capture that recorded event operations is not reusable.
+  const bool tuningDuringCapture = cudaHandles->ckGemmTuningActive;
+#else
+  const bool tuningDuringCapture = false;
+#endif
+  if(threw || endErr != cudaSuccess || graph == nullptr || tuningDuringCapture) {
     if(graph != nullptr) (void)cudaGraphDestroy(graph);
-    giveUp(threw ? "exception during capture" : cudaGetErrorString(endErr));
+#ifdef KATAGO_GPU_HIP
+    // Events recorded during the failed capture cannot be queried, so restart the timing of any
+    // GEMM choice that was still undecided.
+    for(auto it = cudaHandles->ckGemmChoices.begin(); it != cudaHandles->ckGemmChoices.end();) {
+      if(!it->second.decided)
+        it = cudaHandles->ckGemmChoices.erase(it);
+      else
+        ++it;
+    }
+#endif
+    giveUp(threw ? "exception during capture" : tuningDuringCapture ? "GEMM tuning during capture" : cudaGetErrorString(endErr));
     return;
   }
   cudaGraphExec_t exec = nullptr;
@@ -6029,10 +6172,15 @@ static void runForwardMaybeGraph(ComputeHandle* gpuHandle, int batchSize, cudaSt
     giveUp(string("instantiate: ") + cudaGetErrorString(instErr));
     return;
   }
+  // A failed first launch is treated like a failed capture rather than as a fatal error.
+  cudaError_t launchErr = cudaGraphLaunch(exec, stream);
+  if(launchErr != cudaSuccess) {
+    (void)cudaGraphExecDestroy(exec);
+    giveUp(string("first launch: ") + cudaGetErrorString(launchErr));
+    return;
+  }
   gc.execs[batchSize] = exec;
-  CUDA_ERR("getOutput graph launch", cudaGraphLaunch(exec, stream));
 }
-#endif
 
 void NeuralNet::getOutput(
   ComputeHandle* gpuHandle,
@@ -6174,11 +6322,7 @@ void NeuralNet::getOutput(
   );
   };
 
-#ifdef KATAGO_GPU_CUDA
   runForwardMaybeGraph(gpuHandle, batchSize, stream, runDeviceForward);
-#else
-  runDeviceForward();
-#endif
 
   CUDA_ERR("getOutput",cudaMemcpyAsync(inputBuffers->policyPassResults, buffers->policyPassBuf, inputBuffers->singlePolicyPassResultBytes*batchSize, cudaMemcpyDeviceToHost, stream));
   CUDA_ERR("getOutput",cudaMemcpyAsync(inputBuffers->policyResults, buffers->policyBuf, inputBuffers->singlePolicyResultBytes*batchSize, cudaMemcpyDeviceToHost, stream));
