@@ -532,7 +532,8 @@ public class MPSGraphModelHandle {
         }
 
         // With FP16, the inputs are cast to FP16 at the start of the trunk, and the trunk runs in
-        // FP16 except for its reductions and Mish, which run in FP32. The mask sums and the heads
+        // FP16 except for the sums in global pooling and RMSNorm, and Mish, which run in FP32.
+        // Attention scores and their softmax are FP16. The mask sums and the heads
         // stay FP32. The heads cost little and produce the outputs that the search uses directly.
         // Unlike the CUDA and OpenCL backends, this does not apply applyScale8ToReduceActivations:
         // FP16 errors measured no worse than CUDA's on the deepest convolutional nets without it.

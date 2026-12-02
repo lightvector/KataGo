@@ -1261,7 +1261,10 @@ struct TrunkRMSNormLayer {
 
         let epsTensor = graph.constant(Double(descriptor.epsilon), dataType: .float32)
         let denom = graph.squareRoot(with: graph.addition(meanSq, epsTensor, name: nil), name: nil)
-        let normalized = graph.division(sourceTensor, graph.castIfNeeded(denom, to: dataType), name: nil)
+        // Divide the masked FP32 values. In per-position mode, off-board positions have a zero sum
+        // of squares, so dividing their unmasked values by sqrt(epsilon) could overflow FP16 to
+        // infinity, which the final mask multiplication would turn into NaN.
+        let normalized = graph.castIfNeeded(graph.division(masked, denom, name: nil), to: dataType)
 
         let gammaShape: [NSNumber] = [1, numChannels, 1, 1]
         let gammaTensor = graph.floatConstant(descriptor.gamma!, shape: gammaShape, dataType: dataType)
