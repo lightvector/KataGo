@@ -150,14 +150,15 @@ def make_lz(text, color):
 def add_move_comments(sgf, infos, lzs=None):
     """在第 i 個著手節點加上 C[黑勝率 .. 黑領先 ..]。
     第 i 手下之前的分析 (lzs[i]) 是「第 i-1 手之後的局面」，照 LizzieYzy 的習慣放在前一個節點
-    (第 1 手的放在根節點)；認輸那一次的分析放在最後一個節點。"""
+    (第 1 手之前的不放，因為 LizzieYzy 處理根節點 LZ 會錯位)；認輸那一次的分析放在最後一個節點。"""
     lzs = lzs or []
     out = []
     i = 0
     n = 0
     while i < len(sgf):
         if sgf[i] == ";" and i + 1 < len(sgf) and sgf[i + 1] in "BW" and sgf[i + 2:i + 3] == "[":
-            if n < len(lzs) and lzs[n]:
+            # 根節點不放 LZ：LizzieYzy 看到根節點有 LZ 時，會把之後每個 LZ 都往後挪一手
+            if n >= 1 and n < len(lzs) and lzs[n]:
                 out.append("LZ[%s]" % lzs[n])
         if sgf[i] == ")" and i == len(sgf.rstrip()) - 1 and n < len(lzs) and lzs[n]:
             out.append("LZ[%s]" % lzs[n])
