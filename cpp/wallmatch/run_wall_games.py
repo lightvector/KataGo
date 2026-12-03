@@ -9,7 +9,8 @@ match 指令完全不會放牆。所以這裡改成開 `katago gtp`，用 genmov
 每組牆存在 <輸出資料夾>/<牆名稱>/game_01.sgf ...，已經存在的棋譜會跳過，
 所以中途斷掉重跑同一行指令就會接著下。
 結果另外記在 <輸出資料夾>/summary.csv。
-注意：SGF 裡不會記牆的位置，牆的名稱寫在 SGF 的 GN 與 C 欄位和資料夾名稱。
+牆的名稱和位置記在 SGF 根節點的 WS[名稱]、WP[D4,E5,...]（自訂欄位），
+改過的 LizzieYzy 載入時會自動換牆。
 """
 import argparse
 import csv
@@ -65,10 +66,12 @@ class Gtp:
             self.p.kill()
 
 
-def tag_sgf(path, wall_name, game_no, result_if_resign):
+def tag_sgf(path, wall_name, wall_points, game_no, result_if_resign):
     with open(path, encoding="utf-8") as f:
         sgf = f.read()
-    extra = "GN[%s game %d]C[wallSet: %s]" % (wall_name, game_no, wall_name)
+    # WS/WP: 牆的名稱和位置，改過的 LizzieYzy 載入棋譜時會自動換成這組牆
+    extra = "GN[%s game %d]WS[%s]WP[%s]C[wallSet: %s]" % (
+        wall_name, game_no, wall_name, wall_points or "none", wall_name)
     if result_if_resign and "RE[" not in sgf:
         extra += "RE[%s]" % result_if_resign
     # 插在根節點 "(;" 後面
@@ -122,7 +125,10 @@ def main():
         errlog = open(os.path.join(wall_dir, "katago_stderr.log"), "a")
         gtp = Gtp(cmd, errlog)
         try:
-            print("[%s] 牆：%s" % (name, gtp.send("kata-get-walls")), flush=True)
+            walls_resp = gtp.send("kata-get-walls")
+            print("[%s] 牆：%s" % (name, walls_resp), flush=True)
+            parts = walls_resp.split()
+            wall_points = parts[2] if len(parts) >= 3 and parts[2] != "none" else ""
             gtp.send("boardsize %d" % args.boardsize)
             gtp.send("komi %g" % args.komi)
             for g in todo:
@@ -145,7 +151,7 @@ def main():
                 sgf_path = os.path.abspath(os.path.join(wall_dir, "game_%02d.sgf" % g))
                 tmp_path = sgf_path + ".tmp"
                 gtp.send("printsgf " + tmp_path)
-                result = tag_sgf(tmp_path, name, g, resign_result)
+                result = tag_sgf(tmp_path, name, wall_points, g, resign_result)
                 if not result:
                     result = "unfinished(%d moves)" % moves
                 os.replace(tmp_path, sgf_path)
