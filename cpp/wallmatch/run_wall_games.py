@@ -11,6 +11,8 @@ match 指令完全不會放牆。所以這裡改成開 `katago gtp`，用 genmov
 結果另外記在 <輸出資料夾>/summary.csv。
 牆的名稱和位置記在 SGF 根節點的 WS[名稱]、WP[D4,E5,...]（自訂欄位），
 改過的 LizzieYzy 載入時會自動換牆。
+每一手的黑方勝率、黑方領先目數寫在該手的註解 C[...]，
+也另外存成 <牆名稱>/game_01_moves.csv。
 """
 import argparse
 import csv
@@ -66,9 +68,52 @@ class Gtp:
             self.p.kill()
 
 
-def tag_sgf(path, wall_name, wall_points, game_no, result_if_resign):
+def parse_info(text):
+    """從 kata-genmove_analyze 的回應拿出 (下的位置, 黑勝率, 黑領先目數, visits)。"""
+    move = ""
+    winrate = lead = visits = None
+    for line in text.splitlines():
+        line = line.strip()
+        if line.startswith("play "):
+            move = line[5:].strip()
+        elif line.startswith("info "):
+            # 第一個 info 是最佳的那一手；整個搜尋的勝率/目差看它就好
+            first = line.split(" info ")[0].split()
+            for i in range(len(first) - 1):
+                if first[i] == "winrate":
+                    winrate = float(first[i + 1])
+                elif first[i] == "scoreLead":
+                    lead = float(first[i + 1])
+                elif first[i] == "visits" and visits is None:
+                    visits = int(first[i + 1])
+    return move, winrate, lead, visits
+
+
+def add_move_comments(sgf, infos):
+    """在第 i 個著手節點加上 C[黑勝率 .. 黑領先 ..]。"""
+    out = []
+    i = 0
+    n = 0
+    while i < len(sgf):
+        out.append(sgf[i])
+        if sgf[i] == ";" and i + 1 < len(sgf) and sgf[i + 1] in "BW" and sgf[i + 2:i + 3] == "[":
+            j = sgf.index("]", i) + 1
+            out.append(sgf[i + 1:j])
+            if n < len(infos) and infos[n] is not None:
+                wr, lead, visits = infos[n]
+                out.append("C[黑勝率 %.1f%%，黑領先 %.1f 目，%d visits]" % (wr * 100, lead, visits))
+            n += 1
+            i = j
+            continue
+        i += 1
+    return "".join(out)
+
+
+def tag_sgf(path, wall_name, wall_points, game_no, result_if_resign, infos=None):
     with open(path, encoding="utf-8") as f:
         sgf = f.read()
+    if infos:
+        sgf = add_move_comments(sgf, infos)
     # WS/WP: 牆的名稱和位置，改過的 LizzieYzy 載入棋譜時會自動換成這組牆
     extra = "GN[%s game %d]WS[%s]WP[%s]C[wallSet: %s]" % (
         wall_name, game_no, wall_name, wall_points or "none", wall_name)
@@ -116,7 +161,7 @@ def main():
             print("[%s] 已經下完 %d 盤，跳過" % (name, args.games), flush=True)
             continue
 
-        override = "useWallSet=%s,defaultBoardSize=%d,logDir=%s" % (
+        override = "useWallSet=%s,defaultBoardSize=%d,reportAnalysisWinratesAs=BLACK,logDir=%s" % (
             name, args.boardsize, os.path.join(wall_dir, "logs"))
         if args.override:
             override += "," + args.override
@@ -138,9 +183,18 @@ def main():
                 passes = 0
                 moves = 0
                 resign_result = ""
+                infos = []
+                rows = []
                 while moves < args.max_moves:
-                    mv = gtp.send("genmove " + color).lower()
+                    # interval 很大 = 只在搜尋結束時回報一次分析
+                    resp = gtp.send("kata-genmove_analyze %s interval 100000" % color)
+                    mv, wr, lead, visits = parse_info(resp)
+                    mv = mv.lower()
                     moves += 1
+                    if wr is not None:
+                        rows.append([moves, color.upper(), mv, "%.4f" % wr, "%.2f" % lead, visits])
+                    if mv != "resign":
+                        infos.append((wr, lead, visits) if wr is not None else None)
                     if mv == "resign":
                         resign_result = "W+R" if color == "b" else "B+R"
                         break
@@ -151,7 +205,11 @@ def main():
                 sgf_path = os.path.abspath(os.path.join(wall_dir, "game_%02d.sgf" % g))
                 tmp_path = sgf_path + ".tmp"
                 gtp.send("printsgf " + tmp_path)
-                result = tag_sgf(tmp_path, name, wall_points, g, resign_result)
+                result = tag_sgf(tmp_path, name, wall_points, g, resign_result, infos)
+                with open(os.path.join(wall_dir, "game_%02d_moves.csv" % g), "w", newline="") as f:
+                    w = csv.writer(f)
+                    w.writerow(["move", "color", "coord", "black_winrate", "black_scoreLead", "visits"])
+                    w.writerows(rows)
                 if not result:
                     result = "unfinished(%d moves)" % moves
                 os.replace(tmp_path, sgf_path)
