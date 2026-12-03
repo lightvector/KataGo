@@ -11,7 +11,7 @@ index d217706..4ee7071 100644
      showTitleWr = uiConfig.optBoolean("show-title-wr", true);
  
 diff --git a/src/main/java/featurecat/lizzie/analysis/Leelaz.java b/src/main/java/featurecat/lizzie/analysis/Leelaz.java
-index eee236c..863f4ff 100644
+index eee236c..3dbf2b2 100644
 --- a/src/main/java/featurecat/lizzie/analysis/Leelaz.java
 +++ b/src/main/java/featurecat/lizzie/analysis/Leelaz.java
 @@ -1037,6 +1037,8 @@ public class Leelaz {
@@ -60,12 +60,14 @@ index eee236c..863f4ff 100644
            }
          }
          if (isCommandLine) {
-@@ -2493,6 +2517,118 @@ public class Leelaz {
+@@ -2493,6 +2517,124 @@ public class Leelaz {
        } else this.pda = pdaBeforeGame;
      }
    }
 +  /** True after kata-set-wallset / kata-set-walls was sent and before its response arrived. */
 +  public volatile boolean waitingWallChange = false;
++  /** Wall set name from a loaded SGF (WS[...]), used for the next walls response. */
++  public volatile String sgfWallName = null;
 +
 +  /**
 +   * Ask the engine to switch walls (a set name, or points with isPoints=true). Clears the board.
@@ -87,7 +89,11 @@ index eee236c..863f4ff 100644
 +      int idx = 0;
 +      while (idx < p.length && !p[idx].equals("walls")) idx++;
 +      if (idx + 2 >= p.length) return;
-+      final String name = p[idx + 1];
++      String respName = p[idx + 1];
++      // kata-set-walls from a loaded SGF answers "custom"; keep the SGF's set name instead
++      if (respName.equals("custom") && sgfWallName != null) respName = sgfWallName;
++      sgfWallName = null;
++      final String name = respName;
 +      final String points = p[idx + 2].equals("none") ? "" : p[idx + 2];
 +      Board.wallPoints = points;
 +      Board.wallSetName = name;
@@ -565,7 +571,7 @@ index 0000000..7d1fbfb
 +  }
 +}
 diff --git a/src/main/java/featurecat/lizzie/rules/Board.java b/src/main/java/featurecat/lizzie/rules/Board.java
-index e832fbb..978e035 100644
+index e832fbb..6ff56ac 100644
 --- a/src/main/java/featurecat/lizzie/rules/Board.java
 +++ b/src/main/java/featurecat/lizzie/rules/Board.java
 @@ -351,7 +351,44 @@ public class Board {
@@ -614,3 +620,61 @@ index e832fbb..978e035 100644
    }
  
    public static boolean isValid(int[] c) {
+diff --git a/src/main/java/featurecat/lizzie/rules/SGFParser.java b/src/main/java/featurecat/lizzie/rules/SGFParser.java
+index 9e48547..5f51078 100644
+--- a/src/main/java/featurecat/lizzie/rules/SGFParser.java
++++ b/src/main/java/featurecat/lizzie/rules/SGFParser.java
+@@ -249,6 +249,31 @@ public class SGFParser {
+     return true;
+   }
+ 
++  /**
++   * Walls version of KataGo: an SGF can carry its walls in the root node as WP[D4,E5,...] (GTP
++   * points) and optionally WS[name]. If present, switch Lizzie's board and the engine to those
++   * walls before any move is loaded. SGFs without WP keep the current walls.
++   */
++  private static void applySgfWalls(String value) {
++    Matcher wp = Pattern.compile("(?s)^[^;]*;[^;]*?\\bWP\\[([^\\]]*)\\]").matcher(value);
++    if (!wp.find()) return;
++    String points = wp.group(1).trim().replaceAll("\\s+", "");
++    if (points.equalsIgnoreCase("none")) points = "";
++    Matcher ws = Pattern.compile("(?s)^[^;]*;[^;]*?\\bWS\\[([^\\]]*)\\]").matcher(value);
++    String name = ws.find() ? ws.group(1).trim() : "";
++    if (name.isEmpty()) name = points.isEmpty() ? "none" : "custom";
++    if (points.equals(Board.wallPoints == null ? "" : Board.wallPoints.trim())
++        && name.equals(Board.wallSetName)) return;
++    Board.wallPoints = points;
++    Board.wallSetName = name;
++    Lizzie.config.uiConfig.put("wall-points", points);
++    if (Lizzie.leelaz != null && Lizzie.leelaz.isKatago) {
++      Lizzie.leelaz.sgfWallName = name;
++      Lizzie.leelaz.sendCommand("kata-set-walls " + (points.isEmpty() ? "none" : points));
++    }
++    if (Lizzie.frame != null) Utils.showMsgNoModal("已依棋譜換成牆配置：" + name);
++  }
++
+   private static boolean parse(String value) {
+     // Drop anything outside "(;...)"
+     boolean oriPlaySound = Lizzie.config.playSound;
+@@ -284,6 +309,7 @@ public class SGFParser {
+     } else {
+       Lizzie.board.reopen(19, 19);
+     }
++    applySgfWalls(value);
+ 
+     int subTreeDepth = 0;
+     // Save the variation step count
+@@ -1229,6 +1255,13 @@ public class SGFParser {
+     history.toStart();
+ 
+     // Game properties
++    // Walls version: remember the walls in the SGF so they come back when it is loaded
++    if (Board.wallPoints != null && !Board.wallPoints.trim().isEmpty()) {
++      String ws = Board.wallSetName == null ? "" : Board.wallSetName.trim();
++      if (!ws.isEmpty() && !ws.equals("custom") && !ws.equals("none"))
++        generalProps.append("WS[").append(ws).append("]");
++      generalProps.append("WP[").append(Board.wallPoints.trim().replaceAll("\\s+", "")).append("]");
++    }
+     history.getData().addProperties(generalProps.toString());
+     builder.append(history.getData().propertiesString());
+ 

@@ -6,6 +6,7 @@
 - "KataGo 數地" menu item (kata-final-area)
 - Ask the engine for its walls on startup (kata-get-walls) and redraw when they change
 - Game menu > 切換牆配置: pick a wallSet_ from walls.cfg or type custom points
+- Loading an SGF with WP[points] (and WS[name]) in the root switches Lizzie and the engine to those walls; saved SGFs get WS/WP
   (kata-list-wallsets / kata-set-wallset / kata-set-walls)
 
 Build:
