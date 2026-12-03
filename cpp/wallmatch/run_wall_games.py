@@ -69,24 +69,34 @@ class Gtp:
 
 
 def parse_info(text):
-    """從 kata-genmove_analyze 的回應拿出 (下的位置, 黑勝率, 黑領先目數, visits)。"""
+    """從 kata-genmove_analyze 的回應拿出 (下的位置, 資訊)。
+    資訊 = (黑勝率, 黑領先目數, 這一手總共搜尋的 visits, 最佳點, 最佳點的 visits)，
+    勝率/目差/總 visits 取自 rootInfo (整個搜尋樹的根)。"""
     move = ""
-    winrate = lead = visits = None
+    best = ""
+    best_visits = None
+    root = {}
     for line in text.splitlines():
         line = line.strip()
         if line.startswith("play "):
             move = line[5:].strip()
         elif line.startswith("info "):
-            # 第一個 info 是最佳的那一手；整個搜尋的勝率/目差看它就好
-            first = line.split(" info ")[0].split()
+            head = line.split(" rootInfo ")[0]
+            first = head.split(" info ")[0].split()
             for i in range(len(first) - 1):
-                if first[i] == "winrate":
-                    winrate = float(first[i + 1])
-                elif first[i] == "scoreLead":
-                    lead = float(first[i + 1])
-                elif first[i] == "visits" and visits is None:
-                    visits = int(first[i + 1])
-    return move, winrate, lead, visits
+                if first[i] == "move" and not best:
+                    best = first[i + 1]
+                elif first[i] == "visits" and best_visits is None:
+                    best_visits = int(first[i + 1])
+            if " rootInfo " in line:
+                t = line.split(" rootInfo ")[1].split()
+                for i in range(len(t) - 1):
+                    if t[i] in ("visits", "winrate", "scoreLead") and t[i] not in root:
+                        root[t[i]] = t[i + 1]
+    if "winrate" not in root:
+        return move, None
+    return move, (float(root["winrate"]), float(root["scoreLead"]), int(float(root["visits"])),
+                  best, best_visits)
 
 
 def add_move_comments(sgf, infos):
@@ -100,8 +110,9 @@ def add_move_comments(sgf, infos):
             j = sgf.index("]", i) + 1
             out.append(sgf[i + 1:j])
             if n < len(infos) and infos[n] is not None:
-                wr, lead, visits = infos[n]
-                out.append("C[黑勝率 %.1f%%，黑領先 %.1f 目，%d visits]" % (wr * 100, lead, visits))
+                wr, lead, visits, best, best_visits = infos[n]
+                out.append("C[黑勝率 %.1f%%，黑領先 %.1f 目，總搜尋 %d visits，最佳點 %s（%s visits）]"
+                           % (wr * 100, lead, visits, best, best_visits))
             n += 1
             i = j
             continue
@@ -187,14 +198,16 @@ def main():
                 rows = []
                 while moves < args.max_moves:
                     # interval 很大 = 只在搜尋結束時回報一次分析
-                    resp = gtp.send("kata-genmove_analyze %s interval 100000" % color)
-                    mv, wr, lead, visits = parse_info(resp)
+                    resp = gtp.send("kata-genmove_analyze %s interval 100000 rootInfo true" % color)
+                    mv, info = parse_info(resp)
                     mv = mv.lower()
                     moves += 1
-                    if wr is not None:
-                        rows.append([moves, color.upper(), mv, "%.4f" % wr, "%.2f" % lead, visits])
+                    if info is not None:
+                        wr, lead, visits, best, best_visits = info
+                        rows.append([moves, color.upper(), mv, "%.4f" % wr, "%.2f" % lead,
+                                     visits, best.lower(), best_visits])
                     if mv != "resign":
-                        infos.append((wr, lead, visits) if wr is not None else None)
+                        infos.append(info)
                     if mv == "resign":
                         resign_result = "W+R" if color == "b" else "B+R"
                         break
@@ -208,7 +221,8 @@ def main():
                 result = tag_sgf(tmp_path, name, wall_points, g, resign_result, infos)
                 with open(os.path.join(wall_dir, "game_%02d_moves.csv" % g), "w", newline="") as f:
                     w = csv.writer(f)
-                    w.writerow(["move", "color", "coord", "black_winrate", "black_scoreLead", "visits"])
+                    w.writerow(["move", "color", "coord", "black_winrate", "black_scoreLead",
+                                "total_visits", "best_move", "best_move_visits"])
                     w.writerows(rows)
                 if not result:
                     result = "unfinished(%d moves)" % moves
