@@ -18,6 +18,7 @@
 #include "../neuralnet/nninputs.h"
 #include "../neuralnet/nneval.h"
 #include "../neuralnet/activations.h"
+#include "../neuralnet/eigenkernels.h"
 
 #include "../core/simpleallocator.h"
 #include "../core/test.h"
@@ -150,54 +151,65 @@ static void addNCBiasInplace(TENSORMAP4* in, CONSTTENSORMAP2* bias) {
 // in nhwc
 // mask nhw
 static void poolRowsGPool(CONSTTENSORMAP4* in, TENSORMAP2* out, CONSTTENSORMAP3* mask, const float* maskSum) {
+  const int numChannels = in->dimension(0);
+  const int area = in->dimension(1) * in->dimension(2);
   for (int n = 0; n < in->dimension(3); n++) {
-    for (int c = 0; c < in->dimension(0); c++) {
-      float s = 0.0f;
-      float m = -1.0f;
-      for (int h = 0; h < in->dimension(2); h++) {
-        for (int w = 0; w < in->dimension(1); w++) {
-          float x = (*in)(c, w, h, n);
-          s += x;
-          // Init to -1.0 above and + mask - 1.0 is because it will effectively make all padded space into -1.0
-          // which is lower than the lowest value that any current activation function will produce.
-          // so the max over all valid spaces will the same as the mask over all spaces including padding
-          // We're relying on all padded space being equal to 0 because this gpool only ever follows a BN+Activate with a mask.
-          float maskVal = (*mask)(w, h, n);
-          m = max(m, x + (maskVal - 1.0f));
-        }
-      }
-      float div = maskSum[n];
-      float sqrtdiv = sqrt(div);
-      float mean = s / div;
-      (*out)(c, n) = mean;
-      (*out)(c + in->dimension(0), n) = mean * (sqrtdiv - 14.0f) * 0.1f;
-      (*out)(c + 2*in->dimension(0), n) = m;
+    const float* inRow = in->data() + (size_t)n * area * numChannels;
+    const float* maskRow = mask->data() + (size_t)n * area;
+    float* outMean = out->data() + (size_t)n * numChannels * 3;
+    float* outScaled = outMean + numChannels;
+    float* outMax = outScaled + numChannels;
+    std::fill(outMean, outMean + numChannels, 0.0f);
+    std::fill(outMax, outMax + numChannels, -1.0f);
+    for (int xy = 0; xy < area; xy++) {
+      // Init to -1.0 above and + mask - 1.0 is because it will effectively make all padded space into -1.0
+      // which is lower than the lowest value that any current activation function will produce.
+      // so the max over all valid spaces will the same as the mask over all spaces including padding
+      // We're relying on all padded space being equal to 0 because this gpool only ever follows a BN+Activate with a mask.
+      const float maskShift = maskRow[xy] - 1.0f;
+      const float* x = inRow + (size_t)xy * numChannels;
+      EigenKernels::forEachPacket(numChannels, [&](auto p, int c) {
+        typedef decltype(p) P;
+        const P v = EigenKernels::ploadu<P>(x+c);
+        EigenKernels::pstoreu(outMean+c, EigenKernels::padd(EigenKernels::ploadu<P>(outMean+c), v));
+        EigenKernels::pstoreu(outMax+c, EigenKernels::pmax(
+          EigenKernels::ploadu<P>(outMax+c), EigenKernels::padd(v, EigenKernels::pset1<P>(maskShift))
+        ));
+      });
+    }
+    const float div = maskSum[n];
+    const float sqrtdiv = sqrt(div);
+    for (int c = 0; c < numChannels; c++) {
+      const float mean = outMean[c] / div;
+      outMean[c] = mean;
+      outScaled[c] = mean * (sqrtdiv - 14.0f) * 0.1f;
     }
   }
 }
 
 static void poolRowsValueHead(CONSTTENSORMAP4* in, TENSORMAP2* out, const float* maskSum) {
+  const int numChannels = in->dimension(0);
+  const int area = in->dimension(1) * in->dimension(2);
   for (int n = 0; n < in->dimension(3); n++) {
-    for (int c = 0; c < in->dimension(0); c++) {
-      float s = 0.0f;
-      for (int h = 0; h < in->dimension(2); h++) {
-        for (int w = 0; w < in->dimension(1); w++) {
-          float x = (*in)(c, w, h, n);
-          s += x;
-        }
-      }
-      float div = maskSum[n];
-      float sqrtdiv = sqrt(div);
-      float mean = s / div;
-      (*out)(c, n) = mean;
-      (*out)(c + in->dimension(0), n) = mean * (sqrtdiv - 14.0f) * 0.1f;
-      (*out)(c + 2*in->dimension(0), n) = mean * ((sqrtdiv - 14.0f) * (sqrtdiv - 14.0f) * 0.01f - 0.1f);
+    const float* inRow = in->data() + (size_t)n * area * numChannels;
+    float* outMean = out->data() + (size_t)n * numChannels * 3;
+    float* outScaled = outMean + numChannels;
+    float* outScaled2 = outScaled + numChannels;
+    std::fill(outMean, outMean + numChannels, 0.0f);
+    for (int xy = 0; xy < area; xy++) {
+      const float* x = inRow + (size_t)xy * numChannels;
+      for (int c = 0; c < numChannels; c++)
+        outMean[c] += x[c];
+    }
+    const float div = maskSum[n];
+    const float sqrtdiv = sqrt(div);
+    for (int c = 0; c < numChannels; c++) {
+      const float mean = outMean[c] / div;
+      outMean[c] = mean;
+      outScaled[c] = mean * (sqrtdiv - 14.0f) * 0.1f;
+      outScaled2[c] = mean * ((sqrtdiv - 14.0f) * (sqrtdiv - 14.0f) * 0.01f - 0.1f);
     }
   }
-}
-
-static size_t roundUpToMultiple(size_t size, size_t ofThis) {
-  return (size + ofThis - 1) / ofThis * ofThis;
 }
 
 // --------------------------------------------------------------------------------------------------------------
@@ -265,11 +277,11 @@ struct ScratchBuffers {
     : batchXYBytes((size_t)maxBatchSize * nnXLen * nnYLen * sizeof(float)),
       batchBytes((size_t)maxBatchSize * sizeof(float))
   {
-    std::function<float*(size_t)> allocateFunc = [this](size_t size) {
-      return new float[size/sizeof(float)];
+    std::function<float*(size_t)> allocateFunc = [](size_t size) {
+      return EigenKernels::AlignedBuffer::allocate(size/sizeof(float));
     };
-    std::function<void(float*)> releaseFunc = [this](float* buf) noexcept {
-      delete[] buf;
+    std::function<void(float*)> releaseFunc = [](float* buf) noexcept {
+      EigenKernels::AlignedBuffer::release(buf);
     };
 
     allocator = new SimpleAllocator<float*>(allocateFunc, releaseFunc);
@@ -299,9 +311,12 @@ struct ConvLayer {
   const int nnXLen;
   const int nnYLen;
 
+  // Used for 3x3 and 5x5 convs. One packed matrix per element of the winograd tile.
+  EigenKernels::AlignedBuffer winogradKernel;
+  // Used for 1x1 convs
+  EigenKernels::PackedMatrix pointwiseKernel;
+  // Used for all other convs
   TENSOR2 imagePatchKernel;
-  TENSOR3 winogradKernel;
-
   int imagePatchSize;
 
   int numTilesX;
@@ -407,8 +422,28 @@ struct ConvLayer {
         }
       }
 
-      winogradKernel = TensorMap<const Tensor<const SCALAR, 3>>(
-        transWeights.data(), outChannels, inChannels, inTileXSize * inTileYSize);
+      const size_t packedSize = EigenKernels::gemmPackedSize(inChannels,outChannels);
+      winogradKernel = EigenKernels::AlignedBuffer(packedSize * inTileXYSize);
+      for(int subTileIdx = 0; subTileIdx < inTileXYSize; subTileIdx++) {
+        const float* subTileWeights = transWeights.data() + (size_t)subTileIdx * inChannels * outChannels;
+        EigenKernels::gemmPack(
+          inChannels, outChannels, winogradKernel.data() + subTileIdx * packedSize,
+          [&](int ic, int oc) { return subTileWeights[(size_t)ic * outChannels + oc]; }
+        );
+      }
+    }
+
+    else if(convXSize == 1 && convYSize == 1) {
+      imagePatchSize = 0; //not used in this branch
+      numTilesX = 0; //not used in this branch
+      numTilesY = 0; //not used in this branch
+      inTileXYSize = 0; //not used in this branch
+      outTileXYSize = 0; //not used in this branch
+
+      pointwiseKernel = EigenKernels::PackedMatrix(
+        inChannels, outChannels,
+        [&](int ic, int oc) { return desc.weights[(size_t)oc * inChannels + ic]; }
+      );
     }
 
     else {
@@ -427,14 +462,79 @@ struct ConvLayer {
 
   size_t requiredConvWorkspaceElts(size_t maxBatchSize) const {
     if((convXSize == 3 && convYSize == 3) || (convXSize == 5 && convYSize == 5)) {
-      constexpr int inTileXSize = 6;
-      constexpr int inTileYSize = 6;
-      size_t totalChannelsRounded = roundUpToMultiple(inChannels,32) + roundUpToMultiple(outChannels,32);
-      size_t sizeForTransforms = totalChannelsRounded * maxBatchSize * numTilesY * numTilesX * inTileXSize * inTileYSize;
-      size_t sizeForTileBufs = 2 * inTileXSize * inTileYSize * roundUpToMultiple(std::max(inChannels,outChannels),32);
-      return sizeForTransforms + sizeForTileBufs;
+      const size_t numTiles = maxBatchSize * numTilesY * numTilesX;
+      // Input, output, and a row of zeros that stands in for positions off the edge of the board
+      return (
+        EigenKernels::roundUpTo(numTiles * inChannels * inTileXYSize, 16) +
+        EigenKernels::roundUpTo(numTiles * outChannels * inTileXYSize, 16) +
+        inChannels
+      );
     }
     return 0;
+  }
+
+  template <int CONV_SIZE, bool ACCUMULATE>
+  void applyWinograd(const float* input, float* output, int batchSize, float* convWorkspace) const {
+    constexpr int inTileSize = EigenKernels::WINO_TILE;
+    constexpr int inTileOffset = -(CONV_SIZE / 2);
+    constexpr int outTileSize = inTileSize + 1 - CONV_SIZE;
+
+    const int numTiles = batchSize * numTilesY * numTilesX;
+    const size_t transformedInStride = (size_t)numTiles * inChannels;
+    const size_t transformedOutStride = (size_t)numTiles * outChannels;
+    float* transformedInput = convWorkspace;
+    float* transformedOutput = transformedInput + EigenKernels::roundUpTo(transformedInStride * inTileXYSize, 16);
+    float* zeros = transformedOutput + EigenKernels::roundUpTo(transformedOutStride * inTileXYSize, 16);
+    std::fill(zeros, zeros + inChannels, 0.0f);
+
+    for(int tileIdx = 0; tileIdx < numTiles; tileIdx++) {
+      const int n = tileIdx / (numTilesY * numTilesX);
+      const int yTile = tileIdx / numTilesX % numTilesY;
+      const int xTile = tileIdx % numTilesX;
+      const float* src[inTileSize * inTileSize];
+      for(int dy = 0; dy < inTileSize; dy++) {
+        for(int dx = 0; dx < inTileSize; dx++) {
+          const int x = xTile*outTileSize+dx+inTileOffset;
+          const int y = yTile*outTileSize+dy+inTileOffset;
+          const bool inBounds = x >= 0 && y >= 0 && x < nnXLen && y < nnYLen;
+          src[dy*inTileSize+dx] = inBounds ? input + (((size_t)n * nnYLen + y) * nnXLen + x) * inChannels : zeros;
+        }
+      }
+      float* dst = transformedInput + (size_t)tileIdx * inChannels;
+      EigenKernels::forEachPacket(inChannels, [&](auto p, int c) {
+        EigenKernels::winogradInputTile<decltype(p)>(src, dst, transformedInStride, c);
+      });
+    }
+
+    const size_t packedSize = EigenKernels::gemmPackedSize(inChannels,outChannels);
+    for(int subTileIdx = 0; subTileIdx < inTileXYSize; subTileIdx++) {
+      EigenKernels::gemm(
+        numTiles, inChannels, outChannels,
+        transformedInput + subTileIdx * transformedInStride, inChannels,
+        winogradKernel.data() + subTileIdx * packedSize,
+        transformedOutput + subTileIdx * transformedOutStride, outChannels,
+        false
+      );
+    }
+
+    for(int tileIdx = 0; tileIdx < numTiles; tileIdx++) {
+      const int n = tileIdx / (numTilesY * numTilesX);
+      const int yTile = tileIdx / numTilesX % numTilesY;
+      const int xTile = tileIdx % numTilesX;
+      float* dst[outTileSize * outTileSize];
+      for(int dy = 0; dy < outTileSize; dy++) {
+        for(int dx = 0; dx < outTileSize; dx++) {
+          const int x = xTile*outTileSize+dx;
+          const int y = yTile*outTileSize+dy;
+          const bool inBounds = x < nnXLen && y < nnYLen;
+          dst[dy*outTileSize+dx] = inBounds ? output + (((size_t)n * nnYLen + y) * nnXLen + x) * outChannels : NULL;
+        }
+      }
+      const float* src = transformedOutput + (size_t)tileIdx * outChannels;
+      EigenKernels::forEachPacket(outChannels, [&](auto p, int c) {
+        EigenKernels::winogradOutputTile<decltype(p),CONV_SIZE,ACCUMULATE>(src, transformedOutStride, dst, c);
+      });
+    }
   }
 
   void apply(ComputeHandleInternal* handle, CONSTTENSORMAP4* input, TENSORMAP4* output, float* convWorkspace, bool accumulate) const {
@@ -445,248 +545,20 @@ struct ConvLayer {
     assert(input->dimension(2) == nnYLen);
     const int batchSize = input->dimension(3);
 
-    if((convXSize == 3 && convYSize == 3) || (convXSize == 5 && convYSize == 5)) {
-      constexpr int inTileXSize = 6;
-      constexpr int inTileYSize = 6;
-      const int inTileXOffset = convXSize == 5 ? -2 : -1;
-      const int inTileYOffset = convYSize == 5 ? -2 : -1;
-      const int outTileXSize = convXSize == 5 ? 2 : 4;
-      const int outTileYSize = convYSize == 5 ? 2 : 4;
-
-      float* tile = convWorkspace;
-      float* tile2 = tile + inTileXSize * inTileYSize * roundUpToMultiple(std::max(inChannels,outChannels),32);
-      float* convWorkspaceIn = tile2 + inTileXSize * inTileYSize * roundUpToMultiple(std::max(inChannels,outChannels),32);
-      float* convWorkspaceOut = convWorkspaceIn + roundUpToMultiple(inChannels,32) * batchSize * numTilesY * numTilesX * inTileXSize * inTileYSize;
-      TENSORMAP3 transformedInput(convWorkspaceIn, inChannels, batchSize * numTilesY * numTilesX, inTileXSize * inTileYSize);
-      TENSORMAP3 transformedOutput(convWorkspaceOut, outChannels, batchSize * numTilesY * numTilesX, inTileXSize * inTileYSize);
-      for(int n = 0; n < batchSize; n++) {
-        for(int yTile = 0; yTile < numTilesY; yTile++) {
-          for(int xTile = 0; xTile < numTilesX; xTile++) {
-            for(int dy = 0; dy < inTileYSize; dy++) {
-              for(int dx = 0; dx < inTileXSize; dx++) {
-                int x = xTile*outTileXSize+dx+inTileXOffset;
-                int y = yTile*outTileYSize+dy+inTileYOffset;
-                int subTileIdx = dy * inTileXSize + dx;
-                if(x < 0 || y < 0 || x >= nnXLen || y >= nnYLen) {
-                  std::fill(tile + subTileIdx * inChannels, tile + (subTileIdx+1) * inChannels, 0.0f);
-                }
-                else {
-                  for(int ic = 0; ic < inChannels; ic++) {
-                    float z = (*input)(ic,x,y,n);
-                    tile[subTileIdx * inChannels + ic] = z;
-                  }
-                }
-              }
-            }
-
-            for(int subY = 0; subY < inTileYSize; subY++) {
-              float* __restrict t0 = &tile[(subY*inTileXSize+0)*inChannels];
-              float* __restrict t1 = &tile[(subY*inTileXSize+1)*inChannels];
-              float* __restrict t2 = &tile[(subY*inTileXSize+2)*inChannels];
-              float* __restrict t3 = &tile[(subY*inTileXSize+3)*inChannels];
-              float* __restrict t4 = &tile[(subY*inTileXSize+4)*inChannels];
-              float* __restrict t5 = &tile[(subY*inTileXSize+5)*inChannels];
-              for(int ic = 0; ic < inChannels; ic++) {
-                float z0 = t0[ic];
-                float z1 = t1[ic];
-                float z2 = t2[ic];
-                float z3 = t3[ic];
-                float z4 = t4[ic];
-                float z5 = t5[ic];
-                t0[ic] = 4.0f*z0 - 5.0f*z2 + z4;
-                t1[ic] = - 4.0f*z1 - 4.0f*z2 + z3 + z4;
-                t2[ic] =   4.0f*z1 - 4.0f*z2 - z3 + z4;
-                t3[ic] = - 2.0f*z1 - z2 + 2.0f*z3 + z4;
-                t4[ic] =   2.0f*z1 - z2 - 2.0f*z3 + z4;
-                t5[ic] = 4.0f*z1 - 5.0f*z3 + z5;
-              }
-            }
-            for(int subX = 0; subX < inTileXSize; subX++) {
-              float* __restrict t0 = &tile[(0*inTileXSize+subX)*inChannels];
-              float* __restrict t1 = &tile[(1*inTileXSize+subX)*inChannels];
-              float* __restrict t2 = &tile[(2*inTileXSize+subX)*inChannels];
-              float* __restrict t3 = &tile[(3*inTileXSize+subX)*inChannels];
-              float* __restrict t4 = &tile[(4*inTileXSize+subX)*inChannels];
-              float* __restrict t5 = &tile[(5*inTileXSize+subX)*inChannels];
-              for(int ic = 0; ic < inChannels; ic++) {
-                float z0 = t0[ic];
-                float z1 = t1[ic];
-                float z2 = t2[ic];
-                float z3 = t3[ic];
-                float z4 = t4[ic];
-                float z5 = t5[ic];
-                t0[ic] = 4.0f*z0 - 5.0f*z2 + z4;
-                t1[ic] = - 4.0f*z1 - 4.0f*z2 + z3 + z4;
-                t2[ic] =   4.0f*z1 - 4.0f*z2 - z3 + z4;
-                t3[ic] = - 2.0f*z1 - z2 + 2.0f*z3 + z4;
-                t4[ic] =   2.0f*z1 - z2 - 2.0f*z3 + z4;
-                t5[ic] = 4.0f*z1 - 5.0f*z3 + z5;
-              }
-            }
-            int batchTileXTileY = n * numTilesY * numTilesX + yTile * numTilesX + xTile;
-            for(int dy = 0; dy < inTileYSize; dy++) {
-              for(int dx = 0; dx < inTileXSize; dx++) {
-                for(int ic = 0; ic < inChannels; ic++) {
-                  int subTileIdx = dy * inTileXSize + dx;
-                  transformedInput(ic, batchTileXTileY, subTileIdx) = tile[subTileIdx*inChannels+ic];
-                }
-              }
-            }
-          }
-        }
-      }
-
-      //TODO someday: Does eigen have a fast batched matrix multiply?
-      //Here we just manually iterate over the 36 matrices that need to get multiplied.
-      //Also, if eigen were to support *interleaved* matrices (viewing it as a matrix whose element is
-      //a vector of length 36 instead of a float), that might allow for improved transform/untransform implementations.
-      for(int dy = 0; dy < inTileYSize; dy++) {
-        for(int dx = 0; dx < inTileXSize; dx++) {
-          int subTileIdx = dy * inTileXSize + dx;
-          auto transformedInputMap = Eigen::Map<Eigen::Matrix<SCALAR,Eigen::Dynamic,Eigen::Dynamic,Eigen::ColMajor>>(
-            (float*)transformedInput.data() + subTileIdx * batchSize * numTilesY * numTilesX * inChannels,
-            inChannels,
-            batchSize * numTilesY * numTilesX
-          );
-          auto winogradKernelMap = Eigen::Map<Eigen::Matrix<SCALAR,Eigen::Dynamic,Eigen::Dynamic,Eigen::ColMajor>>(
-            (float*)winogradKernel.data() + subTileIdx * outChannels * inChannels,
-            outChannels,
-            inChannels
-          );
-          auto transformedOutputMap = Eigen::Map<Eigen::Matrix<SCALAR,Eigen::Dynamic,Eigen::Dynamic,Eigen::ColMajor>>(
-            (float*)transformedOutput.data() + subTileIdx * batchSize * numTilesY * numTilesX * outChannels,
-            outChannels,
-            batchSize * numTilesY * numTilesX
-          );
-          transformedOutputMap = winogradKernelMap * transformedInputMap;
-        }
-      }
-
-      for(int n = 0; n < batchSize; n++) {
-        for(int yTile = 0; yTile < numTilesY; yTile++) {
-          for(int xTile = 0; xTile < numTilesX; xTile++) {
-            int batchTileXTileY = n * numTilesY * numTilesX + yTile * numTilesX + xTile;
-            for(int dy = 0; dy < inTileYSize; dy++) {
-              for(int dx = 0; dx < inTileXSize; dx++) {
-                int subTileIdx = dy * inTileXSize + dx;
-                for(int oc = 0; oc < outChannels; oc++) {
-                  tile[subTileIdx*outChannels+oc] = transformedOutput(oc, batchTileXTileY, subTileIdx);
-                }
-              }
-            }
-
-            if(convXSize == 5 && convYSize == 5) {
-              for(int subY = 0; subY < inTileYSize; subY++) {
-                float* __restrict t0 = &tile[(subY*inTileXSize+0)*outChannels];
-                float* __restrict t1 = &tile[(subY*inTileXSize+1)*outChannels];
-                float* __restrict t2 = &tile[(subY*inTileXSize+2)*outChannels];
-                float* __restrict t3 = &tile[(subY*inTileXSize+3)*outChannels];
-                float* __restrict t4 = &tile[(subY*inTileXSize+4)*outChannels];
-                float* __restrict t5 = &tile[(subY*inTileXSize+5)*outChannels];
-                for(int oc = 0; oc < outChannels; oc++) {
-                  float z0 = t0[oc];
-                  float z1 = t1[oc];
-                  float z2 = t2[oc];
-                  float z3 = t3[oc];
-                  float z4 = t4[oc];
-                  float z5 = t5[oc];
-                  t0[oc] = z0 + z1 + z2 + z3 + z4;
-                  t1[oc] = (z1-z2) + 2.0f*(z3-z4) + z5;
-                }
-              }
-              for(int subX = 0; subX < outTileXSize; subX++) {
-                float* __restrict t0 = &tile[(0*inTileXSize+subX)*outChannels];
-                float* __restrict t1 = &tile[(1*inTileXSize+subX)*outChannels];
-                float* __restrict t2 = &tile[(2*inTileXSize+subX)*outChannels];
-                float* __restrict t3 = &tile[(3*inTileXSize+subX)*outChannels];
-                float* __restrict t4 = &tile[(4*inTileXSize+subX)*outChannels];
-                float* __restrict t5 = &tile[(5*inTileXSize+subX)*outChannels];
-                for(int oc = 0; oc < outChannels; oc++) {
-                  float z0 = t0[oc];
-                  float z1 = t1[oc];
-                  float z2 = t2[oc];
-                  float z3 = t3[oc];
-                  float z4 = t4[oc];
-                  float z5 = t5[oc];
-                  t0[oc] = z0 + z1 + z2 + z3 + z4;
-                  t1[oc] = (z1-z2) + 2.0f*(z3-z4) + z5;
-                }
-              }
-            }
-            else {
-              for(int subY = 0; subY < inTileYSize; subY++) {
-                float* __restrict t0 = &tile[(subY*inTileXSize+0)*outChannels];
-                float* __restrict t1 = &tile[(subY*inTileXSize+1)*outChannels];
-                float* __restrict t2 = &tile[(subY*inTileXSize+2)*outChannels];
-                float* __restrict t3 = &tile[(subY*inTileXSize+3)*outChannels];
-                float* __restrict t4 = &tile[(subY*inTileXSize+4)*outChannels];
-                float* __restrict t5 = &tile[(subY*inTileXSize+5)*outChannels];
-                for(int oc = 0; oc < outChannels; oc++) {
-                  float z0 = t0[oc];
-                  float z1 = t1[oc];
-                  float z2 = t2[oc];
-                  float z3 = t3[oc];
-                  float z4 = t4[oc];
-                  float z5 = t5[oc];
-                  t0[oc] = z0 + z1 + z2 + z3 + z4;
-                  t1[oc] = (z1-z2) + 2.0f*(z3-z4);
-                  t2[oc] = (z1+z2) + 4.0f*(z3+z4);
-                  t3[oc] = (z1-z2) + 8.0f*(z3-z4) + z5;
-                }
-              }
-              for(int subX = 0; subX < outTileXSize; subX++) {
-                float* __restrict t0 = &tile[(0*inTileXSize+subX)*outChannels];
-                float* __restrict t1 = &tile[(1*inTileXSize+subX)*outChannels];
-                float* __restrict t2 = &tile[(2*inTileXSize+subX)*outChannels];
-                float* __restrict t3 = &tile[(3*inTileXSize+subX)*outChannels];
-                float* __restrict t4 = &tile[(4*inTileXSize+subX)*outChannels];
-                float* __restrict t5 = &tile[(5*inTileXSize+subX)*outChannels];
-                for(int oc = 0; oc < outChannels; oc++) {
-                  float z0 = t0[oc];
-                  float z1 = t1[oc];
-                  float z2 = t2[oc];
-                  float z3 = t3[oc];
-                  float z4 = t4[oc];
-                  float z5 = t5[oc];
-                  t0[oc] = z0 + z1 + z2 + z3 + z4;
-                  t1[oc] = (z1-z2) + 2.0f*(z3-z4);
-                  t2[oc] = (z1+z2) + 4.0f*(z3+z4);
-                  t3[oc] = (z1-z2) + 8.0f*(z3-z4) + z5;
-                }
-              }
-            }
-
-            if(accumulate) {
-              for(int dy = 0; dy < outTileYSize; dy++) {
-                for(int dx = 0; dx < outTileXSize; dx++) {
-                  int x = xTile*outTileXSize+dx;
-                  int y = yTile*outTileYSize+dy;
-                  if(!(x < 0 || y < 0 || x >= nnXLen || y >= nnYLen)) {
-                    int subTileIdx = dy * inTileXSize + dx;
-                    for(int oc = 0; oc < outChannels; oc++) {
-                      (*output)(oc,x,y,n) += tile[subTileIdx*outChannels+oc];
-                    }
-                  }
-                }
-              }
-            }
-            else {
-              for(int dy = 0; dy < outTileYSize; dy++) {
-                for(int dx = 0; dx < outTileXSize; dx++) {
-                  int x = xTile*outTileXSize+dx;
-                  int y = yTile*outTileYSize+dy;
-                  if(!(x < 0 || y < 0 || x >= nnXLen || y >= nnYLen)) {
-                    int subTileIdx = dy * inTileXSize + dx;
-                    for(int oc = 0; oc < outChannels; oc++) {
-                      (*output)(oc,x,y,n) = tile[subTileIdx*outChannels+oc];
-                    }
-                  }
-                }
-              }
-            }
-          }
-        }
-      }
+    if(convXSize == 3 && convYSize == 3) {
+      if(accumulate)
+        applyWinograd<3,true>(input->data(), output->data(), batchSize, convWorkspace);
+      else
+        applyWinograd<3,false>(input->data(), output->data(), batchSize, convWorkspace);
+    }
+    else if(convXSize == 5 && convYSize == 5) {
+      if(accumulate)
+        applyWinograd<5,true>(input->data(), output->data(), batchSize, convWorkspace);
+      else
+        applyWinograd<5,false>(input->data(), output->data(), batchSize, convWorkspace);
+    }
+    else if(convXSize == 1 && convYSize == 1) {
+      pointwiseKernel.apply(batchSize * nnYLen * nnXLen, input->data(), output->data(), accumulate);
     }
     else {
       Eigen::array<Eigen::Index, 2> imagePatchColVectorShape = {imagePatchSize, nnXLen*nnYLen*batchSize};
@@ -741,23 +613,36 @@ struct BatchNormLayer {
     TENSORMAP4* output,
     CONSTTENSORMAP3* mask
   ) const {
-    for(int c = 0; c < input->dimension(0); c++) {
-      auto inC = input->chip(c, 0);
-      auto x = inC * mergedScale[c] + mergedBias[c];
-      auto z = TENSOR3(mask->dimension(0), mask->dimension(1), mask->dimension(2)).setZero();
-
     if(activation == ACTIVATION_IDENTITY)
-      output->chip(c, 0) = (*mask == 1.0f).select(x, z);
+      applyRows<EigenKernels::ActIdentity>(input, output, mask);
     else if(activation == ACTIVATION_RELU)
-      output->chip(c, 0) = (*mask == 1.0f).select(x.cwiseMax(0.0f), z);
+      applyRows<EigenKernels::ActRelu>(input, output, mask);
     else if(activation == ACTIVATION_MISH)
-      output->chip(c, 0) = (*mask == 1.0f).select(x * (x.cwiseMin(20.0f).exp().log1p() + (x.cwiseMax(20.0f) - 20.0f)).tanh(), z);
+      applyRows<EigenKernels::ActMish>(input, output, mask);
     else if(activation == ACTIVATION_SILU)
-      output->chip(c, 0) = (*mask == 1.0f).select(x / ((-x).exp() + 1.0f), z);
+      applyRows<EigenKernels::ActSilu>(input, output, mask);
     else if(activation == ACTIVATION_MISH_SCALE8)
       testAssert(false); // Eigen does not use scaled mish activations due to no fp16
     else
       testAssert(false);
+  }
+
+  template <typename ACT>
+  void applyRows(
+    CONSTTENSORMAP4* input,
+    TENSORMAP4* output,
+    CONSTTENSORMAP3* mask
+  ) const {
+    const int numChannels = input->dimension(0);
+    const size_t numRows = mask->size();
+    const float* in = input->data();
+    const float* maskData = mask->data();
+    float* out = output->data();
+    for(size_t i = 0; i < numRows; i++) {
+      if(maskData[i] == 1.0f)
+        EigenKernels::scaleBiasActivateRow<ACT>(numChannels, in + i*numChannels, mergedScale.data(), mergedBias.data(), out + i*numChannels);
+      else
+        std::fill(out + i*numChannels, out + (i+1)*numChannels, 0.0f);
     }
   }
 };
@@ -816,26 +701,34 @@ struct MatMulLayer {
   const int inChannels;
   const int outChannels;
 
-  TENSOR2 weights;
+  EigenKernels::PackedMatrix weights;
 
   MatMulLayer() = delete;
   MatMulLayer(const MatMulLayer&) = delete;
   MatMulLayer& operator=(const MatMulLayer&) = delete;
 
   MatMulLayer(const MatMulLayerDesc& desc)
+    : MatMulLayer(desc, [](int oc) { return oc; })
+  {}
+
+  // Reorders the output channels, so that output channel oc is what would have been output channel origChannel(oc).
+  template <typename F>
+  MatMulLayer(const MatMulLayerDesc& desc, F&& origChannel)
     : name(desc.name),
       inChannels(desc.inChannels),
       outChannels(desc.outChannels)
   {
     if(inChannels > 0 && outChannels > 0) {
-      weights = TENSOR2(desc.outChannels, desc.inChannels);
-      memcpy(weights.data(), desc.weights.data(), sizeof(SCALAR) * weights.size());
+      weights = EigenKernels::PackedMatrix(
+        inChannels, outChannels,
+        [&](int ic, int oc) { return desc.weights[(size_t)ic * outChannels + origChannel(oc)]; }
+      );
     }
   }
 
   void apply(CONSTTENSORMAP2* in, TENSORMAP2* out) const {
-    Eigen::array<Eigen::IndexPair<int>, 1> product_dims = { Eigen::IndexPair<int>(1, 0) };
-    *out = weights.contract(*in, product_dims);
+    assert(in->dimension(0) == inChannels && out->dimension(0) == outChannels);
+    weights.apply(in->dimension(1), in->data(), out->data(), false);
   }
 };
 
@@ -888,31 +781,17 @@ struct TransformerRMSNormLayer {
     TENSORMAP4* output,
     CONSTTENSORMAP3* mask
   ) const {
-    int batchSize = input->dimension(3);
-    int nnYLen = input->dimension(2);
-    int nnXLen = input->dimension(1);
-
-    for(int n = 0; n < batchSize; n++) {
-      for(int h = 0; h < nnYLen; h++) {
-        for(int w = 0; w < nnXLen; w++) {
-          float maskVal = (*mask)(w, h, n);
-          if(maskVal == 0.0f) {
-            for(int c = 0; c < numChannels; c++)
-              (*output)(c, w, h, n) = 0.0f;
-            continue;
-          }
-          // Compute sum of squares
-          float sumSq = 0.0f;
-          for(int c = 0; c < numChannels; c++) {
-            float v = (*input)(c, w, h, n);
-            sumSq += v * v;
-          }
-          float rms = 1.0f / sqrtf(sumSq / (float)numChannels + epsilon);
-          for(int c = 0; c < numChannels; c++) {
-            (*output)(c, w, h, n) = (*input)(c, w, h, n) * rms * weight[c];
-          }
-        }
+    const size_t numRows = mask->size();
+    for(size_t i = 0; i < numRows; i++) {
+      const float* inRow = input->data() + i * numChannels;
+      float* outRow = output->data() + i * numChannels;
+      if(mask->data()[i] == 0.0f) {
+        std::fill(outRow, outRow + numChannels, 0.0f);
+        continue;
       }
+      const float sumSq = EigenKernels::sumOfSquares(numChannels, inRow);
+      const float rms = 1.0f / sqrtf(sumSq / (float)numChannels + epsilon);
+      EigenKernels::multScaleRow(numChannels, inRow, rms, weight.data(), outRow);
     }
   }
 };
@@ -949,85 +828,65 @@ struct RMSNormLayer {
       throw StringError(name + ": RMSNorm layer unsupported activation: " + Global::intToString(activation));
   }
 
-  inline float applyActivation(float v) const {
-    if(activation == ACTIVATION_RELU)
-      return std::max(v, 0.0f);
-    if(activation == ACTIVATION_MISH)
-      return v * tanhf(v < 20.0f ? log1pf(expf(v)) : v);
-    if(activation == ACTIVATION_SILU)
-      return v / (1.0f + expf(-v));
-    return v;
-  }
-
   void apply(
     CONSTTENSORMAP4* input,
     TENSORMAP4* output,
     CONSTTENSORMAP3* mask,
     const float* maskSum
   ) const {
-    int batchSize = input->dimension(3);
-    int nnYLen = input->dimension(2);
-    int nnXLen = input->dimension(1);
     (void)maskSum;
+    if(activation == ACTIVATION_RELU)
+      applyRows<EigenKernels::ActRelu>(input, output, mask);
+    else if(activation == ACTIVATION_MISH)
+      applyRows<EigenKernels::ActMish>(input, output, mask);
+    else if(activation == ACTIVATION_SILU)
+      applyRows<EigenKernels::ActSilu>(input, output, mask);
+    else
+      applyRows<EigenKernels::ActIdentity>(input, output, mask);
+  }
 
-    if(!spatial) {
-      // Non-spatial: per-position RMSNorm across channels (same as TransformerRMSNormLayer but with gamma+beta+activation)
-      for(int n = 0; n < batchSize; n++) {
-        for(int h = 0; h < nnYLen; h++) {
-          for(int w = 0; w < nnXLen; w++) {
-            float maskVal = (*mask)(w, h, n);
-            if(maskVal == 0.0f) {
-              for(int c = 0; c < numChannels; c++)
-                (*output)(c, w, h, n) = 0.0f;
-              continue;
-            }
-            float sumSq = 0.0f;
-            for(int c = 0; c < numChannels; c++) {
-              float v = (*input)(c, w, h, n);
-              sumSq += v * v;
-            }
-            float rms = 1.0f / sqrtf(sumSq / (float)numChannels + epsilon);
-            for(int c = 0; c < numChannels; c++) {
-              float v = (*input)(c, w, h, n) * rms * gamma[c] + beta[c];
-              (*output)(c, w, h, n) = applyActivation(v);
-            }
-          }
-        }
-      }
-    }
-    else {
+  template <typename ACT>
+  void applyRows(
+    CONSTTENSORMAP4* input,
+    TENSORMAP4* output,
+    CONSTTENSORMAP3* mask
+  ) const {
+    const int batchSize = input->dimension(3);
+    const int area = input->dimension(1) * input->dimension(2);
+
+    for(int n = 0; n < batchSize; n++) {
+      const float* in = input->data() + (size_t)n * area * numChannels;
+      float* out = output->data() + (size_t)n * area * numChannels;
+      const float* maskRow = mask->data() + (size_t)n * area;
+
       // Spatial: RMSNorm over all channels AND spatial positions for each batch element
-      for(int n = 0; n < batchSize; n++) {
+      float spatialRms = 0.0f;
+      if(spatial) {
         float sumSq = 0.0f;
         int count = 0;
-        for(int h = 0; h < nnYLen; h++) {
-          for(int w = 0; w < nnXLen; w++) {
-            float maskVal = (*mask)(w, h, n);
-            if(maskVal == 0.0f)
-              continue;
-            for(int c = 0; c < numChannels; c++) {
-              float v = (*input)(c, w, h, n);
-              sumSq += v * v;
-            }
+        for(int xy = 0; xy < area; xy++) {
+          if(maskRow[xy] != 0.0f) {
+            sumSq += EigenKernels::sumOfSquares(numChannels, in + (size_t)xy * numChannels);
             count++;
           }
         }
-        float totalElts = (float)count * (float)numChannels;
-        float rms = 1.0f / sqrtf(sumSq / totalElts + epsilon);
-        for(int h = 0; h < nnYLen; h++) {
-          for(int w = 0; w < nnXLen; w++) {
-            float maskVal = (*mask)(w, h, n);
-            if(maskVal == 0.0f) {
-              for(int c = 0; c < numChannels; c++)
-                (*output)(c, w, h, n) = 0.0f;
-              continue;
-            }
-            for(int c = 0; c < numChannels; c++) {
-              float v = (*input)(c, w, h, n) * rms * gamma[c] + beta[c];
-              (*output)(c, w, h, n) = applyActivation(v);
-            }
-          }
+        const float totalElts = (float)count * (float)numChannels;
+        spatialRms = 1.0f / sqrtf(sumSq / totalElts + epsilon);
+      }
+
+      for(int xy = 0; xy < area; xy++) {
+        const float* inRow = in + (size_t)xy * numChannels;
+        float* outRow = out + (size_t)xy * numChannels;
+        if(maskRow[xy] == 0.0f) {
+          std::fill(outRow, outRow + numChannels, 0.0f);
+          continue;
         }
+        // Non-spatial: per-position RMSNorm across channels
+        // (same as TransformerRMSNormLayer but with gamma+beta+activation)
+        const float rms =
+          spatial ? spatialRms :
+          1.0f / sqrtf(EigenKernels::sumOfSquares(numChannels, inRow) / (float)numChannels + epsilon);
+        EigenKernels::multScaleBiasActivateRow<ACT>(numChannels, inRow, rms, gamma.data(), beta.data(), outRow);
       }
     }
   }
@@ -1332,7 +1191,7 @@ struct TransformerAttentionBlock final : public ResidualBlockIntf {
   const MatMulLayer vProj;
   const MatMulLayer outProj;
 
-  // Precomputed RoPE cos/sin tables
+  // Precomputed RoPE cos/sin tables, indexed [kvHead or 0 if not learnable][xy][pair]
   vector<float> ropeCosTable;
   vector<float> ropeSinTable;
   int ropeNumPairs;
@@ -1353,16 +1212,61 @@ struct TransformerAttentionBlock final : public ResidualBlockIntf {
       learnableRope(desc.learnableRope),
       inChannels(desc.qProj.inChannels),
       preLN(desc.preLN),
-      qProj(desc.qProj),
-      kProj(desc.kProj),
+      qProj(desc.qProj, [&desc](int oc) { return getRopeSplitChannel(desc,oc); }),
+      kProj(desc.kProj, [&desc](int oc) { return getRopeSplitChannel(desc,oc); }),
       vProj(desc.vProj),
       outProj(desc.outProj),
       ropeNumPairs(0)
   {
     if(useRope) {
       ropeNumPairs = qHeadDim / 2;
-      int paddedNNXYLen = nnX * nnY;
-      desc.computeRopeCosSin(nnX, nnY, paddedNNXYLen, ropeCosTable, ropeSinTable);
+      const int seqLen = nnX * nnY;
+      vector<float> cosTable;
+      vector<float> sinTable;
+      desc.computeRopeCosSin(nnX, nnY, seqLen, cosTable, sinTable);
+      // Reorder from [kvHead][pair][xy]
+      const int numTableHeads = learnableRope ? numKVHeads : 1;
+      const size_t tableSize = (size_t)numTableHeads * seqLen * ropeNumPairs;
+      testAssert(cosTable.size() == tableSize && sinTable.size() == tableSize);
+      ropeCosTable.resize(tableSize);
+      ropeSinTable.resize(tableSize);
+      for(int h = 0; h < numTableHeads; h++) {
+        for(int xy = 0; xy < seqLen; xy++) {
+          for(int p = 0; p < ropeNumPairs; p++) {
+            ropeCosTable[((size_t)h*seqLen + xy)*ropeNumPairs + p] = cosTable[((size_t)h*ropeNumPairs + p)*seqLen + xy];
+            ropeSinTable[((size_t)h*seqLen + xy)*ropeNumPairs + p] = sinTable[((size_t)h*ropeNumPairs + p)*seqLen + xy];
+          }
+        }
+      }
+    }
+  }
+
+  // RoPE rotates pairs of adjacent channels of each head of Q and K. It vectorizes far better if each head instead has
+  // the first elements of all the pairs followed by the second elements of all the pairs. Since only dot products between
+  // Q and K matter, we're free to reorder the channels within a head so long as we do the same to both, so the weights of
+  // the projections get reordered up front, making this free at runtime.
+  static int getRopeSplitChannel(const TransformerAttentionDesc& desc, int oc) {
+    if(!desc.useRope)
+      return oc;
+    const int numPairs = desc.qHeadDim / 2;
+    const int head = oc / desc.qHeadDim;
+    const int c = oc % desc.qHeadDim;
+    const int origC = c < numPairs ? 2*c : c < 2*numPairs ? 2*(c-numPairs)+1 : c;
+    return head * desc.qHeadDim + origC;
+  }
+
+  // data is [batch*xy][head][qHeadDim]
+  void applyRope(float* data, int numBufHeads, int batchSize, int seqLen) const {
+    for(int n = 0; n < batchSize; n++) {
+      for(int xy = 0; xy < seqLen; xy++) {
+        float* row = data + ((size_t)n * seqLen + xy) * numBufHeads * qHeadDim;
+        for(int h = 0; h < numBufHeads; h++) {
+          // Learnable: per KV head. For Q heads, map to corresponding KV head.
+          const int tableHead = learnableRope ? h * numKVHeads / numBufHeads : 0;
+          const size_t tableIdx = ((size_t)tableHead * seqLen + xy) * ropeNumPairs;
+          EigenKernels::rotatePairs(ropeNumPairs, row + h * qHeadDim, ropeCosTable.data() + tableIdx, ropeSinTable.data() + tableIdx);
+        }
+      }
     }
   }
 
@@ -1421,150 +1325,71 @@ struct TransformerAttentionBlock final : public ResidualBlockIntf {
 
     // Step 3: Apply RoPE to Q and K
     if(useRope) {
-      // Q is (qTotalDim, seqLen*N) = (numHeads*qHeadDim, seqLen*N)
-      // View as: for each n,head: qHeadDim values at each seqLen position
-      // Apply rotation to pairs of adjacent values
-      auto applyRoPE = [&](float* data, int numBufHeads) {
-        for(int n = 0; n < batchSize; n++) {
-          for(int h = 0; h < numBufHeads; h++) {
-            for(int xy = 0; xy < seqLen; xy++) {
-              for(int p = 0; p < ropeNumPairs; p++) {
-                // data layout is (totalDim, seqLen*N), column-major
-                // For head h, pair p: channels are h*qHeadDim + 2*p and h*qHeadDim + 2*p + 1
-                int c0 = h * qHeadDim + 2 * p;
-                int c1 = c0 + 1;
-                int col = n * seqLen + xy;
-                int idx0 = c0 + col * (numBufHeads * qHeadDim);
-                int idx1 = c1 + col * (numBufHeads * qHeadDim);
-
-                // Look up cos/sin - indexing depends on learnable vs fixed
-                int tableIdx;
-                if(learnableRope) {
-                  // Learnable: per KV head. For Q heads, map to corresponding KV head.
-                  int kvh = h * numKVHeads / numBufHeads;
-                  tableIdx = (kvh * ropeNumPairs + p) * seqLen + xy;
-                } else {
-                  tableIdx = p * seqLen + xy;
-                }
-                float cosVal = ropeCosTable[tableIdx];
-                float sinVal = ropeSinTable[tableIdx];
-
-                float x0 = data[idx0];
-                float x1 = data[idx1];
-                data[idx0] = x0 * cosVal - x1 * sinVal;
-                data[idx1] = x0 * sinVal + x1 * cosVal;
-              }
-            }
-          }
-        }
-      };
-
-      applyRoPE(qBuf.buf, numHeads);
-      applyRoPE(kBuf.buf, numKVHeads);
+      applyRope(qBuf.buf, numHeads, batchSize, seqLen);
+      applyRope(kBuf.buf, numKVHeads, batchSize, seqLen);
     }
 
-    // Step 4: Scaled dot-product attention (two-pass softmax)
-    // Q: (numHeads*qHeadDim, seqLen*N), K: (numKVHeads*qHeadDim, seqLen*N), V: (numKVHeads*vHeadDim, seqLen*N)
-    // Output: (numHeads*vHeadDim, seqLen*N)
+    // Step 4: Scaled dot-product attention
+    // All of Q,K,V and the output are [batch*xy][head][headDim]
     SizedBuf<float*> attnOutBuf(scratch->allocator, scratch->getBufSizeXY(numHeads * vHeadDim));
-
     {
-      float scale = 1.0f / sqrtf((float)qHeadDim);
-      int kvGroupSize = numHeads / numKVHeads;
+      const float scale = 1.0f / sqrtf((float)qHeadDim);
+      const int kvGroupSize = numHeads / numKVHeads;
+      const int outTotalDim = numHeads * vHeadDim;
 
-      // Precompute flat mask for this batch: maskFlat[n*seqLen + xy]
-      vector<float> maskFlat(batchSize * seqLen);
-      for(int n = 0; n < batchSize; n++)
-        for(int xy = 0; xy < seqLen; xy++)
-          maskFlat[n * seqLen + xy] = (*mask)(xy % nnXLen, xy / nnXLen, n);
+      // Pad the key dimension to a whole number of panels, with the padding masked out.
+      const int paddedSeqLen = (int)EigenKernels::roundUpTo(seqLen, EigenKernels::GEMM_NR);
+      // Number of queries to handle at once, so that the scores stay within L2 cache.
+      constexpr int queryBlockSize = EigenKernels::GEMM_MR * 8;
 
-      // For each batch and head, compute attention using Eigen matmul for Q*K^T and softmax*V
-      // scores = Q^T * K (seqLen x seqLen) for one head of one batch element
-      // We allocate a scores buffer once and reuse it
-      vector<float> scoresBuf(seqLen * seqLen);
+      const size_t kPackedSize = EigenKernels::gemmPackedSize(qHeadDim, paddedSeqLen);
+      const size_t vPackedSize = EigenKernels::gemmPackedSize(seqLen, vHeadDim);
+      const size_t scoresSize = (size_t)queryBlockSize * paddedSeqLen;
+      const size_t totalSize = kPackedSize + vPackedSize + scoresSize + 2 * paddedSeqLen;
+      SizedBuf<float*> workBuf(scratch->allocator, totalSize * sizeof(float));
+      float* kPacked = workBuf.buf;
+      float* vPacked = kPacked + kPackedSize;
+      float* scores = vPacked + vPackedSize;
+      float* keyMask = scores + scoresSize;
+      float* keyMaskBias = keyMask + paddedSeqLen;
 
       for(int n = 0; n < batchSize; n++) {
+        const float* maskN = mask->data() + (size_t)n * seqLen;
+        for(int ki = 0; ki < paddedSeqLen; ki++) {
+          const bool on = ki < seqLen && maskN[ki] != 0.0f;
+          keyMask[ki] = on ? 1.0f : 0.0f;
+          keyMaskBias[ki] = on ? 0.0f : -1e30f;
+        }
+
         for(int h = 0; h < numHeads; h++) {
-          int kvh = h / kvGroupSize;
-
-          // Q_h for this (n,h): qHeadDim x seqLen, starting at column n*seqLen, rows h*qHeadDim
-          // In memory: qBuf is (qTotalDim, seqLen*N) column-major
-          // Q_h row d, col s => qBuf[(h*qHeadDim + d) + (n*seqLen + s) * qTotalDim]
-          // K_kvh similarly from kBuf
-          // Q and K for this (n, h): qHeadDim x seqLen, with stride qTotalDim between columns
-          auto qStrided = Eigen::Map<Eigen::Matrix<float,Eigen::Dynamic,Eigen::Dynamic,Eigen::ColMajor>,
-                                     Eigen::Unaligned, Eigen::Stride<Eigen::Dynamic,1>>(
-            qBuf.buf + (size_t)n * seqLen * qTotalDim + h * qHeadDim,
-            qHeadDim, seqLen,
-            Eigen::Stride<Eigen::Dynamic,1>(qTotalDim, 1)
-          );
-          auto kStrided = Eigen::Map<Eigen::Matrix<float,Eigen::Dynamic,Eigen::Dynamic,Eigen::ColMajor>,
-                                     Eigen::Unaligned, Eigen::Stride<Eigen::Dynamic,1>>(
-            kBuf.buf + (size_t)n * seqLen * kTotalDim + kvh * qHeadDim,
-            qHeadDim, seqLen,
-            Eigen::Stride<Eigen::Dynamic,1>(kTotalDim, 1)
-          );
-
-          // scores = Q^T * K  (seqLen x seqLen), scores[qi][ki] = dot(Q[:,qi], K[:,ki])
-          auto scoresMap = Eigen::Map<Eigen::Matrix<float,Eigen::Dynamic,Eigen::Dynamic,Eigen::ColMajor>>(
-            scoresBuf.data(), seqLen, seqLen
-          );
-          scoresMap.noalias() = qStrided.transpose() * kStrided;
-          scoresMap *= scale;
-
-          // Apply mask and softmax row-wise (each row qi is a query)
-          const float* maskN = maskFlat.data() + n * seqLen;
-          for(int qi = 0; qi < seqLen; qi++) {
-            if(maskN[qi] == 0.0f) {
-              // Zero out this row's contribution
-              for(int ki = 0; ki < seqLen; ki++)
-                scoresBuf[qi + ki * seqLen] = 0.0f;
-              continue;
-            }
-
-            // Find max (excluding masked keys)
-            float maxVal = -1e30f;
-            for(int ki = 0; ki < seqLen; ki++) {
-              if(maskN[ki] != 0.0f)
-                maxVal = std::max(maxVal, scoresBuf[qi + ki * seqLen]);
-            }
-
-            // Compute exp and sum
-            float sumExp = 0.0f;
-            for(int ki = 0; ki < seqLen; ki++) {
-              if(maskN[ki] != 0.0f) {
-                float e = expf(scoresBuf[qi + ki * seqLen] - maxVal);
-                scoresBuf[qi + ki * seqLen] = e;
-                sumExp += e;
-              } else {
-                scoresBuf[qi + ki * seqLen] = 0.0f;
-              }
-            }
-
-            // Normalize
-            float invSum = 1.0f / sumExp;
-            for(int ki = 0; ki < seqLen; ki++)
-              scoresBuf[qi + ki * seqLen] *= invSum;
+          const int kvh = h / kvGroupSize;
+          if(h % kvGroupSize == 0) {
+            EigenKernels::gemmPackTransposed(
+              qHeadDim, seqLen, kPacked, kBuf.buf + (size_t)n * seqLen * kTotalDim + kvh * qHeadDim, kTotalDim
+            );
+            EigenKernels::gemmPackRows(
+              seqLen, vHeadDim, vPacked, vBuf.buf + (size_t)n * seqLen * vTotalDim + kvh * vHeadDim, vTotalDim
+            );
           }
+          const float* q = qBuf.buf + (size_t)n * seqLen * qTotalDim + h * qHeadDim;
+          float* out = attnOutBuf.buf + (size_t)n * seqLen * outTotalDim + h * vHeadDim;
 
-          // attnOut = V * scores^T = V * softmax_weights
-          // V_kvh: vHeadDim x seqLen (strided in vBuf)
-          // scores: seqLen x seqLen (row qi gives weights over ki)
-          // We want: out[:,qi] = sum_ki scores[qi,ki] * V[:,ki] = V * scores[qi,:]^T
-          // i.e. out = V * scores^T  (vHeadDim x seqLen)
-          auto vStrided = Eigen::Map<Eigen::Matrix<float,Eigen::Dynamic,Eigen::Dynamic,Eigen::ColMajor>,
-                                     Eigen::Unaligned, Eigen::Stride<Eigen::Dynamic,1>>(
-            vBuf.buf + (size_t)n * seqLen * vTotalDim + kvh * vHeadDim,
-            vHeadDim, seqLen,
-            Eigen::Stride<Eigen::Dynamic,1>(vTotalDim, 1)
-          );
-          auto outStrided = Eigen::Map<Eigen::Matrix<float,Eigen::Dynamic,Eigen::Dynamic,Eigen::ColMajor>,
-                                       Eigen::Unaligned, Eigen::Stride<Eigen::Dynamic,1>>(
-            attnOutBuf.buf + (size_t)n * seqLen * (numHeads * vHeadDim) + h * vHeadDim,
-            vHeadDim, seqLen,
-            Eigen::Stride<Eigen::Dynamic,1>(numHeads * vHeadDim, 1)
-          );
-          outStrided.noalias() = vStrided * scoresMap.transpose();
+          for(int qStart = 0; qStart < seqLen; qStart += queryBlockSize) {
+            const int numQ = std::min(queryBlockSize, seqLen - qStart);
+            EigenKernels::gemm(
+              numQ, qHeadDim, paddedSeqLen, q + (size_t)qStart * qTotalDim, qTotalDim, kPacked, scores, paddedSeqLen, false
+            );
+            for(int i = 0; i < numQ; i++) {
+              float* row = scores + (size_t)i * paddedSeqLen;
+              if(maskN[qStart+i] == 0.0f)
+                std::fill(row, row + paddedSeqLen, 0.0f);
+              else
+                EigenKernels::maskedSoftmaxRow(paddedSeqLen, row, scale, keyMask, keyMaskBias);
+            }
+            EigenKernels::gemm(
+              numQ, seqLen, vHeadDim, scores, paddedSeqLen, vPacked, out + (size_t)qStart * outTotalDim, outTotalDim, false
+            );
+          }
         }
       }
     }
@@ -1681,12 +1506,7 @@ struct TransformerFFNBlock final : public ResidualBlockIntf {
       }
 
       // SwiGLU: output = SiLU(linear1_out) * gate
-      int totalSize = ffnChannels * seqLen * batchSize;
-      for(int i = 0; i < totalSize; i++) {
-        float a = ffnBuf.buf[i];
-        float silu_a = a / (1.0f + expf(-a));
-        ffnBuf.buf[i] = silu_a * gateBuf.buf[i];
-      }
+      EigenKernels::siluGate((size_t)ffnChannels * seqLen * batchSize, ffnBuf.buf, gateBuf.buf);
     }
 
 #ifdef DEBUG_INTERMEDIATE_VALUES
@@ -2230,7 +2050,7 @@ struct Buffers {
 
   TENSOR3 mask;
   vector<float> maskSum;
-  vector<float> convWorkspace;
+  EigenKernels::AlignedBuffer convWorkspace;
 
   Buffers(
     const ModelDesc& desc,
@@ -2509,7 +2329,7 @@ void NeuralNet::getOutput(
   MAP3(mask);
   vector<float>& maskSum = buffers.maskSum;
   computeMaskSum(&mask,maskSum.data());
-  vector<float>& convWorkspace = buffers.convWorkspace;
+  EigenKernels::AlignedBuffer& convWorkspace = buffers.convWorkspace;
 
   computeHandle->model->apply(
     &computeHandle->handleInternal,
