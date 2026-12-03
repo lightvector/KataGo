@@ -233,10 +233,11 @@ class NNEvaluator {
   void setNumThreads(const std::vector<int>& gpuIdxByServerThr);
 
   // If true, each server thread runs the fuller startup warmup that its backend asks for when
-  // accurate timing is wanted (see NeuralNet::WarmupMode). One-time backend work for each batch
-  // size is then done at startup and not during later queries. On the CUDA backend this captures
-  // the CUDA graph of every batch size up front. That costs startup time and GPU memory, and both
-  // grow with the max batch size. Backends with no such work ignore this setting.
+  // accurate timing is wanted (see NeuralNet::WarmupConfig). One-time backend work for each batch
+  // size is then done at startup and not during later queries. On the CUDA and ROCm backends this
+  // captures the graphs of small and medium batch sizes up front, at a cost in GPU memory, and on
+  // ROCm it also starts the timing-based GEMM kernel selection. Backends with no such work ignore
+  // this setting.
   // Only call this if threads are not spawned yet, or have been killed.
   void setWarmupForTiming(bool b);
 

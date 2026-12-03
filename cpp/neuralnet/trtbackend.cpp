@@ -1863,9 +1863,9 @@ bool NeuralNet::setIsWarmup(const ComputeHandle* gpuHandle, bool isWarmup) {
   return false;
 }
 
-NeuralNet::WarmupMode NeuralNet::getWarmupMode(const ComputeHandle* gpuHandle) {
+NeuralNet::WarmupConfig NeuralNet::getWarmupConfig(const ComputeHandle* gpuHandle) {
   (void)gpuHandle;
-  return WarmupMode::ONE_QUERY;
+  return WarmupConfig();
 }
 
 void NeuralNet::printDevices() {

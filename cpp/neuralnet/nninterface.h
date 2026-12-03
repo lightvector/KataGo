@@ -9,6 +9,8 @@
 #include "../neuralnet/desc.h"
 #include "../neuralnet/nninputs.h"
 
+#include <limits>
+
 // Defined in nneval.h
 struct NNResultBuf;
 
@@ -131,24 +133,29 @@ namespace NeuralNet {
   // also never captures a CUDA graph during a warmup-mode query.
   bool setIsWarmup(const ComputeHandle* computeHandle, bool isWarmup);
 
-  // The startup warmup that a compute handle needs before it serves queries. A "pass" means one
-  // query at each batch size from 1 to the max batch size. The single query or the first pass runs
-  // with the handle in warmup mode (see setIsWarmup). A second pass runs with warmup mode off.
-  // The backend only reports what it needs. NNEvaluator decides whether to run the normal variant
-  // or the timing variant (see NNEvaluator::setWarmupForTiming).
-  enum class WarmupMode {
-    // One query at batch size 1.
-    ONE_QUERY,
-    // One pass.
-    ONE_PASS,
-    // One query at batch size 1 for normal use. Two passes when the caller wants accurate timing.
-    // The two passes finish the one-time work that the backend would otherwise do the first few
-    // times it sees each batch size.
-    ONE_QUERY_OR_TWO_PASSES_FOR_TIMING,
-    // One pass for normal use. Two passes when the caller wants accurate timing.
-    ONE_PASS_OR_TWO_PASSES_FOR_TIMING,
+  // The startup warmup that a compute handle needs before it serves queries. The backend only
+  // reports what it needs. NNEvaluator runs the normal variant, or the timing variant when the
+  // caller wants accurate timing (see NNEvaluator::setWarmupForTiming), so the timing variant
+  // should also cover whatever the normal variant needs. Each variant runs, in order:
+  //  - A first pass with the handle in warmup mode (see setIsWarmup): one query at each batch size
+  //    from 1 to warmupModeMaxBatchSize. This always runs at least batch size 1, since GPU
+  //    libraries defer some one-time setup to the first run.
+  //  - A second pass with warmup mode off: one query at each batch size from 1 to
+  //    ordinaryMaxBatchSize, or nothing if that is 0.
+  // NNEvaluator clamps both limits to its max batch size, so ALL_BATCH_SIZES means every batch size
+  // up to that max. The cost of a pass grows with the square of its limit, since the time of a
+  // query grows roughly linearly with its batch size once batches are large.
+  // The default is a single query at batch size 1 in both variants.
+  struct WarmupConfig {
+    static constexpr int ALL_BATCH_SIZES = std::numeric_limits<int>::max();
+    struct Passes {
+      int warmupModeMaxBatchSize = 1;
+      int ordinaryMaxBatchSize = 0;
+    };
+    Passes normal;
+    Passes forTiming;
   };
-  WarmupMode getWarmupMode(const ComputeHandle* computeHandle);
+  WarmupConfig getWarmupConfig(const ComputeHandle* computeHandle);
 
   //Input Buffers ---------------------------------------------------------------
 

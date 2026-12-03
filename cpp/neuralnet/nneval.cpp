@@ -595,36 +595,20 @@ void NNEvaluator::maybeWarmupComputeHandle(ComputeHandle* gpuHandle, int serverT
   if(gpuHandle == NULL || debugSkipNeuralNet || loadedModel == NULL)
     return;
 
-  // The backend reports which warmup it needs. Every backend gets at least one forward pass at
-  // batch size 1. GPU libraries defer some one-time setup to the first run, and this pass makes
-  // that setup happen while this thread still holds its ComputeHandleStartupLatch turn.
-  const NeuralNet::WarmupMode warmupMode = NeuralNet::getWarmupMode(gpuHandle);
-  bool warmupEveryBatchSize = false;
-  bool secondPassOutsideWarmup = false;
-  switch(warmupMode) {
-  case NeuralNet::WarmupMode::ONE_QUERY:
-    break;
-  case NeuralNet::WarmupMode::ONE_PASS:
-    warmupEveryBatchSize = true;
-    break;
-  case NeuralNet::WarmupMode::ONE_QUERY_OR_TWO_PASSES_FOR_TIMING:
-    warmupEveryBatchSize = warmupForTiming;
-    secondPassOutsideWarmup = warmupForTiming;
-    break;
-  case NeuralNet::WarmupMode::ONE_PASS_OR_TWO_PASSES_FOR_TIMING:
-    warmupEveryBatchSize = true;
-    secondPassOutsideWarmup = warmupForTiming;
-    break;
-  default:
-    ASSERT_UNREACHABLE;
-    break;
-  }
-  const int warmupMaxBatchSize = warmupEveryBatchSize ? maxBatchSize : 1;
-  if(warmupEveryBatchSize && logger != NULL) {
+  // The backend reports which warmup it needs (see NeuralNet::WarmupConfig). Every backend gets at
+  // least one forward pass at batch size 1. GPU libraries defer some one-time setup to the first
+  // run, and this pass makes that setup happen while this thread still holds its
+  // ComputeHandleStartupLatch turn.
+  const NeuralNet::WarmupConfig warmupConfig = NeuralNet::getWarmupConfig(gpuHandle);
+  const NeuralNet::WarmupConfig::Passes& passes = warmupForTiming ? warmupConfig.forTiming : warmupConfig.normal;
+  const int warmupModeMaxBatchSize = std::max(1, std::min(passes.warmupModeMaxBatchSize, maxBatchSize));
+  const int ordinaryMaxBatchSize = std::max(0, std::min(passes.ordinaryMaxBatchSize, maxBatchSize));
+  const int warmupMaxBatchSize = std::max(warmupModeMaxBatchSize, ordinaryMaxBatchSize);
+  if(warmupMaxBatchSize > 1 && logger != NULL) {
     logger->write(
       "NN server thread " + Global::intToString(serverThreadIdx) +
-      ": warming up batch sizes 1.." + Global::intToString(maxBatchSize) +
-      (secondPassOutsideWarmup ? ", two passes" : "")
+      ": warming up batch sizes 1.." + Global::intToString(warmupModeMaxBatchSize) +
+      (ordinaryMaxBatchSize > 0 ? ", then a second pass over 1.." + Global::intToString(ordinaryMaxBatchSize) : "")
     );
   }
 
@@ -680,15 +664,13 @@ void NNEvaluator::maybeWarmupComputeHandle(ComputeHandle* gpuHandle, int serverT
       delete out;
   };
 
-  for(int batchSize = 1; batchSize <= warmupMaxBatchSize; batchSize++)
+  for(int batchSize = 1; batchSize <= warmupModeMaxBatchSize; batchSize++)
     runBatch(batchSize);
 
   NeuralNet::setIsWarmup(gpuHandle, prevIsWarmup);
 
-  if(secondPassOutsideWarmup) {
-    for(int batchSize = 1; batchSize <= maxBatchSize; batchSize++)
-      runBatch(batchSize);
-  }
+  for(int batchSize = 1; batchSize <= ordinaryMaxBatchSize; batchSize++)
+    runBatch(batchSize);
 
   NeuralNet::freeInputBuffers(inputBuffers);
 }

@@ -557,6 +557,11 @@ struct CudaHandles {
   // Set once we have logged that cudaDisableGraphSDPA actually suppressed an otherwise-usable SDPA path,
   // so the message is emitted only a single time per handle rather than on every attention block.
   bool loggedGraphSDPADisabled;
+  // Set during Model construction if some attention block may run cudnn graph SDPA: FP16, SDPA
+  // compiled in and not disabled by cudaDisableGraphSDPA, and the mma kernel either disabled or
+  // not supporting the block's shape. cudnn builds an SDPA execution plan the first time each
+  // batch size is used, so such handles warm up every batch size at startup.
+  bool attentionMayUseCudnnSDPA;
   // Controls whether 1x1 NHWC convs run as a cuBLAS GEMM (vs cuDNN). Auto = matmul iff FP16.
   // True/False force the choice regardless of precision.
   enabled_t use1x1MatmulMode;
@@ -601,6 +606,7 @@ struct CudaHandles {
       isWarmup(false),
       cudaDisableGraphSDPA(false),
       loggedGraphSDPADisabled(false),
+      attentionMayUseCudnnSDPA(false),
       use1x1MatmulMode(enabled_t::Auto),
       mmaAttentionEnabled(false),
       mmaAttentionFP16Accum(true),
@@ -3001,6 +3007,14 @@ struct TransformerAttentionBlock {
         " channel count (numHeads * headDim) that is a multiple of 8, got " +
         Global::intToString(numHeads * qHeadDim) + ", " + Global::intToString(numKVHeads * qHeadDim) +
         ", " + Global::intToString(numKVHeads * vHeadDim));
+#if defined(KATAGO_GPU_CUDA) && KATAGO_CUDA_HAS_SDPA
+    // Mirrors the attention dispatch in apply: mma kernel first, then cudnn graph SDPA.
+    if(
+      useFP16 && !cudaHandles->cudaDisableGraphSDPA &&
+      !(cudaHandles->mmaAttentionEnabled && customCudaFlashAttentionMmaSupportsShape(numHeads, numKVHeads, qHeadDim, vHeadDim))
+    )
+      cudaHandles->attentionMayUseCudnnSDPA = true;
+#endif
     if(useCombinedQKV) {
 #ifdef KATAGO_GPU_CUDA
       if(!cudaHandles->loggedUsingCombinedQKV) {
@@ -5362,7 +5376,8 @@ void NeuralNet::freeComputeContext(ComputeContext* computeContext) {
 // Per-batch-size CUDA graphs (HIP graphs on ROCm) of the device side of a forward pass (FP16
 // input conversion plus Model::apply).
 //
-// The graph for a batch size is captured the second time that batch size is used. The first use
+// The graph for a batch size up to MAX_CAPTURED_BATCH_SIZE is captured the second time that batch
+// size is used, and larger batch sizes always run uncaptured. The first use
 // does one-time setup for that batch size, such as scratch allocation and lazy initialization
 // inside the GPU libraries, and that setup must not be recorded. A warmup pass counts as a use.
 // A warmup pass is never captured itself, because in warmup mode a pass can still change which
@@ -5388,6 +5403,12 @@ struct ForwardGraphCache {
   // CUDA and gave no speedup on the GPUs that normally run FP32, so FP32 was left without them.
   bool enabled = false;
   static constexpr int MAX_CAPTURE_ATTEMPTS = 3;
+  // Larger batch sizes always run uncaptured. A graph saves per-kernel launch overhead, which is
+  // negligible next to the kernels themselves at large batch sizes (measured 0-1% at 256 and no
+  // gain above it on CUDA GPUs from RTX 3060 to 5090 and A100, and no gain at 256 and above on
+  // RDNA2 to RDNA4 GPUs), while each captured batch size holds GPU memory in every server thread
+  // (about 4 MiB per batch size per thread for tf3-b11c768 on CUDA).
+  static constexpr int MAX_CAPTURED_BATCH_SIZE = 256;
   std::vector<cudaGraphExec_t> execs;
   std::vector<int> calls;
   std::vector<int> failedCaptures;
@@ -5426,7 +5447,6 @@ struct ComputeHandle {
   const bool requireExactNNLen;
   const bool inputsUseNHWC;
   const bool usingNHWC;
-  const bool hasTransformerBlocks;
 
 #ifdef KATAGO_GPU_CUDA
   ComputeHandle(
@@ -5446,8 +5466,7 @@ struct ComputeHandle {
     nnYLen(context->nnYLen),
     requireExactNNLen(requireExactNNLen_),
     inputsUseNHWC(inputsUseNHWC_),
-    usingNHWC(useNHWC),
-    hasTransformerBlocks(loadedModel->modelDesc.hasAnyTransformerBlocks())
+    usingNHWC(useNHWC)
   {
     cudaHandles = std::make_unique<CudaHandles>(majorComputeCapability,minorComputeCapability);
     // Must be set before building the model: ConvLayer reads it at construction to pick the 1x1 conv path,
@@ -5543,8 +5562,7 @@ struct ComputeHandle {
     nnYLen(context->nnYLen),
     requireExactNNLen(requireExactNNLen_),
     inputsUseNHWC(inputsUseNHWC_),
-    usingNHWC(useNHWC),
-    hasTransformerBlocks(loadedModel->modelDesc.hasAnyTransformerBlocks())
+    usingNHWC(useNHWC)
   {
     // See rocmGraphCaptureMutex.
     std::unique_lock<std::shared_mutex> captureExclusion(rocmGraphCaptureMutex());
@@ -5723,7 +5741,9 @@ ComputeHandle* NeuralNet::createComputeHandle(
   // Graphs are captured lazily, one batch size at a time, so this is logged here at startup and
   // not at the first capture. Only capture failures are logged later.
   if(logger != NULL && gpuHandle->graphCache.enabled)
-    logger->write("Cuda backend thread " + Global::intToString(serverThreadIdx) + ": using CUDA graphs for forward passes");
+    logger->write(
+      "Cuda backend thread " + Global::intToString(serverThreadIdx) + ": using CUDA graphs for forward passes at batch sizes up to " +
+      Global::intToString(ForwardGraphCache::MAX_CAPTURED_BATCH_SIZE));
   return gpuHandle;
 }
 #else  // KATAGO_GPU_HIP
@@ -5816,7 +5836,9 @@ ComputeHandle* NeuralNet::createComputeHandle(
     maxBatchSize,requireExactNNLen,inputsUseNHWC,useFP16,useNHWC
   );
   if(logger != NULL && gpuHandle->graphCache.enabled)
-    logger->write("ROCm backend thread " + Global::intToString(serverThreadIdx) + ": using HIP graphs for forward passes");
+    logger->write(
+      "ROCm backend thread " + Global::intToString(serverThreadIdx) + ": using HIP graphs for forward passes at batch sizes up to " +
+      Global::intToString(ForwardGraphCache::MAX_CAPTURED_BATCH_SIZE));
   return gpuHandle;
 }
 #endif
@@ -5837,25 +5859,42 @@ bool NeuralNet::setIsWarmup(const ComputeHandle* handle, bool isWarmup) {
 }
 
 #ifdef KATAGO_GPU_CUDA
-NeuralNet::WarmupMode NeuralNet::getWarmupMode(const ComputeHandle* handle) {
-  // Transformers always need one pass, because cuDNN compiles an SDPA execution plan for each
-  // batch size the first time that batch size is used. Handles that use CUDA graphs capture the
-  // graph for a batch size the second time it is used (see ForwardGraphCache). A second pass
-  // gets every graph captured before the first real query.
-  if(handle->graphCache.enabled)
-    return handle->hasTransformerBlocks ? WarmupMode::ONE_PASS_OR_TWO_PASSES_FOR_TIMING : WarmupMode::ONE_QUERY_OR_TWO_PASSES_FOR_TIMING;
-  return handle->hasTransformerBlocks ? WarmupMode::ONE_PASS : WarmupMode::ONE_QUERY;
+NeuralNet::WarmupConfig NeuralNet::getWarmupConfig(const ComputeHandle* handle) {
+  // cuDNN builds an SDPA execution plan for each batch size the first time that batch size is used,
+  // so a handle with an attention block that may use cudnn graph SDPA warms up every batch size.
+  // The mma and scalar attention kernels need no per-batch-size setup.
+  // A CUDA graph is captured the second time a batch size is used, and a warmup-mode query counts
+  // as a use (see ForwardGraphCache). For timing, the two passes get every graph captured before
+  // the first timed query. Graphs are only captured up to MAX_CAPTURED_BATCH_SIZE, so for graphs
+  // the passes need not go further.
+  const int all = WarmupConfig::ALL_BATCH_SIZES;
+  const bool mayUseSDPA = handle->cudaHandles->attentionMayUseCudnnSDPA;
+  const int graphMax = handle->graphCache.enabled ? ForwardGraphCache::MAX_CAPTURED_BATCH_SIZE : 0;
+  WarmupConfig config;
+  config.normal.warmupModeMaxBatchSize = mayUseSDPA ? all : 1;
+  config.forTiming.warmupModeMaxBatchSize = mayUseSDPA ? all : std::max(1, graphMax);
+  config.forTiming.ordinaryMaxBatchSize = graphMax;
+  return config;
 }
 #else  // KATAGO_GPU_HIP
-NeuralNet::WarmupMode NeuralNet::getWarmupMode(const ComputeHandle* handle) {
-  // As on CUDA, graphs are captured the second time a batch size is used, and with the CK GEMM
-  // kernels only once every GEMM choice the batch size uses has settled (see
-  // rocmTokenGemmCkOrHipblas). Unlike cuDNN's SDPA, nothing here needs a pass at every batch size
-  // before the first query, and that warmup took 30 seconds at nnMaxBatchSize = 256 for a large
-  // transformer on an RX 7900 XTX, so only timing runs warm up every batch size.
-  if(handle->graphCache.enabled)
-    return WarmupMode::ONE_QUERY_OR_TWO_PASSES_FOR_TIMING;
-  return WarmupMode::ONE_QUERY;
+NeuralNet::WarmupConfig NeuralNet::getWarmupConfig(const ComputeHandle* handle) {
+  // Nothing here needs a pass at every batch size before the first query, unlike cuDNN's SDPA
+  // on CUDA. Such a warmup took 30 seconds at nnMaxBatchSize = 256 for a large transformer on an
+  // RX 7900 XTX, so normal startup runs only the default single query.
+  // For timing: as on CUDA, a HIP graph is captured the second time a batch size is used, up to
+  // MAX_CAPTURED_BATCH_SIZE. With the CK GEMM kernels, each GEMM shape is timed over its first
+  // several uses before its kernel choice settles, at every batch size, and a batch size is only
+  // captured once its choices have settled (see rocmTokenGemmCkOrHipblas). So with CK GEMM both
+  // passes cover every batch size. Two passes do not settle every choice, though: a GEMM that runs
+  // once per forward pass, such as a head 1x1 convolution, takes one pass per timing sample, so
+  // some tuning and graph captures still happen during the first timed queries.
+  const int all = WarmupConfig::ALL_BATCH_SIZES;
+  const int graphMax = handle->graphCache.enabled ? ForwardGraphCache::MAX_CAPTURED_BATCH_SIZE : 0;
+  const int timingMax = handle->cudaHandles->ckGemmEnabled ? all : graphMax;
+  WarmupConfig config;
+  config.forTiming.warmupModeMaxBatchSize = std::max(1, timingMax);
+  config.forTiming.ordinaryMaxBatchSize = timingMax;
+  return config;
 }
 #endif
 
@@ -6063,7 +6102,7 @@ template<class F>
 static void runForwardMaybeGraph(ComputeHandle* gpuHandle, int batchSize, cudaStream_t stream, F&& runDeviceForward) {
   CudaHandles* cudaHandles = gpuHandle->cudaHandles.get();
   ForwardGraphCache& gc = gpuHandle->graphCache;
-  if(!gc.enabled) {
+  if(!gc.enabled || batchSize > ForwardGraphCache::MAX_CAPTURED_BATCH_SIZE) {
     runDeviceForward();
     return;
   }
