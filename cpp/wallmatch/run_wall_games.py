@@ -13,6 +13,7 @@ match 指令完全不會放牆。所以這裡改成開 `katago gtp`，用 genmov
 改過的 LizzieYzy 載入時會自動換牆。
 每一手的黑方勝率、黑方領先目數寫在該手的註解 C[...]，
 也另外存成 <牆名稱>/game_01_moves.csv。
+另外每個節點也寫入 LizzieYzy 的 LZ[...] 分析格式，所以 LizzieYzy 的勝率曲線和候選點會顯示。
 """
 import argparse
 import csv
@@ -99,12 +100,67 @@ def parse_info(text):
                   best, best_visits)
 
 
-def add_move_comments(sgf, infos):
-    """在第 i 個著手節點加上 C[黑勝率 .. 黑領先 ..]。"""
+def make_lz(text, color):
+    """把 kata-genmove_analyze 的結果轉成 LizzieYzy 存分析用的 LZ[...] 內容，
+    讓 LizzieYzy 的勝率曲線、候選點能顯示。LizzieYzy 的格式是「輪到誰下」的觀點，
+    而我們要 KataGo 回報黑方觀點，所以白方下的那一手要翻轉。"""
+    flip = color == "w"
+    root = {}
+    cands = []
+    for line in text.splitlines():
+        line = line.strip()
+        if not line.startswith("info "):
+            continue
+        head, _, tail = line.partition(" rootInfo ")
+        t = tail.split()
+        for i in range(len(t) - 1):
+            if t[i] not in root:
+                root[t[i]] = t[i + 1]
+        for seg in head[len("info "):].split(" info "):
+            tok = seg.split()
+            d = {}
+            pv = []
+            i = 0
+            while i < len(tok) - 1:
+                if tok[i] == "pv":
+                    pv = tok[i + 1:]
+                    break
+                d[tok[i]] = tok[i + 1]
+                i += 2
+            if "move" not in d or "winrate" not in d:
+                continue
+            wr = float(d["winrate"])
+            lead = float(d.get("scoreLead", d.get("scoreMean", "0")))
+            if flip:
+                wr, lead = 1 - wr, -lead
+            cands.append("move %s visits %d winrate %d prior %d scoreMean %.2f pv %s" % (
+                d["move"], int(d.get("visits", "0")), int(round(wr * 10000)),
+                int(round(float(d.get("prior", "0")) * 10000)), lead, " ".join(pv or [d["move"]])))
+    if not cands or "winrate" not in root:
+        return None
+    wr = float(root["winrate"])
+    lead = float(root.get("scoreLead", "0"))
+    if flip:
+        wr, lead = 1 - wr, -lead
+    line1 = "KataGo %.1f %d %.1f %.1f" % (100 - wr * 100, int(float(root.get("visits", "0"))),
+                                       lead, float(root.get("scoreStdev", "0")))
+    return line1 + "\n" + " info ".join(cands)
+
+
+def add_move_comments(sgf, infos, lzs=None):
+    """在第 i 個著手節點加上 C[黑勝率 .. 黑領先 ..]。
+    第 i 手下之前的分析 (lzs[i]) 是「第 i-1 手之後的局面」，照 LizzieYzy 的習慣放在前一個節點
+    (第 1 手的放在根節點)；認輸那一次的分析放在最後一個節點。"""
+    lzs = lzs or []
     out = []
     i = 0
     n = 0
     while i < len(sgf):
+        if sgf[i] == ";" and i + 1 < len(sgf) and sgf[i + 1] in "BW" and sgf[i + 2:i + 3] == "[":
+            if n < len(lzs) and lzs[n]:
+                out.append("LZ[%s]" % lzs[n])
+        if sgf[i] == ")" and i == len(sgf.rstrip()) - 1 and n < len(lzs) and lzs[n]:
+            out.append("LZ[%s]" % lzs[n])
         out.append(sgf[i])
         if sgf[i] == ";" and i + 1 < len(sgf) and sgf[i + 1] in "BW" and sgf[i + 2:i + 3] == "[":
             j = sgf.index("]", i) + 1
@@ -120,11 +176,11 @@ def add_move_comments(sgf, infos):
     return "".join(out)
 
 
-def tag_sgf(path, wall_name, wall_points, game_no, result_if_resign, infos=None):
+def tag_sgf(path, wall_name, wall_points, game_no, result_if_resign, infos=None, lzs=None):
     with open(path, encoding="utf-8") as f:
         sgf = f.read()
     if infos:
-        sgf = add_move_comments(sgf, infos)
+        sgf = add_move_comments(sgf, infos, lzs)
     # WS/WP: 牆的名稱和位置，改過的 LizzieYzy 載入棋譜時會自動換成這組牆
     extra = "GN[%s game %d]WS[%s]WP[%s]C[wallSet: %s]" % (
         wall_name, game_no, wall_name, wall_points or "none", wall_name)
@@ -195,11 +251,13 @@ def main():
                 moves = 0
                 resign_result = ""
                 infos = []
+                lzs = []
                 rows = []
                 while moves < args.max_moves:
                     # interval 很大 = 只在搜尋結束時回報一次分析
                     resp = gtp.send("kata-genmove_analyze %s interval 100000 rootInfo true" % color)
                     mv, info = parse_info(resp)
+                    lzs.append(make_lz(resp, color))
                     mv = mv.lower()
                     moves += 1
                     if info is not None:
@@ -218,7 +276,7 @@ def main():
                 sgf_path = os.path.abspath(os.path.join(wall_dir, "game_%02d.sgf" % g))
                 tmp_path = sgf_path + ".tmp"
                 gtp.send("printsgf " + tmp_path)
-                result = tag_sgf(tmp_path, name, wall_points, g, resign_result, infos)
+                result = tag_sgf(tmp_path, name, wall_points, g, resign_result, infos, lzs)
                 with open(os.path.join(wall_dir, "game_%02d_moves.csv" % g), "w", newline="") as f:
                     w = csv.writer(f)
                     w.writerow(["move", "color", "coord", "black_winrate", "black_scoreLead",
