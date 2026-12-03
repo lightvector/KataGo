@@ -1,5 +1,9 @@
 #include "../tests/tests.h"
 #include "../neuralnet/nninterface.h"
+#ifdef USE_CUDA_BACKEND
+#include "../neuralnet/cudahelpers.h"
+#include "../neuralnet/cudautils.h"
+#endif
 
 #include <cmath>
 
@@ -922,6 +926,54 @@ static void testGlobalPoolingResidualBlock(int64_t& numTestsRun) {
 }
 
 
+#ifdef USE_CUDA_BACKEND
+static void testCudaAttentionRange(int64_t& numTestsRun) {
+  if(!customCudaFlashAttentionMmaSupported()) {
+    cout << "Skipping CUDA MMA attention range tests (kernel unavailable)" << endl;
+    return;
+  }
+  // Two full 64-key tiles with uniform attention. The second tile has half the values of
+  // the first, so each row should get their mean even when the total numerator exceeds FP16.
+  auto run = [&](int dim, float qk, float value, bool fp16Accum) {
+    constexpr int rows = 128;
+    const int size = rows * dim;
+    vector<float> data(4 * size, 0.0f);
+    for(int row = 0; row < rows; row++) {
+      int i = row * dim;
+      data[i] = data[size+i] = qk;
+      data[2*size+i] = row < rows/2 ? value : value * 0.5f;
+    }
+    std::fill(data.begin() + 3*size, data.end(), -1.0f);
+
+    const char* name = "CUDA MMA attention range";
+    void* deviceBuf = nullptr;
+    CudaUtils::mallocAndCopyToDevice(name,data,deviceBuf,true);
+    Global::CustomScopeGuard cleanup([&]() { (void)cudaFree(deviceBuf); });
+    half* buf = static_cast<half*>(deviceBuf);
+    testAssert(customCudaFlashAttentionMma(
+      buf,buf+size,buf+2*size,nullptr,buf+3*size,1,rows,1,1,dim,dim,dim,dim,fp16Accum,nullptr
+    ));
+    vector<float> actual(size);
+    CudaUtils::expensiveCopyFromDevice(name,actual.data(),size,buf+3*size,true);
+    for(int i = 0; i < size; i++) {
+      const float expected = i % dim == 0 ? value * 0.75f : 0.0f;
+      if(actual[i] != expected) {
+        cout << name << ", dim " << dim << ", Q=K=" << qk << ", V=" << value << ", fp16Accum " << fp16Accum
+             << ", index " << i << ": expected " << expected << ", got " << actual[i] << endl;
+        testAssert(actual[i] == expected);
+      }
+    }
+    numTestsRun++;
+  };
+
+  for(int dim : {32,64}) {
+    run(dim, 0.0f, 896.0f, true);    // 57344 in the first tile, 86016 over both.
+    run(dim, 0.0f, 2048.0f, false);  // The first PV tile needs FP32.
+    run(dim, 300.0f, 1.0f, false);   // The raw QK dot product (90000) needs FP32.
+  }
+}
+#endif
+
 void Tests::runNNLayerTests() {
   NeuralNet::globalInitialize();
   int64_t numTestsRun = 0;
@@ -929,6 +981,9 @@ void Tests::runNNLayerTests() {
   testBatchNormLayer(numTestsRun);
   testResidualBlock(numTestsRun);
   testGlobalPoolingResidualBlock(numTestsRun);
+#ifdef USE_CUDA_BACKEND
+  testCudaAttentionRange(numTestsRun);
+#endif
   NeuralNet::globalCleanup();
   cout << "Tested " << numTestsRun << " configurations" << endl;
   cout << "Done" << endl;
