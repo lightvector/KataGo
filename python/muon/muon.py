@@ -638,9 +638,10 @@ class _MuonWithAuxAdamBase(torch.optim.Optimizer):
         The parameters are processed in chunks so that the fp32 scaled updates of only one chunk are
         alive at a time (the same elementwise ops in the same order, so the result is unchanged).
         """
-        if self.use_stacked_weight_decay and group["weight_decay"] != 0.0:
+        if self.use_stacked_weight_decay and group["weight_decay"] != 0.0 and len(self.weight_decay_floor_norms) > 0:
             # Same elementwise arithmetic, batched over runs of adjacent same-shaped floored params
-            # (groups are sorted by size, so same-shaped params are adjacent).
+            # (groups are sorted by size, so same-shaped params are adjacent). Without any floors no run
+            # is stackable, and splitting the chunks into runs would only add kernel launches.
             run_begin = 0
             while run_begin < len(params):
                 first = params[run_begin]

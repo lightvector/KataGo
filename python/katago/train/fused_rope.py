@@ -183,6 +183,10 @@ def _rope_qkv_bwd_kernel(
 # and most configs are within a few percent of each other.
 _FWD_CONFIG = dict(BLOCK_S=32, num_warps=4, num_stages=2)
 _BWD_CONFIG = dict(BLOCK_S=32, BLOCK_B=2, num_warps=4, num_stages=2)
+# The query-key norm backward kernel does more arithmetic per element and is compute-bound on GPUs
+# with high memory bandwidth (about 2.6x the plain backward's time on H200 with _BWD_CONFIG).
+# Processing more batch items per program is faster for it on H200, RTX PRO 6000 and A5000.
+_QKN_BWD_CONFIG = dict(BLOCK_S=32, BLOCK_B=4, num_warps=4, num_stages=2)
 
 
 def _check_dims(num_heads, head_dim, v_head_dim, freqs):
@@ -534,7 +538,7 @@ def _qkn_bwd_impl(gq, gk, gv, qkv, freqs, q_weight, k_weight, eps, pos_len, num_
     gk = unit_last_stride(gk)
     gv = unit_last_stride(gv)
     qkv = qkv.contiguous()
-    cfg = _BWD_CONFIG
+    cfg = _QKN_BWD_CONFIG
     padded_batch = _round_up(batch_size, cfg["BLOCK_B"])
     padded_seq = _round_up(seq_len, cfg["BLOCK_S"])
     for g, last in ((gq, head_dim), (gk, head_dim), (gv, v_head_dim)):
