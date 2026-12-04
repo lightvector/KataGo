@@ -265,6 +265,126 @@ def test_fused_rope_qkn_matches_autograd(dtype, batch, pos_len, heads, head_dim,
     assert _rel(gkw_f, gkw_r) < tol
 
 
+@pytest.mark.parametrize("qk_norm", [False, True])
+@pytest.mark.parametrize("dtype,batch,norm_batch", [
+    (torch.float32, 5, 2),
+    (torch.float16, 6, 2),
+    (torch.float16, 7, 7),
+])
+def test_fused_rope_penalty_norms_match_autograd(qk_norm, dtype, batch, norm_batch):
+    """learnable_rope_qkv / learnable_rope_qkn with norm_batch > 0: the returned squared row norms of
+    the output Q and K and the gradients through them match autograd of a plain PyTorch reference."""
+    from katago.train.fused_rope import learnable_rope_qkv, learnable_rope_qkn
+
+    torch.manual_seed(0)
+    dev = torch.device("cuda")
+    pos_len, heads, head_dim, v_head_dim = 19, 6, 32, 32
+    seq = pos_len * pos_len
+    eps = 1e-6
+    hd = heads * head_dim
+
+    def reference(qkv, freqs, qw, kw):
+        q = qkv[..., :hd].double().reshape(batch, seq, heads, head_dim // 2, 2)
+        k = qkv[..., hd:2 * hd].double().reshape(batch, seq, heads, head_dim // 2, 2)
+        v = qkv[..., 2 * hd:].view(batch, seq, heads, v_head_dim).permute(0, 2, 1, 3)
+        s_idx = torch.arange(seq, device=dev, dtype=torch.float64)
+        ang = (s_idx % pos_len)[:, None, None] * freqs.double()[None, :, :, 0] + torch.div(s_idx, pos_len, rounding_mode="floor")[:, None, None] * freqs.double()[None, :, :, 1]
+        c, sn = torch.cos(ang), torch.sin(ang)
+        def rot(x):
+            return torch.stack([x[..., 0] * c - x[..., 1] * sn, x[..., 0] * sn + x[..., 1] * c], dim=-1).reshape(batch, seq, heads, head_dim)
+        q, k = rot(q), rot(k)
+        if qk_norm:
+            q = q * torch.rsqrt(q.square().mean(-1, keepdim=True) + eps) * qw.double()
+            k = k * torch.rsqrt(k.square().mean(-1, keepdim=True) + eps) * kw.double()
+        q, k = q.permute(0, 2, 1, 3), k.permute(0, 2, 1, 3)
+        return q, k, v, q[:norm_batch].square().sum(-1), k[:norm_batch].square().sum(-1)
+
+    def fused(qkv, freqs, qw, kw):
+        if qk_norm:
+            return learnable_rope_qkn(qkv, freqs, qw, kw, eps, pos_len, heads, head_dim, v_head_dim, norm_batch=norm_batch)
+        return learnable_rope_qkv(qkv, freqs, pos_len, heads, head_dim, v_head_dim, norm_batch=norm_batch)
+
+    qkv0 = torch.randn(batch, seq, 2 * hd + heads * v_head_dim, device=dev, dtype=dtype)
+    freqs0 = torch.randn(heads, head_dim // 2, 2, device=dev) * 0.3
+    qw0 = 1.0 + 0.2 * torch.randn(head_dim, device=dev)
+    kw0 = 1.0 + 0.2 * torch.randn(head_dim, device=dev)
+    grads = [torch.randn(batch, heads, seq, head_dim, device=dev), torch.randn(batch, heads, seq, head_dim, device=dev),
+             torch.randn(batch, heads, seq, v_head_dim, device=dev),
+             torch.randn(norm_batch, heads, seq, device=dev) * 0.05, torch.randn(norm_batch, heads, seq, device=dev) * 0.05]
+
+    def run(fn):
+        qkv = qkv0.clone().requires_grad_(True)
+        freqs = freqs0.clone().requires_grad_(True)
+        qw = qw0.clone().requires_grad_(True)
+        kw = kw0.clone().requires_grad_(True)
+        outs = fn(qkv, freqs, qw, kw)
+        loss = sum((o.double() * g.double()).sum() for o, g in zip(outs, grads))
+        loss.backward()
+        res = [o.detach() for o in outs] + [qkv.grad, freqs.grad]
+        if qk_norm:
+            res += [qw.grad, kw.grad]
+        return res
+
+    tol = {torch.float32: 1e-5, torch.float16: 3e-3}[dtype]
+    for a, b in zip(run(fused), run(reference)):
+        assert _rel(a, b) < tol
+
+
+@pytest.mark.parametrize("heads", [12, 6])
+def test_flex_kernel_options_match_default(heads):
+    """The flex attention kernel_options from get_flex_kernel_options (tuned tiles and
+    BLOCKS_ARE_CONTIGUOUS) give the same outputs and gradients as flex's defaults on real mixed-board
+    masks, and every block index list of those masks is a contiguous run, which BLOCKS_ARE_CONTIGUOUS
+    relies on."""
+    from katago.train import modelconfigs
+    from katago.train.model_pytorch import build_flex_attention_block_mask, get_flex_kernel_options
+    from benchmark_fresh_model import load_batch
+    from torch.nn.attention.flex_attention import flex_attention
+
+    dev = torch.device("cuda")
+    batch, seq, head_dim = 96, 361, 32
+    cfg = modelconfigs.config_of_name["b11c768h12nbt3tflrs-fson-silu"]
+    data = load_batch(os.path.join(os.path.dirname(__file__), "..", "testdata", "benchmark_data_1024.npz"), 1024, 19, cfg, dev)
+    board = data["binaryInputNCHW"][:, 0:1]
+    # One sample of each distinct on-board count in the data, so every board size is covered.
+    counts = board.reshape(board.shape[0], -1).sum(1)
+    first_of_count = {}
+    for i, c in enumerate(counts.tolist()):
+        first_of_count.setdefault(c, i)
+    idx = list(first_of_count.values())
+    idx = (idx * (batch // len(idx) + 1))[:batch]
+    mask = board[idx]
+
+    block_mask = build_flex_attention_block_mask(mask, compile_inner=True)
+    for num_name, idx_name in [("kv_num_blocks", "kv_indices"), ("full_kv_num_blocks", "full_kv_indices"),
+                               ("q_num_blocks", "q_indices"), ("full_q_num_blocks", "full_q_indices")]:
+        nums = getattr(block_mask, num_name)
+        inds = getattr(block_mask, idx_name)
+        if nums is None:
+            continue
+        ar = torch.arange(inds.shape[-1], device=dev)
+        valid = ar < nums[..., None]
+        expected = inds[..., :1] + ar
+        assert torch.equal(torch.where(valid, inds, 0), torch.where(valid, expected, 0)), num_name
+
+    opts = get_flex_kernel_options(head_dim, head_dim)
+    assert opts is not None
+    flex = torch.compile(flex_attention, dynamic=False)
+    torch.manual_seed(0)
+    q0, k0, v0, g = [torch.randn(batch, heads, seq, head_dim, device=dev, dtype=torch.float16) for _ in range(4)]
+
+    def run(kernel_options):
+        q, k, v = [t.clone().requires_grad_(True) for t in (q0, k0, v0)]
+        o = flex(q, k, v, block_mask=block_mask, scale=head_dim ** -0.5, kernel_options=kernel_options)
+        return [o.detach()] + list(torch.autograd.grad(o, (q, k, v), g))
+
+    onboard = (mask.reshape(batch, 1, seq, 1) > 0.5)
+    for a, b in zip(run(opts), run(None)):
+        assert torch.isfinite(a).all()
+        # Off-board query rows are garbage by design; compare on-board rows.
+        assert _rel(torch.where(onboard, a, 0), torch.where(onboard, b, 0)) < 2e-3
+
+
 @pytest.mark.parametrize("model_kind,batch,per_block", [
     ("b10c384h6nbttflrs-fson-silu", 128, True),
     ("b10c384h6nbttflrs-fson-silu", 128, False),

@@ -35,6 +35,8 @@ to the plain path otherwise. The math matches apply_learnable_rotary_emb (interl
 angle = fx*x + fy*y).
 """
 
+from typing import Optional
+
 import torch
 import triton
 import triton.language as tl
@@ -42,13 +44,15 @@ import triton.language as tl
 
 @triton.jit
 def _rope_qkv_fwd_kernel(
-    QKV, FREQS, Q_OUT, K_OUT, V_OUT,
-    S, W,
+    QKV, FREQS, Q_OUT, K_OUT, V_OUT, QN2, KN2,
+    S, W, NB,
     H: tl.constexpr, D: tl.constexpr, DV: tl.constexpr,
-    BLOCK_S: tl.constexpr,
+    BLOCK_S: tl.constexpr, HAS_NORMS: tl.constexpr,
 ):
     # QKV: (B, S, C) contiguous, C = 2*H*D + H*DV, columns [q | k | v]. FREQS: (H, P, 2) fp32.
     # Q_OUT, K_OUT: (B, H, S, D) contiguous; V_OUT: (B, H, S, DV) contiguous.
+    # With HAS_NORMS, QN2, KN2: (NB, H, S) fp32 receive the squared norms of the output Q and K rows
+    # of the first NB batch items.
     P: tl.constexpr = D // 2
     C: tl.constexpr = 2 * H * D + H * DV
     h = tl.program_id(0)
@@ -80,11 +84,15 @@ def _rope_qkv_fwd_kernel(
     x0, x1 = tl.split(tl.reshape(x, (BLOCK_S, P, 2)))
     y = tl.reshape(tl.join(x0 * c - x1 * sn, x0 * sn + x1 * c), (BLOCK_S, D))
     tl.store(Q_OUT + o_base * D + o_off, y.to(Q_OUT.dtype.element_ty), mask=mask_sd)
+    if HAS_NORMS:
+        tl.store(QN2 + (b * H + h) * S + offs_s, tl.sum(y * y, axis=1), mask=mask_s & (b < NB))
 
     x = tl.load(x_base + H * D + h * D + x_off, mask=mask_sd, other=0.0).to(tl.float32)
     x0, x1 = tl.split(tl.reshape(x, (BLOCK_S, P, 2)))
     y = tl.reshape(tl.join(x0 * c - x1 * sn, x0 * sn + x1 * c), (BLOCK_S, D))
     tl.store(K_OUT + o_base * D + o_off, y.to(K_OUT.dtype.element_ty), mask=mask_sd)
+    if HAS_NORMS:
+        tl.store(KN2 + (b * H + h) * S + offs_s, tl.sum(y * y, axis=1), mask=mask_s & (b < NB))
 
     v = tl.load(x_base + 2 * H * D + h * DV + offs_s[:, None] * C + offs_dv[None, :], mask=mask_sv, other=0.0)
     tl.store(V_OUT + o_base * DV + offs_s[:, None] * DV + offs_dv[None, :], v, mask=mask_sv)
@@ -92,14 +100,16 @@ def _rope_qkv_fwd_kernel(
 
 @triton.jit
 def _rope_qkv_bwd_kernel(
-    GQ, GK, GV, QKV, FREQS, GRAD_QKV, PARTIALS,
-    B, S, W, num_s_blocks,
+    GQ, GK, GV, QKV, FREQS, GRAD_QKV, PARTIALS, GQN2, GKN2,
+    B, S, W, num_s_blocks, NB,
     gq_sb, gq_sh, gq_ss,
     gk_sb, gk_sh, gk_ss,
     gv_sb, gv_sh, gv_ss,
     H: tl.constexpr, D: tl.constexpr, DV: tl.constexpr,
-    BLOCK_S: tl.constexpr, BLOCK_B: tl.constexpr,
+    BLOCK_S: tl.constexpr, BLOCK_B: tl.constexpr, HAS_NORMS: tl.constexpr,
 ):
+    # With HAS_NORMS, GQN2, GKN2: (NB, H, S) fp32 gradients with respect to the squared output norms
+    # written by the forward kernel. Their contribution 2 * gn * y is added to the output gradient.
     # GQ, GK: (B, H, S, D) and GV: (B, H, S, DV), with arbitrary (b, h, s) strides and unit d stride.
     # QKV, GRAD_QKV: (B, S, C) contiguous with C = 2*H*D + H*DV, columns [q | k | v].
     # FREQS: (H, P, 2) fp32 with P = D // 2. PARTIALS: (num_b_chunks * num_s_blocks, H, P, 2) fp32,
@@ -151,9 +161,15 @@ def _rope_qkv_bwd_kernel(
         x = tl.load(x_base + h * D + x_off, mask=m_sd, other=0.0).to(tl.float32)
         g0, g1 = tl.split(tl.reshape(g, (BLOCK_S, P, 2)))
         x0, x1 = tl.split(tl.reshape(x, (BLOCK_S, P, 2)))
+        r0 = x0 * c - x1 * sn
+        r1 = x0 * sn + x1 * c
+        if HAS_NORMS:
+            gn = tl.load(GQN2 + (b * H + h) * S + offs_s, mask=mask_s & valid & (b < NB), other=0.0)
+            g0 += 2.0 * gn[:, None] * r0
+            g1 += 2.0 * gn[:, None] * r1
         gx0 = g0 * c + g1 * sn
         gx1 = g1 * c - g0 * sn
-        dtheta += g1 * (x0 * c - x1 * sn) - g0 * (x0 * sn + x1 * c)
+        dtheta += g1 * r0 - g0 * r1
         gx = tl.reshape(tl.join(gx0, gx1), (BLOCK_S, D))
         tl.store(o_base + h * D + x_off, gx.to(GRAD_QKV.dtype.element_ty), mask=m_sd)
 
@@ -162,9 +178,15 @@ def _rope_qkv_bwd_kernel(
         x = tl.load(x_base + H * D + h * D + x_off, mask=m_sd, other=0.0).to(tl.float32)
         g0, g1 = tl.split(tl.reshape(g, (BLOCK_S, P, 2)))
         x0, x1 = tl.split(tl.reshape(x, (BLOCK_S, P, 2)))
+        r0 = x0 * c - x1 * sn
+        r1 = x0 * sn + x1 * c
+        if HAS_NORMS:
+            gn = tl.load(GKN2 + (b * H + h) * S + offs_s, mask=mask_s & valid & (b < NB), other=0.0)
+            g0 += 2.0 * gn[:, None] * r0
+            g1 += 2.0 * gn[:, None] * r1
         gx0 = g0 * c + g1 * sn
         gx1 = g1 * c - g0 * sn
-        dtheta += g1 * (x0 * c - x1 * sn) - g0 * (x0 * sn + x1 * c)
+        dtheta += g1 * r0 - g0 * r1
         gx = tl.reshape(tl.join(gx0, gx1), (BLOCK_S, D))
         tl.store(o_base + H * D + h * D + x_off, gx.to(GRAD_QKV.dtype.element_ty), mask=m_sd)
 
@@ -189,6 +211,27 @@ _BWD_CONFIG = dict(BLOCK_S=32, BLOCK_B=2, num_warps=4, num_stages=2)
 _QKN_BWD_CONFIG = dict(BLOCK_S=32, BLOCK_B=4, num_warps=4, num_stages=2)
 
 
+def _empty_norms(qkv, norm_batch, num_heads, seq_len):
+    assert 0 <= norm_batch <= qkv.shape[0]
+    shape = (norm_batch, num_heads, seq_len)
+    return (torch.empty(shape, dtype=torch.float32, device=qkv.device),
+            torch.empty(shape, dtype=torch.float32, device=qkv.device))
+
+
+def _norm_grads(gqn2, gkn2, num_heads, seq_len):
+    """Gradients with respect to the squared-norm outputs as contiguous fp32 tensors of equal shape, and
+    their batch size (0 when there are none). A missing one of the two is taken as zero."""
+    if gqn2 is None and gkn2 is None:
+        return None, None, 0
+    ref = gqn2 if gqn2 is not None else gkn2
+    gqn2 = torch.zeros_like(ref) if gqn2 is None else gqn2
+    gkn2 = torch.zeros_like(ref) if gkn2 is None else gkn2
+    assert gqn2.shape == gkn2.shape and gqn2.shape[1:] == (num_heads, seq_len)
+    gqn2 = gqn2.to(torch.float32).contiguous()
+    gkn2 = gkn2.to(torch.float32).contiguous()
+    return gqn2, gkn2, gqn2.shape[0]
+
+
 def _check_dims(num_heads, head_dim, v_head_dim, freqs):
     assert head_dim % 2 == 0 and (head_dim & (head_dim - 1)) == 0, "head dim must be a power of two"
     assert (v_head_dim & (v_head_dim - 1)) == 0, "value head dim must be a power of two"
@@ -206,7 +249,7 @@ def _check_int32_addressable(t, padded_sizes):
     assert max_offset < 2**31, f"tensor of shape {tuple(t.shape)} too large for int32 kernel indexing"
 
 
-def _fwd_impl(qkv, freqs, pos_len, num_heads, head_dim, v_head_dim):
+def _fwd_impl(qkv, freqs, pos_len, num_heads, head_dim, v_head_dim, norm_batch):
     batch_size, seq_len, total_channels = qkv.shape
     assert total_channels == 2 * num_heads * head_dim + num_heads * v_head_dim
     _check_dims(num_heads, head_dim, v_head_dim, freqs)
@@ -216,18 +259,20 @@ def _fwd_impl(qkv, freqs, pos_len, num_heads, head_dim, v_head_dim):
     q_out = torch.empty((batch_size, num_heads, seq_len, head_dim), dtype=qkv.dtype, device=qkv.device)
     k_out = torch.empty_like(q_out)
     v_out = torch.empty((batch_size, num_heads, seq_len, v_head_dim), dtype=qkv.dtype, device=qkv.device)
+    qn2, kn2 = _empty_norms(qkv, norm_batch, num_heads, seq_len)
     cfg = _FWD_CONFIG
     grid = (num_heads, triton.cdiv(seq_len, cfg["BLOCK_S"]), batch_size)
     _rope_qkv_fwd_kernel[grid](
-        qkv, freqs32, q_out, k_out, v_out,
-        seq_len, pos_len,
+        qkv, freqs32, q_out, k_out, v_out, qn2 if norm_batch > 0 else q_out, kn2 if norm_batch > 0 else q_out,
+        seq_len, pos_len, norm_batch,
         H=num_heads, D=head_dim, DV=v_head_dim,
-        BLOCK_S=cfg["BLOCK_S"], num_warps=cfg["num_warps"], num_stages=cfg["num_stages"],
+        BLOCK_S=cfg["BLOCK_S"], HAS_NORMS=norm_batch > 0,
+        num_warps=cfg["num_warps"], num_stages=cfg["num_stages"],
     )
-    return q_out, k_out, v_out
+    return q_out, k_out, v_out, qn2, kn2
 
 
-def _bwd_impl(gq, gk, gv, qkv, freqs, pos_len, num_heads, head_dim, v_head_dim):
+def _bwd_impl(gq, gk, gv, gqn2, gkn2, qkv, freqs, pos_len, num_heads, head_dim, v_head_dim):
     batch_size, seq_len, total_channels = qkv.shape
     assert total_channels == 2 * num_heads * head_dim + num_heads * v_head_dim
     _check_dims(num_heads, head_dim, v_head_dim, freqs)
@@ -256,15 +301,16 @@ def _bwd_impl(gq, gk, gv, qkv, freqs, pos_len, num_heads, head_dim, v_head_dim):
     partials = torch.empty(
         (num_b_chunks * num_s_blocks, num_heads, head_dim // 2, 2), dtype=torch.float32, device=qkv.device
     )
+    gqn2, gkn2, norm_batch = _norm_grads(gqn2, gkn2, num_heads, seq_len)
     grid = (num_heads, num_s_blocks, num_b_chunks)
     _rope_qkv_bwd_kernel[grid](
-        gq, gk, gv, qkv, freqs32, grad_qkv, partials,
-        batch_size, seq_len, pos_len, num_s_blocks,
+        gq, gk, gv, qkv, freqs32, grad_qkv, partials, gqn2 if norm_batch > 0 else partials, gkn2 if norm_batch > 0 else partials,
+        batch_size, seq_len, pos_len, num_s_blocks, norm_batch,
         gq.stride(0), gq.stride(1), gq.stride(2),
         gk.stride(0), gk.stride(1), gk.stride(2),
         gv.stride(0), gv.stride(1), gv.stride(2),
         H=num_heads, D=head_dim, DV=v_head_dim,
-        BLOCK_S=cfg["BLOCK_S"], BLOCK_B=cfg["BLOCK_B"],
+        BLOCK_S=cfg["BLOCK_S"], BLOCK_B=cfg["BLOCK_B"], HAS_NORMS=norm_batch > 0,
         num_warps=cfg["num_warps"], num_stages=cfg["num_stages"],
     )
     grad_freqs = partials.sum(dim=0).to(freqs.dtype)
@@ -273,14 +319,14 @@ def _bwd_impl(gq, gk, gv, qkv, freqs, pos_len, num_heads, head_dim, v_head_dim):
 
 @torch.library.custom_op("katago::rope_qkv_backward", mutates_args=())
 def rope_qkv_backward(
-    gq: torch.Tensor, gk: torch.Tensor, gv: torch.Tensor, qkv: torch.Tensor, freqs: torch.Tensor,
-    pos_len: int, num_heads: int, head_dim: int, v_head_dim: int,
+    gq: torch.Tensor, gk: torch.Tensor, gv: torch.Tensor, gqn2: Optional[torch.Tensor], gkn2: Optional[torch.Tensor],
+    qkv: torch.Tensor, freqs: torch.Tensor, pos_len: int, num_heads: int, head_dim: int, v_head_dim: int,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    return _bwd_impl(gq, gk, gv, qkv, freqs, pos_len, num_heads, head_dim, v_head_dim)
+    return _bwd_impl(gq, gk, gv, gqn2, gkn2, qkv, freqs, pos_len, num_heads, head_dim, v_head_dim)
 
 
 @rope_qkv_backward.register_fake
-def _(gq, gk, gv, qkv, freqs, pos_len, num_heads, head_dim, v_head_dim):
+def _(gq, gk, gv, gqn2, gkn2, qkv, freqs, pos_len, num_heads, head_dim, v_head_dim):
     # The real op always returns a contiguous gradient (it copies a non-contiguous qkv first).
     return torch.empty_like(qkv, memory_format=torch.contiguous_format), torch.empty_like(freqs)
 
@@ -288,19 +334,21 @@ def _(gq, gk, gv, qkv, freqs, pos_len, num_heads, head_dim, v_head_dim):
 @torch.library.custom_op("katago::rope_qkv_forward", mutates_args=())
 def rope_qkv_forward(
     qkv: torch.Tensor, freqs: torch.Tensor, pos_len: int, num_heads: int, head_dim: int, v_head_dim: int,
-) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-    return _fwd_impl(qkv, freqs, pos_len, num_heads, head_dim, v_head_dim)
+    norm_batch: int,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    return _fwd_impl(qkv, freqs, pos_len, num_heads, head_dim, v_head_dim, norm_batch)
 
 
 @rope_qkv_forward.register_fake
-def _(qkv, freqs, pos_len, num_heads, head_dim, v_head_dim):
+def _(qkv, freqs, pos_len, num_heads, head_dim, v_head_dim, norm_batch):
     batch_size, seq_len, _ = qkv.shape
     q = qkv.new_empty((batch_size, num_heads, seq_len, head_dim))
-    return q, torch.empty_like(q), qkv.new_empty((batch_size, num_heads, seq_len, v_head_dim))
+    n2 = qkv.new_empty((norm_batch, num_heads, seq_len), dtype=torch.float32)
+    return q, torch.empty_like(q), qkv.new_empty((batch_size, num_heads, seq_len, v_head_dim)), n2, torch.empty_like(n2)
 
 
 def _setup_context(ctx, inputs, output):
-    qkv, freqs, pos_len, num_heads, head_dim, v_head_dim = inputs
+    qkv, freqs, pos_len, num_heads, head_dim, v_head_dim, norm_batch = inputs
     ctx.save_for_backward(qkv, freqs)
     ctx.pos_len = pos_len
     ctx.num_heads = num_heads
@@ -308,23 +356,29 @@ def _setup_context(ctx, inputs, output):
     ctx.v_head_dim = v_head_dim
 
 
-def _backward(ctx, gq, gk, gv):
+def _backward(ctx, gq, gk, gv, gqn2, gkn2):
     qkv, freqs = ctx.saved_tensors
     grad_qkv, grad_freqs = rope_qkv_backward(
-        gq, gk, gv, qkv, freqs, ctx.pos_len, ctx.num_heads, ctx.head_dim, ctx.v_head_dim,
+        gq, gk, gv, gqn2, gkn2, qkv, freqs, ctx.pos_len, ctx.num_heads, ctx.head_dim, ctx.v_head_dim,
     )
-    return grad_qkv, grad_freqs, None, None, None, None
+    return grad_qkv, grad_freqs, None, None, None, None, None
 
 
 rope_qkv_forward.register_autograd(_backward, setup_context=_setup_context)
 
 
-def learnable_rope_qkv(qkv, freqs, pos_len, num_heads, head_dim, v_head_dim):
+def learnable_rope_qkv(qkv, freqs, pos_len, num_heads, head_dim, v_head_dim, norm_batch=0):
     """qkv: (B, S, 2*H*D + H*DV) packed [q | k | v] projection; freqs: (H, D//2, 2).
 
-    Returns (q_rot, k_rot, v), each dense (B, H, S, head dim), ready for attention.
+    Returns (q_rot, k_rot, v), each dense (B, H, S, head dim), ready for attention. With norm_batch > 0,
+    also returns the squared norms of the q_rot and k_rot rows of the first norm_batch batch items, each
+    (norm_batch, H, S) fp32, computed in fp32 before rounding and differentiable (for the attention
+    logit penalty, see TransformerAttentionBlock).
     """
-    return rope_qkv_forward(qkv, freqs, pos_len, num_heads, head_dim, v_head_dim)
+    q, k, v, qn2, kn2 = rope_qkv_forward(qkv, freqs, pos_len, num_heads, head_dim, v_head_dim, norm_batch)
+    if norm_batch > 0:
+        return q, k, v, qn2, kn2
+    return q, k, v
 
 
 # ---- RoPE with query-key norm folded in --------------------------------------------------------
@@ -345,12 +399,13 @@ def learnable_rope_qkv(qkv, freqs, pos_len, num_heads, head_dim, v_head_dim):
 
 @triton.jit
 def _rope_qkn_fwd_kernel(
-    QKV, FREQS, QW, KW, Q_OUT, K_OUT, V_OUT,
-    S, W, EPS,
+    QKV, FREQS, QW, KW, Q_OUT, K_OUT, V_OUT, QN2, KN2,
+    S, W, EPS, NB,
     H: tl.constexpr, D: tl.constexpr, DV: tl.constexpr,
-    BLOCK_S: tl.constexpr,
+    BLOCK_S: tl.constexpr, HAS_NORMS: tl.constexpr,
 ):
-    # As _rope_qkv_fwd_kernel, plus QW, KW: (D,) fp32 RMSNorm weights for Q and K.
+    # As _rope_qkv_fwd_kernel (including QN2, KN2, NB, HAS_NORMS), plus QW, KW: (D,) fp32 RMSNorm
+    # weights for Q and K.
     P: tl.constexpr = D // 2
     C: tl.constexpr = 2 * H * D + H * DV
     h = tl.program_id(0)
@@ -386,6 +441,8 @@ def _rope_qkn_fwd_kernel(
     y = tl.reshape(tl.join(x0 * c - x1 * sn, x0 * sn + x1 * c), (BLOCK_S, D))
     y = y * n[:, None] * qw[None, :]
     tl.store(Q_OUT + o_base * D + o_off, y.to(Q_OUT.dtype.element_ty), mask=mask_sd)
+    if HAS_NORMS:
+        tl.store(QN2 + (b * H + h) * S + offs_s, tl.sum(y * y, axis=1), mask=mask_s & (b < NB))
 
     x = tl.load(x_base + H * D + h * D + x_off, mask=mask_sd, other=0.0).to(tl.float32)
     n = tl.rsqrt(tl.sum(x * x, axis=1) / D + EPS)
@@ -393,6 +450,8 @@ def _rope_qkn_fwd_kernel(
     y = tl.reshape(tl.join(x0 * c - x1 * sn, x0 * sn + x1 * c), (BLOCK_S, D))
     y = y * n[:, None] * kw[None, :]
     tl.store(K_OUT + o_base * D + o_off, y.to(K_OUT.dtype.element_ty), mask=mask_sd)
+    if HAS_NORMS:
+        tl.store(KN2 + (b * H + h) * S + offs_s, tl.sum(y * y, axis=1), mask=mask_s & (b < NB))
 
     v = tl.load(x_base + 2 * H * D + h * DV + offs_s[:, None] * C + offs_dv[None, :], mask=mask_sv, other=0.0)
     tl.store(V_OUT + o_base * DV + offs_s[:, None] * DV + offs_dv[None, :], v, mask=mask_sv)
@@ -400,13 +459,13 @@ def _rope_qkn_fwd_kernel(
 
 @triton.jit
 def _rope_qkn_bwd_kernel(
-    GQ, GK, GV, QKV, FREQS, QW, KW, GRAD_QKV, PARTIALS, PARTIALS_W,
-    B, S, W, num_s_blocks, EPS,
+    GQ, GK, GV, QKV, FREQS, QW, KW, GRAD_QKV, PARTIALS, PARTIALS_W, GQN2, GKN2,
+    B, S, W, num_s_blocks, EPS, NB,
     gq_sb, gq_sh, gq_ss,
     gk_sb, gk_sh, gk_ss,
     gv_sb, gv_sh, gv_ss,
     H: tl.constexpr, D: tl.constexpr, DV: tl.constexpr,
-    BLOCK_S: tl.constexpr, BLOCK_B: tl.constexpr,
+    BLOCK_S: tl.constexpr, BLOCK_B: tl.constexpr, HAS_NORMS: tl.constexpr,
 ):
     # As _rope_qkv_bwd_kernel, with GQ and GK the gradients with respect to the normalized,
     # rotated Q and K. PARTIALS_W: (num_b_chunks * num_s_blocks * H, 2, D) fp32, one slot per
@@ -463,6 +522,10 @@ def _rope_qkn_bwd_kernel(
         x0, x1 = tl.split(tl.reshape(x, (BLOCK_S, P, 2)))
         r0 = x0 * c - x1 * sn
         r1 = x0 * sn + x1 * c
+        if HAS_NORMS:
+            # Gradient of the squared output norms, added to the output gradient: 2 * gn * y.
+            gn = tl.load(GQN2 + (b * H + h) * S + offs_s, mask=mask_s & valid & (b < NB), other=0.0)
+            g += (2.0 * gn * n)[:, None] * tl.reshape(tl.join(r0, r1), (BLOCK_S, D)) * qw[None, :]
         dqw += tl.sum(g * tl.reshape(tl.join(r0, r1), (BLOCK_S, D)) * n[:, None], axis=0)
         g0, g1 = tl.split(tl.reshape(g * qw[None, :], (BLOCK_S, P, 2)))
         coef = n * n * n * (tl.sum(g0 * r0 + g1 * r1, axis=1) / D)
@@ -479,6 +542,10 @@ def _rope_qkn_bwd_kernel(
         x0, x1 = tl.split(tl.reshape(x, (BLOCK_S, P, 2)))
         r0 = x0 * c - x1 * sn
         r1 = x0 * sn + x1 * c
+        if HAS_NORMS:
+            # Gradient of the squared output norms, added to the output gradient: 2 * gn * y.
+            gn = tl.load(GKN2 + (b * H + h) * S + offs_s, mask=mask_s & valid & (b < NB), other=0.0)
+            g += (2.0 * gn * n)[:, None] * tl.reshape(tl.join(r0, r1), (BLOCK_S, D)) * kw[None, :]
         dkw += tl.sum(g * tl.reshape(tl.join(r0, r1), (BLOCK_S, D)) * n[:, None], axis=0)
         g0, g1 = tl.split(tl.reshape(g * kw[None, :], (BLOCK_S, P, 2)))
         coef = n * n * n * (tl.sum(g0 * r0 + g1 * r1, axis=1) / D)
@@ -501,7 +568,7 @@ def _rope_qkn_bwd_kernel(
     tl.store(PARTIALS_W + ((pidx * H + h) * 2 + 1) * D + offs_d, dkw)
 
 
-def _qkn_fwd_impl(qkv, freqs, q_weight, k_weight, eps, pos_len, num_heads, head_dim, v_head_dim):
+def _qkn_fwd_impl(qkv, freqs, q_weight, k_weight, eps, pos_len, num_heads, head_dim, v_head_dim, norm_batch):
     batch_size, seq_len, total_channels = qkv.shape
     assert total_channels == 2 * num_heads * head_dim + num_heads * v_head_dim
     _check_dims(num_heads, head_dim, v_head_dim, freqs)
@@ -514,18 +581,20 @@ def _qkn_fwd_impl(qkv, freqs, q_weight, k_weight, eps, pos_len, num_heads, head_
     q_out = torch.empty((batch_size, num_heads, seq_len, head_dim), dtype=qkv.dtype, device=qkv.device)
     k_out = torch.empty_like(q_out)
     v_out = torch.empty((batch_size, num_heads, seq_len, v_head_dim), dtype=qkv.dtype, device=qkv.device)
+    qn2, kn2 = _empty_norms(qkv, norm_batch, num_heads, seq_len)
     cfg = _FWD_CONFIG
     grid = (num_heads, triton.cdiv(seq_len, cfg["BLOCK_S"]), batch_size)
     _rope_qkn_fwd_kernel[grid](
-        qkv, freqs32, qw32, kw32, q_out, k_out, v_out,
-        seq_len, pos_len, float(eps),
+        qkv, freqs32, qw32, kw32, q_out, k_out, v_out, qn2 if norm_batch > 0 else q_out, kn2 if norm_batch > 0 else q_out,
+        seq_len, pos_len, float(eps), norm_batch,
         H=num_heads, D=head_dim, DV=v_head_dim,
-        BLOCK_S=cfg["BLOCK_S"], num_warps=cfg["num_warps"], num_stages=cfg["num_stages"],
+        BLOCK_S=cfg["BLOCK_S"], HAS_NORMS=norm_batch > 0,
+        num_warps=cfg["num_warps"], num_stages=cfg["num_stages"],
     )
-    return q_out, k_out, v_out
+    return q_out, k_out, v_out, qn2, kn2
 
 
-def _qkn_bwd_impl(gq, gk, gv, qkv, freqs, q_weight, k_weight, eps, pos_len, num_heads, head_dim, v_head_dim):
+def _qkn_bwd_impl(gq, gk, gv, gqn2, gkn2, qkv, freqs, q_weight, k_weight, eps, pos_len, num_heads, head_dim, v_head_dim):
     batch_size, seq_len, total_channels = qkv.shape
     assert total_channels == 2 * num_heads * head_dim + num_heads * v_head_dim
     _check_dims(num_heads, head_dim, v_head_dim, freqs)
@@ -557,15 +626,17 @@ def _qkn_bwd_impl(gq, gk, gv, qkv, freqs, q_weight, k_weight, eps, pos_len, num_
     partials_w = torch.empty(
         (num_b_chunks * num_s_blocks * num_heads, 2, head_dim), dtype=torch.float32, device=qkv.device
     )
+    gqn2, gkn2, norm_batch = _norm_grads(gqn2, gkn2, num_heads, seq_len)
     grid = (num_heads, num_s_blocks, num_b_chunks)
     _rope_qkn_bwd_kernel[grid](
         gq, gk, gv, qkv, freqs32, qw32, kw32, grad_qkv, partials, partials_w,
-        batch_size, seq_len, pos_len, num_s_blocks, float(eps),
+        gqn2 if norm_batch > 0 else partials, gkn2 if norm_batch > 0 else partials,
+        batch_size, seq_len, pos_len, num_s_blocks, float(eps), norm_batch,
         gq.stride(0), gq.stride(1), gq.stride(2),
         gk.stride(0), gk.stride(1), gk.stride(2),
         gv.stride(0), gv.stride(1), gv.stride(2),
         H=num_heads, D=head_dim, DV=v_head_dim,
-        BLOCK_S=cfg["BLOCK_S"], BLOCK_B=cfg["BLOCK_B"],
+        BLOCK_S=cfg["BLOCK_S"], BLOCK_B=cfg["BLOCK_B"], HAS_NORMS=norm_batch > 0,
         num_warps=cfg["num_warps"], num_stages=cfg["num_stages"],
     )
     grad_freqs = partials.sum(dim=0).to(freqs.dtype)
@@ -576,15 +647,15 @@ def _qkn_bwd_impl(gq, gk, gv, qkv, freqs, q_weight, k_weight, eps, pos_len, num_
 
 @torch.library.custom_op("katago::rope_qkn_backward", mutates_args=())
 def rope_qkn_backward(
-    gq: torch.Tensor, gk: torch.Tensor, gv: torch.Tensor, qkv: torch.Tensor, freqs: torch.Tensor,
-    q_weight: torch.Tensor, k_weight: torch.Tensor, eps: float,
+    gq: torch.Tensor, gk: torch.Tensor, gv: torch.Tensor, gqn2: Optional[torch.Tensor], gkn2: Optional[torch.Tensor],
+    qkv: torch.Tensor, freqs: torch.Tensor, q_weight: torch.Tensor, k_weight: torch.Tensor, eps: float,
     pos_len: int, num_heads: int, head_dim: int, v_head_dim: int,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
-    return _qkn_bwd_impl(gq, gk, gv, qkv, freqs, q_weight, k_weight, eps, pos_len, num_heads, head_dim, v_head_dim)
+    return _qkn_bwd_impl(gq, gk, gv, gqn2, gkn2, qkv, freqs, q_weight, k_weight, eps, pos_len, num_heads, head_dim, v_head_dim)
 
 
 @rope_qkn_backward.register_fake
-def _(gq, gk, gv, qkv, freqs, q_weight, k_weight, eps, pos_len, num_heads, head_dim, v_head_dim):
+def _(gq, gk, gv, gqn2, gkn2, qkv, freqs, q_weight, k_weight, eps, pos_len, num_heads, head_dim, v_head_dim):
     return (
         torch.empty_like(qkv, memory_format=torch.contiguous_format), torch.empty_like(freqs),
         torch.empty_like(q_weight), torch.empty_like(k_weight),
@@ -594,20 +665,21 @@ def _(gq, gk, gv, qkv, freqs, q_weight, k_weight, eps, pos_len, num_heads, head_
 @torch.library.custom_op("katago::rope_qkn_forward", mutates_args=())
 def rope_qkn_forward(
     qkv: torch.Tensor, freqs: torch.Tensor, q_weight: torch.Tensor, k_weight: torch.Tensor, eps: float,
-    pos_len: int, num_heads: int, head_dim: int, v_head_dim: int,
-) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-    return _qkn_fwd_impl(qkv, freqs, q_weight, k_weight, eps, pos_len, num_heads, head_dim, v_head_dim)
+    pos_len: int, num_heads: int, head_dim: int, v_head_dim: int, norm_batch: int,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    return _qkn_fwd_impl(qkv, freqs, q_weight, k_weight, eps, pos_len, num_heads, head_dim, v_head_dim, norm_batch)
 
 
 @rope_qkn_forward.register_fake
-def _(qkv, freqs, q_weight, k_weight, eps, pos_len, num_heads, head_dim, v_head_dim):
+def _(qkv, freqs, q_weight, k_weight, eps, pos_len, num_heads, head_dim, v_head_dim, norm_batch):
     batch_size, seq_len, _ = qkv.shape
     q = qkv.new_empty((batch_size, num_heads, seq_len, head_dim))
-    return q, torch.empty_like(q), qkv.new_empty((batch_size, num_heads, seq_len, v_head_dim))
+    n2 = qkv.new_empty((norm_batch, num_heads, seq_len), dtype=torch.float32)
+    return q, torch.empty_like(q), qkv.new_empty((batch_size, num_heads, seq_len, v_head_dim)), n2, torch.empty_like(n2)
 
 
 def _qkn_setup_context(ctx, inputs, output):
-    qkv, freqs, q_weight, k_weight, eps, pos_len, num_heads, head_dim, v_head_dim = inputs
+    qkv, freqs, q_weight, k_weight, eps, pos_len, num_heads, head_dim, v_head_dim, norm_batch = inputs
     ctx.save_for_backward(qkv, freqs, q_weight, k_weight)
     ctx.eps = eps
     ctx.pos_len = pos_len
@@ -616,19 +688,23 @@ def _qkn_setup_context(ctx, inputs, output):
     ctx.v_head_dim = v_head_dim
 
 
-def _qkn_backward(ctx, gq, gk, gv):
+def _qkn_backward(ctx, gq, gk, gv, gqn2, gkn2):
     qkv, freqs, q_weight, k_weight = ctx.saved_tensors
     grad_qkv, grad_freqs, grad_qw, grad_kw = rope_qkn_backward(
-        gq, gk, gv, qkv, freqs, q_weight, k_weight, ctx.eps,
+        gq, gk, gv, gqn2, gkn2, qkv, freqs, q_weight, k_weight, ctx.eps,
         ctx.pos_len, ctx.num_heads, ctx.head_dim, ctx.v_head_dim,
     )
-    return grad_qkv, grad_freqs, grad_qw, grad_kw, None, None, None, None, None
+    return grad_qkv, grad_freqs, grad_qw, grad_kw, None, None, None, None, None, None
 
 
 rope_qkn_forward.register_autograd(_qkn_backward, setup_context=_qkn_setup_context)
 
 
-def learnable_rope_qkn(qkv, freqs, q_weight, k_weight, eps, pos_len, num_heads, head_dim, v_head_dim):
-    """As learnable_rope_qkv, with an RMSNorm over the head dimension (weights q_weight, k_weight
-    of shape (head_dim,), epsilon eps) applied to the rotated Q and K inside the same kernels."""
-    return rope_qkn_forward(qkv, freqs, q_weight, k_weight, eps, pos_len, num_heads, head_dim, v_head_dim)
+def learnable_rope_qkn(qkv, freqs, q_weight, k_weight, eps, pos_len, num_heads, head_dim, v_head_dim, norm_batch=0):
+    """As learnable_rope_qkv (including norm_batch), with an RMSNorm over the head dimension (weights
+    q_weight, k_weight of shape (head_dim,), epsilon eps) applied to the rotated Q and K inside the same
+    kernels. The squared norms are those of the normalized outputs."""
+    q, k, v, qn2, kn2 = rope_qkn_forward(qkv, freqs, q_weight, k_weight, eps, pos_len, num_heads, head_dim, v_head_dim, norm_batch)
+    if norm_batch > 0:
+        return q, k, v, qn2, kn2
+    return q, k, v

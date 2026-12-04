@@ -42,6 +42,11 @@ FUSED_ROPE_BACKWARD = env_flag("KATAGO_FUSED_ROPE_BACKWARD", default=True)
 # With attention_qk_norm and the fused RoPE kernels above, also apply the query-key RMSNorm inside
 # the RoPE forward/backward kernels (katago.train.fused_rope.learnable_rope_qkn).
 FUSED_QK_NORM = env_flag("KATAGO_FUSED_QK_NORM", default=True)
+# With the attention logit penalty and the fused RoPE kernels, have those kernels also compute the
+# squared Q/K row norms the penalty uses and add the penalty's gradient in their backward pass. This
+# replaces an extra pass over the full Q and K gradients in every attention layer. The norms are
+# computed in fp32 before rounding Q and K to the autocast dtype, so they differ at rounding level.
+FUSED_ROPE_PENALTY_NORMS = env_flag("KATAGO_FUSED_ROPE_PENALTY_NORMS", default=True)
 
 EXTRA_SCORE_DISTR_RADIUS = 60
 
@@ -1388,6 +1393,36 @@ def get_flex_attention_fn():
     return _flex_attention_compiled
 
 
+# Flex attention launch options for query and value head dim 32, the attention shape of every current
+# KataGo transformer. Flex's built-in defaults (torch/_inductor/heuristics/template/triton.py) have no
+# forward entry for head dim 32 and use 64x64 backward tiles on Hopper. These tiles were faster than
+# the defaults on Hopper, Blackwell and Ampere GPUs and no slower on Ada, at 6 to 12 heads; most of the
+# gain is on Hopper.
+#
+# BLOCKS_ARE_CONTIGUOUS lets the kernels step through key blocks by index arithmetic instead of
+# loading each block index. It requires that for every query block, the key blocks of each kind
+# (fully on-board, partially on-board) form one contiguous run. That holds for the masks from
+# build_flex_attention_block_mask: the board is a rectangle in the top-left corner of the
+# pos_len x pos_len grid and the block size (128) exceeds pos_len, so the blocks containing on-board
+# keys are a prefix of the sequence, and only full-width boards have fully on-board blocks, which then
+# are also a prefix. A mask with any other key pattern must not use these options.
+FLEX_KERNEL_OPTIONS = env_flag("KATAGO_FLEX_KERNEL_OPTIONS", default=True)
+_FLEX_HEAD_DIM_32_KERNEL_OPTIONS = {
+    "fwd_BLOCK_M": 128, "fwd_BLOCK_N": 32, "fwd_num_stages": 3, "fwd_num_warps": 4,
+    "bwd_BLOCK_M1": 32, "bwd_BLOCK_N1": 128, "bwd_BLOCK_M2": 128, "bwd_BLOCK_N2": 32,
+    "bwd_num_stages": 3, "bwd_num_warps": 4,
+    "BLOCKS_ARE_CONTIGUOUS": True,
+}
+
+
+def get_flex_kernel_options(q_head_dim, v_head_dim):
+    """kernel_options for flex attention with a build_flex_attention_block_mask mask, or None for
+    flex's defaults."""
+    if FLEX_KERNEL_OPTIONS and q_head_dim == 32 and v_head_dim == 32:
+        return dict(_FLEX_HEAD_DIM_32_KERNEL_OPTIONS)
+    return None
+
+
 def build_flex_attention_block_mask(mask, compile_inner=False):
     """Build a flex-attention BlockMask for the board key-padding mask.
 
@@ -2360,22 +2395,39 @@ class TransformerAttentionBlock(torch.nn.Module):
         )
         qkv_is_bhsd = False
         qk_norm_done = False
+        # With the attention logit penalty active, the fused RoPE kernels can also return the squared
+        # Q and K row norms the penalty needs (see FUSED_ROPE_PENALTY_NORMS). Not with gab/tab, whose
+        # extra query/key channels also enter the penalty.
+        penalty_norm_batch = 0
+        if (
+            use_fused_rope and FUSED_ROPE_PENALTY_NORMS and not (self.use_gab or self.use_tab)
+            and block_shared_data is not None and ATTN_LOGIT_UB in block_shared_data
+        ):
+            penalty_norm_batch = block_shared_data[ATTN_LOGIT_UB]["num_batch_items"]
+        penalty_norms = None
         if self.fused_qkv_proj:
             qkv_weight = torch.cat([self.q_proj.weight, self.k_proj.weight, self.v_proj.weight], dim=0)
             qkv = torch.nn.functional.linear(x_norm, qkv_weight)
             if use_fused_rope and self.use_qk_norm and FUSED_QK_NORM:
                 from .fused_rope import learnable_rope_qkn
-                q, k, v = learnable_rope_qkn(
+                out = learnable_rope_qkn(
                     qkv, self.rope_freqs, self.q_norm.weight, self.k_norm.weight, self.q_norm.eps,
-                    self.pos_len, self.num_heads, self.q_head_dim, self.v_head_dim,
+                    self.pos_len, self.num_heads, self.q_head_dim, self.v_head_dim, norm_batch=penalty_norm_batch,
                 )  # q, k rotated and normalized and v, each (B, H, S, head dim)
+                q, k, v = out[:3]
+                if penalty_norm_batch > 0:
+                    penalty_norms = out[3:]
                 qkv_is_bhsd = True
                 qk_norm_done = True
             elif use_fused_rope:
                 from .fused_rope import learnable_rope_qkv
-                q, k, v = learnable_rope_qkv(
+                out = learnable_rope_qkv(
                     qkv, self.rope_freqs, self.pos_len, self.num_heads, self.q_head_dim, self.v_head_dim,
+                    norm_batch=penalty_norm_batch,
                 )  # q, k rotated and v, each (B, H, S, head dim)
+                q, k, v = out[:3]
+                if penalty_norm_batch > 0:
+                    penalty_norms = out[3:]
                 qkv_is_bhsd = True
             else:
                 q, k, v = torch.split(
@@ -2518,10 +2570,13 @@ class TransformerAttentionBlock(torch.nn.Module):
         if block_shared_data is not None and ATTN_LOGIT_UB in block_shared_data:
             ub_state = block_shared_data[ATTN_LOGIT_UB]
             nb = ub_state["num_batch_items"]
-            qs = q[:nb].float()
-            ks = k[:nb].float()
-            ub_qnorm2 = (qs * qs).sum(dim=-1)  # (B', H, S)
-            ub_knorm2 = (ks * ks).sum(dim=-1)  # (B', H, S)
+            if penalty_norms is not None:
+                ub_qnorm2, ub_knorm2 = penalty_norms  # (B', H, S) each, from the fused RoPE kernels
+            else:
+                qs = q[:nb].float()
+                ks = k[:nb].float()
+                ub_qnorm2 = (qs * qs).sum(dim=-1)  # (B', H, S)
+                ub_knorm2 = (ks * ks).sum(dim=-1)  # (B', H, S)
             # Clamp guards fully-dead heads (q/k projections decayed to exactly zero):
             # sqrt(0) has an infinite derivative, and 0 * inf = NaN in backward even when
             # the hinge is inactive, poisoning every gradient in the model. Below the clamp
@@ -2538,6 +2593,7 @@ class TransformerAttentionBlock(torch.nn.Module):
                 q, k, v,
                 block_mask=flex_block_mask,
                 scale=scale,
+                kernel_options=get_flex_kernel_options(self.q_head_dim, self.v_head_dim),
             )
         elif not wants_attn_weights:
             attn_output = torch.nn.functional.scaled_dot_product_attention(

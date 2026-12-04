@@ -21,6 +21,13 @@ KATAGO_FUSED_QK_NORM (default 1):
   With attention_qk_norm and KATAGO_FUSED_ROPE_BACKWARD, fold the per-head Q/K RMSNorm into the
   fused RoPE Triton kernels (katago/train/fused_rope.py:learnable_rope_qkn), avoiding extra passes
   and saved Q/K activations.
+KATAGO_FLEX_KERNEL_OPTIONS (default 1):
+  For head dim 32, run flex attention with launch options measured faster than flex's built-in
+  defaults (katago/train/model_pytorch.py:get_flex_kernel_options).
+KATAGO_FUSED_ROPE_PENALTY_NORMS (default 1):
+  With the attention logit penalty and KATAGO_FUSED_ROPE_BACKWARD, compute the squared Q/K row norms
+  the penalty uses inside the fused RoPE kernels, and add the penalty's gradient in their backward
+  kernel, instead of an extra pass over the Q and K gradients.
 
 KATAGO_COMPILE_MODE (default "default"):
   torch.compile mode for the model and compiled loss.

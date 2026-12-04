@@ -55,6 +55,7 @@ def main():
     parser.add_argument('-attn-logit-penalty-cap', help='Enable the attention logit bound penalty as in train.py, for benchmarking its overhead (trainloop mode)', type=float, default=None)
     parser.add_argument('-attn-logit-penalty-coeff', help='Coeff for -attn-logit-penalty-cap', type=float, default=1e-3)
     parser.add_argument('-attn-logit-penalty-batch-frac', help='Fraction of the batch to compute the penalty on, as in train.py', type=float, default=1.0)
+    parser.add_argument('-wd-floor-frac', help='trainloop mode with muon or aurora: per-output-channel weight decay floors as in train.py, computed from the freshly initialized weights', type=float, default=None)
     parser.add_argument('-profile-dir', help='trainloop mode: after the timed iterations, run -profile-iters more under torch.profiler, print a kernel summary, and write a chrome trace to this directory (rank 0 only)', type=str, default=None)
     parser.add_argument('-profile-iters', help='Number of iterations to profile with -profile-dir', type=int, default=3)
     args = vars(parser.parse_args())
@@ -428,6 +429,17 @@ def trainloop_worker(rank, world_size, args):
 
     param_groups = build_train_param_groups(raw_model)
     optimizer = make_optimizer(args["optimizer"], param_groups, world_size, args["ns_steps"], args["use_polar_express"])
+    if args["wd_floor_frac"] is not None:
+        if args["optimizer"] not in ("muon", "aurora"):
+            raise ValueError("-wd-floor-frac requires -optimizer muon or aurora")
+        floors = {}
+        for param in raw_model.parameters():
+            if Metrics.is_output_channel_tensor(param):
+                init_rms = math.sqrt(torch.mean(param.float() * param.float()).item())
+                if init_rms > 0.0:
+                    floors[param] = args["wd_floor_frac"] * init_rms * math.sqrt(param[0].numel())
+        optimizer.set_weight_decay_floor_norms(floors)
+        rank0print(f"Weight decay floors set for {len(floors)} weight tensors (frac {args['wd_floor_frac']})")
     use_muonlike = args["optimizer"] in ("muon", "aurora")
 
     metrics_obj = Metrics(world_size, raw_model)
