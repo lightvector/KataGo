@@ -41,6 +41,7 @@ std::vector<std::string> Setup::getBackendPrefixes() {
   prefixes.push_back("trt");
   prefixes.push_back("metal");
   prefixes.push_back("opencl");
+  prefixes.push_back("vulkan");
   prefixes.push_back("rocm");
   prefixes.push_back("eigen");
   prefixes.push_back("onnx");
@@ -113,6 +114,8 @@ vector<NNEvaluator*> Setup::initializeNNEvaluators(
   string backendPrefix = "metal";
   #elif defined(USE_OPENCL_BACKEND)
   string backendPrefix = "opencl";
+  #elif defined(USE_VULKAN_BACKEND)
+  string backendPrefix = "vulkan";
   #elif defined(USE_ROCM_BACKEND)
   string backendPrefix = "rocm";
   #elif defined(USE_EIGEN_BACKEND)

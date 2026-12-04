@@ -1,0 +1,171 @@
+#version 460
+// Scaled dot product attention with the softmax computed on the fly, as in FlashAttention, using VK_NV_cooperative_matrix2
+// for the reductions over rows.
+//
+// Each workgroup handles one head of one board,
+// and each of its subgroups handles ROWS query positions. K and V are staged through shared memory BKV positions at a time,
+// with padding between the rows so that loads of cooperative matrices don't run into memory bank conflicts.
+// Everything is FP16, including the sums. Compared to accumulating in FP32, the errors of the neural net output don't get any
+// larger. The unnormalized weights are relative to the largest one so far, so they are at most 1. They also get scaled down by
+// WEIGHT_SCALE, such that a sum over all positions is never more than 64 times the largest value that gets summed. That's the same
+// headroom that the CUDA backend needs, and that export_model_pytorch.py checks for.
+#extension GL_GOOGLE_include_directive : require
+#define USE_FP16
+#include "common.glsl"
+#include "attention_common.glsl"
+#extension GL_KHR_memory_scope_semantics : require
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_cooperative_matrix : require
+#extension GL_NV_cooperative_matrix2 : require
+
+layout(constant_id = 10) const uint ROWS = 16;
+layout(constant_id = 11) const uint BKV = 64;
+layout(constant_id = 12) const float WEIGHT_SCALE = 0.125;
+
+layout(local_size_x_id = 0) in;
+
+layout(binding = 0) readonly buffer QKVBuf { uvec4 qkv[]; };
+layout(binding = 1) readonly buffer MaskBuf { float mask[]; };
+layout(binding = 2) buffer OutBuf { float16_t outData[]; };
+
+const uint K_ROW_VECS = QD / 8;
+const uint V_ROW_VECS = VD / 8;
+const uint K_VECS = BKV * K_ROW_VECS;
+const uint V_VECS = BKV * V_ROW_VECS;
+const uint K_VECS_EACH = (K_VECS + WG_SIZE - 1) / WG_SIZE;
+const uint V_VECS_EACH = (V_VECS + WG_SIZE - 1) / WG_SIZE;
+const uint K_SHARED_STRIDE = K_ROW_VECS + 1;
+const uint V_SHARED_STRIDE = V_ROW_VECS + 1;
+
+shared uvec4 kPanel[2][BKV * K_SHARED_STRIDE];
+shared uvec4 vPanel[2][BKV * V_SHARED_STRIDE];
+shared float16_t keyBias[2][BKV]; // 0 for real positions, hugely negative for masked ones and for those past the end
+
+#define MAT(T, M, N, USE) coopmat<T, gl_ScopeSubgroup, M, N, USE>
+#define ACCUM(M, N) MAT(float16_t, M, N, gl_MatrixUseAccumulator)
+
+float16_t reduceMax(const in float16_t a, const in float16_t b) { return max(a, b); }
+float16_t reduceAdd(const in float16_t a, const in float16_t b) { return a + b; }
+float16_t elementMax(const in uint r, const in uint c, const in float16_t a, const in float16_t b) { return max(a, b); }
+float16_t elementExp(const in uint r, const in uint c, const in float16_t a) { return exp(a); }
+float16_t elementWeight(const in uint r, const in uint c, const in float16_t a) { return exp(a) * float16_t(WEIGHT_SCALE); }
+uint firstQuery; // index into the mask
+float16_t elementInverseOrZero(const in uint r, const in uint c, const in float16_t a) {
+  return (USE_MASK == 0 || mask[firstQuery + r] != 0.0) && a > float16_t(0.0) ? float16_t(1.0) / a : float16_t(0.0);
+}
+uint curPanel;
+float16_t elementAddKeyBias(const in uint r, const in uint c, const in float16_t a) { return a + keyBias[curPanel][c]; }
+
+void readPanels(uint kStart, uint vStart, uint tile, out uvec4 k[K_VECS_EACH], out uvec4 v[V_VECS_EACH]) {
+  [[unroll]] for(uint i = 0; i < K_VECS_EACH; i++) {
+    uint idx = gl_LocalInvocationIndex + i * WG_SIZE;
+    uint pos = tile * BKV + idx / K_ROW_VECS;
+    k[i] = uvec4(0);
+    if(idx < K_VECS && pos < SEQ)
+      k[i] = qkv[(kStart + pos * QKV_STRIDE) / 8 + idx % K_ROW_VECS];
+  }
+  [[unroll]] for(uint i = 0; i < V_VECS_EACH; i++) {
+    uint idx = gl_LocalInvocationIndex + i * WG_SIZE;
+    uint pos = tile * BKV + idx / V_ROW_VECS;
+    v[i] = uvec4(0);
+    if(idx < V_VECS && pos < SEQ)
+      v[i] = qkv[(vStart + pos * QKV_STRIDE) / 8 + idx % V_ROW_VECS];
+  }
+}
+
+void stagePanels(uint which, uint board, uint tile, uvec4 k[K_VECS_EACH], uvec4 v[V_VECS_EACH]) {
+  [[unroll]] for(uint i = 0; i < K_VECS_EACH; i++) {
+    uint idx = gl_LocalInvocationIndex + i * WG_SIZE;
+    if(idx < K_VECS)
+      kPanel[which][idx / K_ROW_VECS * K_SHARED_STRIDE + idx % K_ROW_VECS] = k[i];
+  }
+  [[unroll]] for(uint i = 0; i < V_VECS_EACH; i++) {
+    uint idx = gl_LocalInvocationIndex + i * WG_SIZE;
+    if(idx < V_VECS)
+      vPanel[which][idx / V_ROW_VECS * V_SHARED_STRIDE + idx % V_ROW_VECS] = v[i];
+  }
+  [[unroll]] for(uint i = gl_LocalInvocationIndex; i < BKV; i += WG_SIZE) {
+    uint pos = tile * BKV + i;
+    bool live = pos < SEQ && (USE_MASK == 0 || mask[board * SEQ + min(pos, SEQ - 1)] != 0.0);
+    keyBias[which][i] = live ? float16_t(0.0) : float16_t(-65504.0);
+  }
+}
+
+void main() {
+  const uint board = gl_WorkGroupID.z;
+  const uint head = gl_WorkGroupID.y;
+  const uint firstRow = (gl_WorkGroupID.x * gl_NumSubgroups + gl_SubgroupID) * ROWS;
+  const uint kStart = getKStart(board, head);
+  const uint vStart = getVStart(board, head);
+  const uint NUM_TILES = (SEQ + BKV - 1) / BKV;
+
+  uvec4 kNext[K_VECS_EACH];
+  uvec4 vNext[V_VECS_EACH];
+  readPanels(kStart, vStart, 0, kNext, vNext);
+
+  MAT(float16_t, ROWS, QD, gl_MatrixUseA) q;
+  {
+    tensorLayoutNV<2, gl_CooperativeMatrixClampModeConstantNV> layoutQ = createTensorLayoutNV(2, gl_CooperativeMatrixClampModeConstantNV);
+    layoutQ = setTensorLayoutDimensionNV(layoutQ, SEQ, QD);
+    layoutQ = setTensorLayoutStrideNV(layoutQ, QKV_STRIDE, 1);
+    coopMatLoadTensorNV(q, qkv, getQStart(board, head) / 8, sliceTensorLayoutNV(layoutQ, firstRow, ROWS, 0, QD));
+    q = q * float16_t(SCORE_SCALE);
+  }
+
+  ACCUM(ROWS, VD) result = ACCUM(ROWS, VD)(0.0);
+  // These hold the same value in all 16 columns
+  ACCUM(ROWS, 16) rowSum = ACCUM(ROWS, 16)(0.0);
+  ACCUM(ROWS, 16) rowMax = ACCUM(ROWS, 16)(-65504.0);
+
+  stagePanels(0, board, 0, kNext, vNext);
+  curPanel = 0;
+  [[dont_unroll]] for(uint tile = 0; tile < NUM_TILES; tile++) {
+    const bool hasNext = tile + 1 < NUM_TILES;
+    if(hasNext)
+      readPanels(kStart, vStart, tile + 1, kNext, vNext);
+    barrier();
+    if(hasNext)
+      stagePanels(1 - curPanel, board, tile + 1, kNext, vNext);
+
+    MAT(float16_t, QD, BKV, gl_MatrixUseB) k;
+    coopMatLoad(k, kPanel[curPanel], 0, K_SHARED_STRIDE, gl_CooperativeMatrixLayoutColumnMajor);
+    ACCUM(ROWS, BKV) scores = coopMatMulAdd(q, k, ACCUM(ROWS, BKV)(0.0));
+    if(USE_MASK != 0 || !hasNext)
+      coopMatPerElementNV(scores, scores, elementAddKeyBias);
+
+    ACCUM(ROWS, 16) tileMax;
+    coopMatReduceNV(tileMax, scores, gl_CooperativeMatrixReduceRowNV, reduceMax);
+    ACCUM(ROWS, 16) newMax;
+    coopMatPerElementNV(newMax, rowMax, elementMax, tileMax);
+    ACCUM(ROWS, 16) alpha;
+    coopMatPerElementNV(alpha, rowMax - newMax, elementExp);
+    rowMax = newMax;
+
+    ACCUM(ROWS, BKV) newMaxWide;
+    coopMatReduceNV(newMaxWide, newMax, gl_CooperativeMatrixReduceRowNV, reduceMax);
+    ACCUM(ROWS, BKV) weights;
+    coopMatPerElementNV(weights, scores - newMaxWide, elementWeight);
+    ACCUM(ROWS, 16) tileSum;
+    coopMatReduceNV(tileSum, weights, gl_CooperativeMatrixReduceRowNV, reduceAdd);
+    rowSum = rowSum * alpha + tileSum;
+
+    MAT(float16_t, BKV, VD, gl_MatrixUseB) v;
+    coopMatLoad(v, vPanel[curPanel], 0, V_SHARED_STRIDE, gl_CooperativeMatrixLayoutRowMajor);
+    ACCUM(ROWS, VD) alphaWide;
+    coopMatReduceNV(alphaWide, alpha, gl_CooperativeMatrixReduceRowNV, reduceMax);
+    result = coopMatMulAdd(MAT(float16_t, ROWS, BKV, gl_MatrixUseA)(weights), v, result * alphaWide);
+    curPanel = 1 - curPanel;
+  }
+
+  firstQuery = board * SEQ + firstRow;
+  coopMatPerElementNV(rowSum, rowSum, elementInverseOrZero);
+  ACCUM(ROWS, VD) inverseSum;
+  coopMatReduceNV(inverseSum, rowSum, gl_CooperativeMatrixReduceRowNV, reduceMax);
+  result = result * inverseSum;
+
+  // Rows past the end of the board are clipped by the layout
+  tensorLayoutNV<2, gl_CooperativeMatrixClampModeConstantNV> layoutOut = createTensorLayoutNV(2, gl_CooperativeMatrixClampModeConstantNV);
+  layoutOut = setTensorLayoutDimensionNV(layoutOut, SEQ, VD);
+  layoutOut = setTensorLayoutStrideNV(layoutOut, OUT_STRIDE, 1);
+  coopMatStoreTensorNV(result, outData, board * SEQ * OUT_STRIDE + head * VD, sliceTensorLayoutNV(layoutOut, firstRow, ROWS, 0, VD));
+}

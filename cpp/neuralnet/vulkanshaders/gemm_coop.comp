@@ -1,0 +1,203 @@
+#version 460
+// D = A * W for a constant matrix W using VK_KHR_cooperative_matrix.
+//
+// Each workgroup computes a BM x BN tile of the output. The A and W panels for BK steps of the inner dimension are staged
+// through shared memory, and every one of the SM*SN subgroups multiplies out its own part of the tile from them. This is the
+// classic structure of a GEMM with tensor cores, as in CUTLASS. W is stored as [N/BN][K][BN].
+//
+// Two details matter a lot on NVIDIA GPUs:
+//  - The panels in shared memory have 16 unused bytes per row. Without this, the rows of a cooperative matrix load would
+//    mostly land in the same memory banks and the loads would serialize, making the whole thing about 1.5x slower.
+//  - The next panels are read from global memory before multiplying with the current ones, to hide the latency.
+//
+// Apart from the steps in gemm_common.glsl this can also fuse the rotary embedding of Q and K: if ROPE_HALF_MATS > 0 then
+// the first NUM_ROPE_HEADS*headDim columns are rotated, where the two elements of each pair are headDim/2 channels apart and
+// headDim = 2*ROPE_HALF_MATS*CN.
+#extension GL_GOOGLE_include_directive : require
+#define USE_FP16
+#include "common.glsl"
+#include "gemm_common.glsl"
+#extension GL_KHR_memory_scope_semantics : require
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_cooperative_matrix : require
+
+layout(constant_id = 0) const uint WG_SIZE = 64; // SM * SN * subgroup size
+// The dimensions of the cooperative matrices are CM x CK times CK x CN
+layout(constant_id = 11) const uint CM = 16;
+layout(constant_id = 12) const uint CN = 16;
+layout(constant_id = 13) const uint CK = 16;
+// Cooperative matrices of the output per subgroup
+layout(constant_id = 14) const uint TM = 4;
+layout(constant_id = 15) const uint TN = 4;
+// Subgroups per workgroup
+layout(constant_id = 16) const uint SM = 1;
+layout(constant_id = 17) const uint SN = 2;
+layout(constant_id = 18) const uint BK = 32;
+layout(constant_id = 19) const uint ROPE_HALF_MATS = 0;
+layout(constant_id = 20) const uint NUM_ROPE_HEADS = 0;
+layout(constant_id = 21) const uint ROPE_TABLE_HEADS = 1;
+
+const uint BM = CM * TM * SM;
+const uint BN = CN * TN * SN;
+
+layout(local_size_x_id = 0) in;
+
+// Everything moves through memory as uvec4, which is 8 halfs
+layout(binding = 0) readonly buffer ABuf { uvec4 aData[]; };
+layout(binding = 1) readonly buffer WBuf { uvec4 wData[]; };
+layout(binding = 2) buffer DBuf { uvec4 dData[]; };
+layout(binding = 3) readonly buffer RowScaleBuf { uvec4 rowScale[]; }; // [row][16], all 16 are the same
+layout(binding = 4) readonly buffer RopeBuf { uvec4 ropeTable[]; }; // [ropeHead or tableHead][xy with CM extra][cos, sin]
+
+const uint A_ROW_VECS = BK / 8;
+const uint B_ROW_VECS = BN / 8;
+const uint A_VECS = BM * A_ROW_VECS;
+const uint B_VECS = BK * B_ROW_VECS;
+const uint A_SHARED_STRIDE = A_ROW_VECS + 1;
+const uint B_SHARED_STRIDE = B_ROW_VECS + 1;
+shared uvec4 aPanel[BM * A_SHARED_STRIDE];
+shared uvec4 bPanel[BK * B_SHARED_STRIDE];
+
+const uint A_VECS_EACH = (A_VECS + WG_SIZE - 1) / WG_SIZE;
+const uint B_VECS_EACH = (B_VECS + WG_SIZE - 1) / WG_SIZE;
+
+#define ACCUM coopmat<float16_t, gl_ScopeSubgroup, CM, CN, gl_MatrixUseAccumulator>
+
+// The next pieces of the panels that this invocation is responsible for
+uvec4 aNext[A_VECS_EACH];
+uvec4 bNext[B_VECS_EACH];
+
+void readPanels(uint k) {
+  [[unroll]] for(uint i = 0; i < A_VECS_EACH; i++) {
+    const uint v = gl_LocalInvocationIndex + i * WG_SIZE;
+    aNext[i] = uvec4(0);
+    if(v < A_VECS) {
+      const uint row = getSourceRow(gl_WorkGroupID.x * BM + v / A_ROW_VECS, k);
+      if(row != NO_ROW)
+        aNext[i] = aData[(row * A_STRIDE + k % A_STRIDE) / 8 + v % A_ROW_VECS];
+    }
+  }
+  [[unroll]] for(uint i = 0; i < B_VECS_EACH; i++) {
+    const uint v = gl_LocalInvocationIndex + i * WG_SIZE;
+    if(v < B_VECS)
+      bNext[i] = wData[(gl_WorkGroupID.y * K_DIM + k) * B_ROW_VECS + v];
+  }
+}
+
+void stagePanels() {
+  [[unroll]] for(uint i = 0; i < A_VECS_EACH; i++) {
+    const uint v = gl_LocalInvocationIndex + i * WG_SIZE;
+    if(v < A_VECS)
+      aPanel[v / A_ROW_VECS * A_SHARED_STRIDE + v % A_ROW_VECS] = aNext[i];
+  }
+  [[unroll]] for(uint i = 0; i < B_VECS_EACH; i++) {
+    const uint v = gl_LocalInvocationIndex + i * WG_SIZE;
+    if(v < B_VECS)
+      bPanel[v / B_ROW_VECS * B_SHARED_STRIDE + v % B_ROW_VECS] = bNext[i];
+  }
+}
+
+void main() {
+  const uint subM = gl_SubgroupID % SM;
+  const uint subN = gl_SubgroupID / SM;
+
+  ACCUM c[TM][TN];
+  [[unroll]] for(uint i = 0; i < TM; i++)
+    [[unroll]] for(uint j = 0; j < TN; j++)
+      c[i][j] = ACCUM(0.0);
+
+  readPanels(0);
+  stagePanels();
+
+  [[dont_unroll]] for(uint k = 0; k < K_DIM; k += BK) {
+    const bool hasNext = k + BK < K_DIM;
+    if(hasNext)
+      readPanels(k + BK);
+    barrier();
+
+    [[unroll]] for(uint kt = 0; kt < BK / CK; kt++) {
+      coopmat<float16_t, gl_ScopeSubgroup, CM, CK, gl_MatrixUseA> a[TM];
+      coopmat<float16_t, gl_ScopeSubgroup, CK, CN, gl_MatrixUseB> b[TN];
+      [[unroll]] for(uint i = 0; i < TM; i++)
+        coopMatLoad(a[i], aPanel, (subM * TM + i) * CM * A_SHARED_STRIDE + kt * CK / 8, A_SHARED_STRIDE, gl_CooperativeMatrixLayoutRowMajor);
+      [[unroll]] for(uint j = 0; j < TN; j++)
+        coopMatLoad(b[j], bPanel, kt * CK * B_SHARED_STRIDE + (subN * TN + j) * CN / 8, B_SHARED_STRIDE, gl_CooperativeMatrixLayoutRowMajor);
+      [[unroll]] for(uint i = 0; i < TM; i++)
+        [[unroll]] for(uint j = 0; j < TN; j++)
+          c[i][j] = coopMatMulAdd(a[i], b[j], c[i][j]);
+    }
+
+    if(hasNext) {
+      barrier();
+      stagePanels();
+    }
+  }
+
+  const uint row0 = gl_WorkGroupID.x * BM + subM * TM * CM;
+  uint col0 = gl_WorkGroupID.y * BN + subN * TN * CN;
+
+  if(FLAG_ROW_SCALE) {
+    [[unroll]] for(uint i = 0; i < TM; i++) {
+      ACCUM scales;
+      coopMatLoad(scales, rowScale, min(row0 + i * CM, p.numRows) * 2, 2, gl_CooperativeMatrixLayoutRowMajor);
+      [[unroll]] for(uint j = 0; j < TN; j++)
+        c[i][j] = c[i][j] * scales;
+    }
+  }
+
+  if(FLAG_SWIGLU) {
+    [[unroll]] for(uint i = 0; i < TM; i++) {
+      [[unroll]] for(uint j = 0; j < TN / 2; j++) {
+        [[unroll]] for(int e = 0; e < c[i][j].length(); e++) {
+          const float16_t x = c[i][j][e];
+          c[i][j][e] = x / (float16_t(1.0) + exp(-x)) * c[i][j + TN / 2][e];
+        }
+      }
+    }
+    col0 /= 2;
+  }
+
+  if(ROPE_HALF_MATS > 0) {
+    const uint headDim = 2 * ROPE_HALF_MATS * CN;
+    [[unroll]] for(uint h = 0; h < TN / (2 * ROPE_HALF_MATS); h++) {
+      const uint head = col0 / headDim + h;
+      if(head < NUM_ROPE_HEADS) {
+        const uint hm = h * 2 * ROPE_HALF_MATS;
+        [[unroll]] for(uint i = 0; i < TM; i++) {
+          const uint xy = (row0 + i * CM) % (X_LEN * Y_LEN);
+          const uint table = ((head % ROPE_TABLE_HEADS) * (X_LEN * Y_LEN + CM) + xy) * headDim / 8;
+          [[unroll]] for(uint j = 0; j < ROPE_HALF_MATS; j++) {
+            // Not in the same declaration, some versions of glslc get the type of the second one wrong then
+            ACCUM cosines;
+            ACCUM sines;
+            coopMatLoad(cosines, ropeTable, table + j * CN / 8, headDim / 8, gl_CooperativeMatrixLayoutRowMajor);
+            coopMatLoad(sines, ropeTable, table + (ROPE_HALF_MATS + j) * CN / 8, headDim / 8, gl_CooperativeMatrixLayoutRowMajor);
+            const ACCUM u = c[i][hm + j];
+            const ACCUM v = c[i][hm + ROPE_HALF_MATS + j];
+            c[i][hm + j] = u * cosines - v * sines;
+            c[i][hm + ROPE_HALF_MATS + j] = v * cosines + u * sines;
+          }
+        }
+      }
+    }
+  }
+
+  // Tensors have room for the rows past the end that the last tile writes
+  [[unroll]] for(uint i = 0; i < TM; i++) {
+    const uint row = row0 + i * CM;
+    if(row < p.numRows) {
+      [[unroll]] for(uint j = 0; j < (FLAG_SWIGLU ? TN / 2 : TN); j++) {
+        const uint col = col0 + j * CN;
+        if(col < D_STRIDE) {
+          const uint offset = (row * D_STRIDE + col) / 8;
+          if(FLAG_ACCUMULATE) {
+            ACCUM residual;
+            coopMatLoad(residual, dData, offset, D_STRIDE / 8, gl_CooperativeMatrixLayoutRowMajor);
+            c[i][j] = c[i][j] + residual;
+          }
+          coopMatStore(c[i][j], dData, offset, D_STRIDE / 8, gl_CooperativeMatrixLayoutRowMajor);
+        }
+      }
+    }
+  }
+}

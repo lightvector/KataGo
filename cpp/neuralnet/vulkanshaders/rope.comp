@@ -1,0 +1,34 @@
+#version 460
+// Applies the rotary position embedding to Q and K in place. The two elements of each pair are HEAD_DIM/2 channels apart.
+#extension GL_GOOGLE_include_directive : require
+#include "common.glsl"
+
+layout(constant_id = 0) const uint STRIDE = 1152;
+layout(constant_id = 1) const uint HEAD_DIM = 32; // including padding, multiple of 8
+layout(constant_id = 2) const uint NUM_HEADS = 24; // heads of Q plus heads of K
+layout(constant_id = 3) const uint TABLE_HEADS = 12;
+layout(constant_id = 4) const uint SEQ = 361;
+layout(constant_id = 5) const uint TABLE_SEQ = 377; // including padding
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(binding = 0) buffer DBuf { REAL4 dData[]; };
+layout(binding = 1) readonly buffer RopeBuf { REAL4 ropeTable[]; }; // [tableHead][TABLE_SEQ][cos, sin]
+
+const uint HALF_VECS = HEAD_DIM / 8;
+
+void main() {
+  const uint head = gl_GlobalInvocationID.x / HALF_VECS;
+  const uint pairs = gl_GlobalInvocationID.x % HALF_VECS;
+  const uint row = gl_GlobalInvocationID.y;
+  if(head >= NUM_HEADS || row >= p.numRows)
+    return;
+  const uint table = ((head % TABLE_HEADS) * TABLE_SEQ + row % SEQ) * 2 * HALF_VECS + pairs;
+  const uint d = row * (STRIDE / 4) + head * 2 * HALF_VECS + pairs;
+  const REAL4 cosines = ropeTable[table];
+  const REAL4 sines = ropeTable[table + HALF_VECS];
+  const REAL4 u = dData[d];
+  const REAL4 v = dData[d + HALF_VECS];
+  dData[d] = u * cosines - v * sines;
+  dData[d + HALF_VECS] = v * cosines + u * sines;
+}

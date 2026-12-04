@@ -267,6 +267,8 @@ string Version::getKataGoVersionFullInfo() {
   out << "Using Metal backend" << endl;
 #elif defined(USE_OPENCL_BACKEND)
   out << "Using OpenCL backend" << endl;
+#elif defined(USE_VULKAN_BACKEND)
+  out << "Using Vulkan backend" << endl;
 #elif defined(USE_ROCM_BACKEND)
   out << "Using ROCm backend" << endl;
 #if defined(HIP_VERSION_MAJOR) && defined(HIP_VERSION_MINOR) && defined(HIP_VERSION_PATCH)
@@ -312,6 +314,8 @@ string Version::getGitRevisionWithBackend() {
   s += "-metal";
 #elif defined(USE_OPENCL_BACKEND)
   s += "-opencl";
+#elif defined(USE_VULKAN_BACKEND)
+  s += "-vulkan";
 #elif defined(USE_EIGEN_BACKEND)
   s += "-eigen";
 #elif defined(USE_ONNX_BACKEND)

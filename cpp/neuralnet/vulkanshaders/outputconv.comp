@@ -1,0 +1,29 @@
+#version 460
+// Convolutions with very few output channels, with FP32 output. Used at the end of the policy and value heads.
+#extension GL_GOOGLE_include_directive : require
+#include "common.glsl"
+#include "gemm_common.glsl"
+
+layout(constant_id = 0) const uint OUT_CHANNELS = 1;
+
+layout(local_size_x = 64) in;
+
+layout(binding = 0) readonly buffer ABuf { REAL4 aData[]; };
+layout(binding = 1) readonly buffer WBuf { vec4 wData[]; }; // [out][K_DIM]
+layout(binding = 2) writeonly buffer DBuf { float dData[]; }; // [row][OUT_CHANNELS]
+
+void main() {
+  const uint row = gl_GlobalInvocationID.x;
+  const uint o = gl_GlobalInvocationID.y;
+  if(row >= p.numRows)
+    return;
+  float sum = 0.0;
+  for(uint part = 0; part < K_DIM; part += A_STRIDE) {
+    const uint src = getSourceRow(row, part);
+    if(src != NO_ROW) {
+      for(uint k = 0; k < A_STRIDE; k += 4)
+        sum += dot(vec4(aData[(src * A_STRIDE + k) / 4]), wData[(o * K_DIM + part + k) / 4]);
+    }
+  }
+  dData[row * OUT_CHANNELS + o] = sum;
+}

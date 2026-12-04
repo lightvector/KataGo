@@ -582,7 +582,7 @@ endif()
 set(BUILD_DISTRIBUTED 0 CACHE BOOL "Build with http support for contributing to distributed training")
 set(USE_BACKEND CACHE STRING "Neural net backend")
 string(TOUPPER "${USE_BACKEND}" USE_BACKEND)
-set_property(CACHE USE_BACKEND PROPERTY STRINGS "" CUDA TENSORRT OPENCL EIGEN METAL ONNX ROCM)
+set_property(CACHE USE_BACKEND PROPERTY STRINGS "" CUDA TENSORRT OPENCL VULKAN EIGEN METAL ONNX ROCM)
 
 set(USE_TCMALLOC 0 CACHE BOOL "Use TCMalloc")
 set(NO_GIT_REVISION 0 CACHE BOOL "Disable embedding the git revision into the compiled exe")
@@ -846,6 +846,63 @@ elseif(USE_BACKEND STREQUAL "OPENCL")
     neuralnet/openclhelpers.cpp
     neuralnet/opencltuner.cpp
     )
+elseif(USE_BACKEND STREQUAL "VULKAN")
+  message(STATUS "-DUSE_BACKEND=VULKAN, using Vulkan backend.")
+  set(NEURALNET_BACKEND_SOURCES
+    neuralnet/vulkanbackend.cpp
+    neuralnet/vulkanhelpers.cpp
+    neuralnet/vulkanshaders.cpp
+    )
+
+  find_program(GLSLC_EXECUTABLE glslc HINTS "$ENV{VULKAN_SDK}/bin" "$ENV{VULKAN_SDK}/Bin")
+  if(NOT GLSLC_EXECUTABLE)
+    message(FATAL_ERROR "${ColorBoldRed}glslc not found, it is needed to compile the shaders. It is part of the Vulkan SDK, and on many Linux distributions also a package called glslc or shaderc.${ColorReset}")
+  endif()
+  set(VULKAN_SHADER_DIR "${CMAKE_CURRENT_SOURCE_DIR}/neuralnet/vulkanshaders")
+  set(VULKAN_SHADER_OUT_DIR "${CMAKE_CURRENT_BINARY_DIR}/vulkanshaders")
+  # No -O, since the optimizer of some versions of glslc crashes on cooperative matrices. Drivers optimize shaders anyways.
+  set(VULKAN_GLSLC_COMMAND ${GLSLC_EXECUTABLE} --target-env=vulkan1.3 -mfmt=c)
+  file(MAKE_DIRECTORY "${VULKAN_SHADER_OUT_DIR}")
+  file(GLOB VULKAN_SHADER_INCLUDES "${VULKAN_SHADER_DIR}/*.glsl")
+  set(VULKAN_SHADER_OUTPUTS "")
+  function(katago_compile_vulkan_shader NAME PRECISION)
+    set(_out "${VULKAN_SHADER_OUT_DIR}/${NAME}_${PRECISION}.inc")
+    set(_define "")
+    if(PRECISION STREQUAL "fp16")
+      set(_define "-DUSE_FP16")
+    endif()
+    add_custom_command(
+      OUTPUT "${_out}"
+      COMMAND ${VULKAN_GLSLC_COMMAND} ${_define} "${VULKAN_SHADER_DIR}/${NAME}.comp" -o "${_out}"
+      DEPENDS "${VULKAN_SHADER_DIR}/${NAME}.comp" ${VULKAN_SHADER_INCLUDES}
+      VERBATIM)
+    set(VULKAN_SHADER_OUTPUTS ${VULKAN_SHADER_OUTPUTS} "${_out}" PARENT_SCOPE)
+  endfunction()
+  foreach(_shader addbias attention convertinput gemm norm outputconv pool rope rowscale)
+    katago_compile_vulkan_shader(${_shader} fp32)
+    katago_compile_vulkan_shader(${_shader} fp16)
+  endforeach()
+  katago_compile_vulkan_shader(matmul fp32)
+  execute_process(
+    COMMAND ${VULKAN_GLSLC_COMMAND} -DUSE_FP16 "${VULKAN_SHADER_DIR}/gemm_coop.comp" -o "${VULKAN_SHADER_OUT_DIR}/test.inc"
+    RESULT_VARIABLE VULKAN_COOPMAT_RESULT
+    ERROR_VARIABLE VULKAN_COOPMAT_ERROR
+    OUTPUT_QUIET)
+  if(NOT VULKAN_COOPMAT_RESULT EQUAL 0)
+    message(FATAL_ERROR "${ColorBoldRed}${GLSLC_EXECUTABLE} can't compile gemm_coop.comp, probably because it is too old to support GL_KHR_cooperative_matrix.${ColorReset}\n${VULKAN_COOPMAT_ERROR}")
+  endif()
+  katago_compile_vulkan_shader(gemm_coop fp16)
+  # Older versions of glslc don't know this extension yet, in which case attention falls back to a slower shader.
+  execute_process(
+    COMMAND ${VULKAN_GLSLC_COMMAND} -DUSE_FP16 "${VULKAN_SHADER_DIR}/attention_coop.comp" -o "${VULKAN_SHADER_OUT_DIR}/test.inc"
+    RESULT_VARIABLE VULKAN_COOPMAT2_RESULT
+    OUTPUT_QUIET ERROR_QUIET)
+  if(VULKAN_COOPMAT2_RESULT EQUAL 0)
+    katago_compile_vulkan_shader(attention_coop fp16)
+  else()
+    message(WARNING "${GLSLC_EXECUTABLE} is too old to support GL_NV_cooperative_matrix2. Transformer nets will be slower on NVIDIA GPUs than with a newer version.")
+  endif()
+  set_source_files_properties(neuralnet/vulkanshaders.cpp PROPERTIES OBJECT_DEPENDS "${VULKAN_SHADER_OUTPUTS}")
 elseif(USE_BACKEND STREQUAL "EIGEN")
   message(STATUS "-DUSE_BACKEND=EIGEN, using Eigen CPU backend.")
   if(NOT USE_AVX2)
@@ -919,7 +976,7 @@ elseif(USE_BACKEND STREQUAL "ROCM")
   )
 
 elseif(USE_BACKEND STREQUAL "")
-  message(WARNING "${ColorBoldRed}WARNING: Using dummy neural net backend, intended for non-neural-net testing only, will fail on any code path requiring a neural net. To use neural net, specify -DUSE_BACKEND=CUDA or -DUSE_BACKEND=TENSORRT or -DUSE_BACKEND=OPENCL or -DUSE_BACKEND=EIGEN or -DUSE_BACKEND=ONNX or -DUSE_BACKEND=ROCM to compile with the respective backend.${ColorReset}")
+  message(WARNING "${ColorBoldRed}WARNING: Using dummy neural net backend, intended for non-neural-net testing only, will fail on any code path requiring a neural net. To use neural net, specify -DUSE_BACKEND=CUDA or -DUSE_BACKEND=TENSORRT or -DUSE_BACKEND=OPENCL or -DUSE_BACKEND=VULKAN or -DUSE_BACKEND=EIGEN or -DUSE_BACKEND=ONNX or -DUSE_BACKEND=ROCM to compile with the respective backend.${ColorReset}")
   set(NEURALNET_BACKEND_SOURCES neuralnet/dummybackend.cpp)
 else()
   message(FATAL_ERROR "Unrecognized backend: " ${USE_BACKEND})
@@ -1258,6 +1315,14 @@ elseif(USE_BACKEND STREQUAL "OPENCL")
     include_directories(${OpenCL_INCLUDE_DIRS})
     link_directories(${OpenCL_LIBRARY})
     target_link_libraries(katago ${OpenCL_LIBRARY})
+  endif()
+elseif(USE_BACKEND STREQUAL "VULKAN")
+  target_compile_definitions(katago PRIVATE USE_VULKAN_BACKEND)
+  find_package(Vulkan REQUIRED)
+  target_include_directories(katago PRIVATE "${VULKAN_SHADER_OUT_DIR}")
+  target_link_libraries(katago Vulkan::Vulkan)
+  if(NOT VULKAN_COOPMAT2_RESULT EQUAL 0)
+    target_compile_definitions(katago PRIVATE VULKAN_NO_COOPMAT2_SHADERS)
   endif()
 # --------------------------- ROCM linking stage ---------------------------
 elseif(USE_BACKEND STREQUAL "ROCM")

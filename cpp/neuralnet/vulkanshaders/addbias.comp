@@ -1,0 +1,26 @@
+#version 460
+// Adds a bias per board and channel to all positions of D
+#extension GL_GOOGLE_include_directive : require
+#include "common.glsl"
+
+layout(constant_id = 0) const uint STRIDE = 384;
+layout(constant_id = 1) const uint NUM_CHANNELS = 384;
+layout(constant_id = 2) const uint SEQ = 361;
+
+layout(local_size_x = 32, local_size_y = 4) in;
+
+layout(binding = 0) readonly buffer BiasBuf { float bias[]; }; // [n][NUM_CHANNELS]
+layout(binding = 1) buffer DBuf { REAL4 dData[]; };
+
+void main() {
+  const uint c = gl_GlobalInvocationID.x;
+  const uint row = gl_GlobalInvocationID.y;
+  if(c * 4 >= NUM_CHANNELS || row >= p.numRows)
+    return;
+  const uint b = row / SEQ * NUM_CHANNELS + c * 4;
+  vec4 v = vec4(0.0);
+  [[unroll]] for(uint i = 0; i < 4; i++)
+    if(c * 4 + i < NUM_CHANNELS)
+      v[i] = bias[b + i];
+  dData[row * (STRIDE / 4) + c] += REAL4(v);
+}

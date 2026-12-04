@@ -1,0 +1,59 @@
+#version 460
+// Global pooling, D is [n][3][NUM_CHANNELS]: The mean, the mean scaled by the board size, and
+//  - for the gpool blocks and the policy head the max
+//  - for the value head the mean scaled by the board size another way
+// Relies on all the masked positions being zero already.
+#extension GL_GOOGLE_include_directive : require
+#include "common.glsl"
+
+layout(constant_id = 0) const uint STRIDE = 384;
+layout(constant_id = 1) const uint NUM_CHANNELS = 384;
+layout(constant_id = 2) const uint SEQ = 361;
+layout(constant_id = 3) const uint VALUE_HEAD = 0;
+layout(constant_id = 4) const uint USE_MASK = 1;
+
+// One workgroup per board and per 4 channels
+layout(local_size_x = 32) in;
+
+layout(binding = 0) readonly buffer ABuf { REAL4 aData[]; };
+layout(binding = 1) readonly buffer MaskBuf { float mask[]; };
+layout(binding = 2) readonly buffer MaskSumBuf { float maskSum[]; };
+layout(binding = 3) writeonly buffer DBuf { float dData[]; };
+
+shared vec4 partialSum[32];
+shared vec4 partialMax[32];
+
+void main() {
+  const uint c = gl_WorkGroupID.x;
+  const uint n = gl_WorkGroupID.y;
+  vec4 sum = vec4(0.0);
+  vec4 largest = vec4(-1.0);
+  for(uint xy = gl_LocalInvocationIndex; xy < SEQ; xy += 32) {
+    const uint row = n * SEQ + xy;
+    const vec4 x = vec4(aData[row * (STRIDE / 4) + c]);
+    sum += x;
+    // No activation function produces anything below -1, so this ignores the masked positions
+    if(VALUE_HEAD == 0)
+      largest = max(largest, USE_MASK != 0 ? x + (mask[row] - 1.0) : x);
+  }
+  partialSum[gl_LocalInvocationIndex] = sum;
+  partialMax[gl_LocalInvocationIndex] = largest;
+  barrier();
+  if(gl_LocalInvocationIndex == 0) {
+    for(uint i = 1; i < 32; i++) {
+      sum += partialSum[i];
+      largest = max(largest, partialMax[i]);
+    }
+    const float area = maskSum[n];
+    const float size = sqrt(area) - 14.0;
+    const vec4 mean = sum / area;
+    const vec4 scaled = mean * size * 0.1;
+    const vec4 third = VALUE_HEAD != 0 ? mean * (size * size * 0.01 - 0.1) : largest;
+    for(uint i = 0; i < 4 && c * 4 + i < NUM_CHANNELS; i++) {
+      const uint d = n * 3 * NUM_CHANNELS + c * 4 + i;
+      dData[d] = mean[i];
+      dData[d + NUM_CHANNELS] = scaled[i];
+      dData[d + 2 * NUM_CHANNELS] = third[i];
+    }
+  }
+}

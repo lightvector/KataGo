@@ -1,0 +1,32 @@
+#version 460
+// D = activate(A * rowScale * scale + bias) * mask, for batch norm, or for RMSNorm with rowScale from rowscale.comp.
+// Can work in place.
+#extension GL_GOOGLE_include_directive : require
+#include "common.glsl"
+
+layout(constant_id = 0) const uint STRIDE = 384;
+layout(constant_id = 1) const uint ACTIVATION = 0;
+layout(constant_id = 2) const uint USE_MASK = 1;
+layout(constant_id = 3) const uint USE_ROW_SCALE = 0;
+
+layout(local_size_x = 32, local_size_y = 4) in;
+
+layout(binding = 0) readonly buffer ABuf { REAL4 aData[]; };
+layout(binding = 1) writeonly buffer DBuf { REAL4 dData[]; };
+layout(binding = 2) readonly buffer ScaleBiasBuf { vec4 scaleBias[]; }; // [c/4][scale, bias]
+layout(binding = 3) readonly buffer MaskBuf { float mask[]; };
+layout(binding = 4) readonly buffer RowScaleBuf { REAL4 rowScale[]; };
+
+void main() {
+  const uint c = gl_GlobalInvocationID.x;
+  const uint row = gl_GlobalInvocationID.y;
+  if(c >= STRIDE / 4 || row >= p.numRows)
+    return;
+  vec4 x = vec4(aData[row * (STRIDE / 4) + c]);
+  if(USE_ROW_SCALE != 0)
+    x *= float(rowScale[row * ROW_SCALE_STRIDE].x);
+  x = activate(ACTIVATION, x * scaleBias[2*c] + scaleBias[2*c + 1]);
+  if(USE_MASK != 0 && mask[row] == 0.0)
+    x = vec4(0.0);
+  dData[row * (STRIDE / 4) + c] = REAL4(x);
+}

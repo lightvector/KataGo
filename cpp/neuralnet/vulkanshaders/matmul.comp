@@ -1,0 +1,26 @@
+#version 460
+// D = activate(A * W + bias) for tensors without spatial dimensions, in FP32
+#extension GL_GOOGLE_include_directive : require
+#include "common.glsl"
+
+layout(constant_id = 0) const uint IN_CHANNELS = 384;
+layout(constant_id = 1) const uint OUT_CHANNELS = 384;
+layout(constant_id = 2) const uint ACTIVATION = 0;
+
+layout(local_size_x = 64) in;
+
+layout(binding = 0) readonly buffer ABuf { float aData[]; };
+layout(binding = 1) readonly buffer WBuf { float wData[]; }; // [out][in]
+layout(binding = 2) readonly buffer BiasBuf { float bias[]; };
+layout(binding = 3) writeonly buffer DBuf { float dData[]; };
+
+void main() {
+  const uint o = gl_GlobalInvocationID.x;
+  const uint n = gl_GlobalInvocationID.y;
+  if(o >= OUT_CHANNELS)
+    return;
+  float sum = bias[o];
+  for(uint i = 0; i < IN_CHANNELS; i++)
+    sum += aData[n * IN_CHANNELS + i] * wData[o * IN_CHANNELS + i];
+  dData[n * OUT_CHANNELS + o] = activate(ACTIVATION, vec4(sum)).x;
+}

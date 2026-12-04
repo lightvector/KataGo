@@ -1,0 +1,88 @@
+#version 460
+// D = A * W for a constant matrix W without using cooperative matrices, for devices that don't have them and for FP32.
+// Each invocation computes a block of ROWS rows and 8 columns. W is stored as [N/8][K][8].
+#extension GL_GOOGLE_include_directive : require
+#include "common.glsl"
+#include "gemm_common.glsl"
+
+layout(local_size_x = 8, local_size_y = 4) in;
+
+const uint ROWS = 8; // same in vulkanbackend.cpp
+
+// If this is compiled for FP16, then only the sums over this many products are, and those get added up in FP32. Otherwise the
+// rounding errors would accumulate too much. Tensor strides are multiples of it.
+const uint CHUNK = 32;
+
+layout(binding = 0) readonly buffer ABuf { REAL4 aData[]; };
+layout(binding = 1) readonly buffer WBuf { REAL4 wData[]; };
+layout(binding = 2) buffer DBuf { REAL4 dData[]; };
+layout(binding = 3) readonly buffer RowScaleBuf { REAL4 rowScale[]; };
+
+void main() {
+  const uint row0 = gl_GlobalInvocationID.x * ROWS;
+  const uint block = gl_GlobalInvocationID.y;
+
+  vec4 lo[ROWS], hi[ROWS];
+  [[unroll]] for(uint i = 0; i < ROWS; i++) {
+    lo[i] = vec4(0.0);
+    hi[i] = vec4(0.0);
+  }
+
+  [[dont_unroll]] for(uint part = 0; part < K_DIM; part += A_STRIDE) {
+    uint src[ROWS];
+    REAL inside[ROWS];
+    [[unroll]] for(uint i = 0; i < ROWS; i++) {
+      src[i] = getSourceRow(row0 + i, part);
+      inside[i] = REAL(src[i] == NO_ROW ? 0.0 : 1.0);
+      src[i] = src[i] == NO_ROW ? 0 : src[i];
+    }
+    [[dont_unroll]] for(uint chunk = 0; chunk < A_STRIDE; chunk += CHUNK) {
+      REAL4 chunkLo[ROWS], chunkHi[ROWS];
+      [[unroll]] for(uint i = 0; i < ROWS; i++) {
+        chunkLo[i] = REAL4(0.0);
+        chunkHi[i] = REAL4(0.0);
+      }
+      [[dont_unroll]] for(uint k = chunk; k < chunk + CHUNK; k += 4) {
+        const uint w = (block * K_DIM + part + k) * 2;
+        REAL4 wLo[4], wHi[4];
+        [[unroll]] for(uint j = 0; j < 4; j++) {
+          wLo[j] = wData[w + 2*j];
+          wHi[j] = wData[w + 2*j + 1];
+        }
+        [[unroll]] for(uint i = 0; i < ROWS; i++) {
+          const REAL4 a = aData[(src[i] * A_STRIDE + k) / 4] * inside[i];
+          [[unroll]] for(uint j = 0; j < 4; j++) {
+            chunkLo[i] += a[j] * wLo[j];
+            chunkHi[i] += a[j] * wHi[j];
+          }
+        }
+      }
+      [[unroll]] for(uint i = 0; i < ROWS; i++) {
+        lo[i] += vec4(chunkLo[i]);
+        hi[i] += vec4(chunkHi[i]);
+      }
+    }
+  }
+
+  [[unroll]] for(uint i = 0; i < ROWS; i++) {
+    if(row0 + i < p.numRows) {
+      if(FLAG_ROW_SCALE) {
+        const float scale = float(rowScale[(row0 + i) * ROW_SCALE_STRIDE].x);
+        lo[i] *= scale;
+        hi[i] *= scale;
+      }
+      if(FLAG_SWIGLU) {
+        dData[(row0 + i) * (D_STRIDE / 4) + block] = REAL4(activate(ACTIVATION_SILU, lo[i]) * hi[i]);
+      }
+      else {
+        const uint d = (row0 + i) * (D_STRIDE / 4) + block * 2;
+        if(FLAG_ACCUMULATE) {
+          lo[i] += vec4(dData[d]);
+          hi[i] += vec4(dData[d+1]);
+        }
+        dData[d] = REAL4(lo[i]);
+        dData[d+1] = REAL4(hi[i]);
+      }
+    }
+  }
+}

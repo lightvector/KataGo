@@ -1,0 +1,64 @@
+#version 460
+// rowScale[row] = 1/sqrt(mean(A[row]^2) + EPSILON) or 0 if the row is masked, for RMSNorm.
+// If SPATIAL then the mean is not only over the channels but also over all unmasked positions of the board.
+#extension GL_GOOGLE_include_directive : require
+#include "common.glsl"
+
+layout(constant_id = 0) const uint WG_SIZE = 32;
+layout(constant_id = 1) const uint STRIDE = 384;
+layout(constant_id = 2) const uint NUM_CHANNELS = 384;
+layout(constant_id = 3) const float EPSILON = 1e-6;
+layout(constant_id = 4) const uint SEQ = 361;
+layout(constant_id = 5) const uint USE_MASK = 1;
+layout(constant_id = 6) const uint SPATIAL = 0;
+
+// One workgroup per board if SPATIAL, otherwise one invocation per row
+layout(local_size_x_id = 0) in;
+
+layout(binding = 0) readonly buffer ABuf { REAL4 aData[]; };
+layout(binding = 1) readonly buffer MaskBuf { float mask[]; };
+layout(binding = 2) writeonly buffer RowScaleBuf { REAL4 rowScale[]; };
+
+shared vec2 partialSum[SPATIAL != 0 ? WG_SIZE : 1]; // sum of squares, number of rows
+
+bool isLive(uint row) {
+  return USE_MASK == 0 || mask[row] != 0.0;
+}
+
+float sumSquares(uint row) {
+  float sum = 0.0;
+  for(uint c = 0; c < STRIDE / 4; c++) {
+    const vec4 x = vec4(aData[row * (STRIDE / 4) + c]);
+    sum += dot(x, x);
+  }
+  return sum;
+}
+
+void writeScale(uint row, float scale) {
+  [[unroll]] for(uint i = 0; i < ROW_SCALE_STRIDE; i++)
+    rowScale[row * ROW_SCALE_STRIDE + i] = REAL4(scale);
+}
+
+void main() {
+  if(SPATIAL == 0) {
+    const uint row = gl_GlobalInvocationID.x;
+    if(row < p.numRows)
+      writeScale(row, isLive(row) ? inversesqrt(sumSquares(row) / float(NUM_CHANNELS) + EPSILON) : 0.0);
+    return;
+  }
+
+  const uint first = gl_WorkGroupID.x * SEQ;
+  vec2 sum = vec2(0.0);
+  for(uint xy = gl_LocalInvocationIndex; xy < SEQ; xy += WG_SIZE) {
+    if(isLive(first + xy))
+      sum += vec2(sumSquares(first + xy), 1.0);
+  }
+  partialSum[gl_LocalInvocationIndex] = sum;
+  barrier();
+  vec2 total = vec2(0.0);
+  for(uint i = 0; i < WG_SIZE; i++)
+    total += partialSum[i];
+  const float scale = inversesqrt(total.x / (total.y * float(NUM_CHANNELS)) + EPSILON);
+  for(uint xy = gl_LocalInvocationIndex; xy < SEQ; xy += WG_SIZE)
+    writeScale(first + xy, isLive(first + xy) ? scale : 0.0);
+}

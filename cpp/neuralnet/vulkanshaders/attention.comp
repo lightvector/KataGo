@@ -1,0 +1,89 @@
+#version 460
+// Scaled dot product attention without cooperative matrices. The softmax is computed on the fly over blocks of keys, as in
+// FlashAttention, so that the scores never need to be stored. Each invocation handles ROWS query positions of one head.
+#extension GL_GOOGLE_include_directive : require
+#include "common.glsl"
+#include "attention_common.glsl"
+
+layout(local_size_x_id = 0) in;
+
+layout(binding = 0) readonly buffer QKVBuf { REAL4 qkv[]; };
+layout(binding = 1) readonly buffer MaskBuf { float mask[]; };
+layout(binding = 2) writeonly buffer OutBuf { REAL4 outData[]; };
+
+const uint ROWS = 4; // same in vulkanbackend.cpp
+const uint BLOCK = 8;
+
+void main() {
+  const uint firstQuery = gl_GlobalInvocationID.x * ROWS;
+  const uint head = gl_WorkGroupID.y;
+  const uint board = gl_WorkGroupID.z;
+  if(firstQuery >= SEQ)
+    return;
+  const uint kStart = getKStart(board, head);
+  const uint vStart = getVStart(board, head);
+
+  REAL4 q[ROWS][QD / 4];
+  vec4 result[ROWS][VD / 4];
+  float sum[ROWS];
+  float largest[ROWS];
+  [[unroll]] for(uint r = 0; r < ROWS; r++) {
+    const uint qRow = (getQStart(board, head) + min(firstQuery + r, SEQ - 1) * QKV_STRIDE) / 4;
+    [[unroll]] for(uint i = 0; i < QD / 4; i++)
+      q[r][i] = qkv[qRow + i] * REAL(SCORE_SCALE);
+    [[unroll]] for(uint i = 0; i < VD / 4; i++)
+      result[r][i] = vec4(0.0);
+    sum[r] = 0.0;
+    largest[r] = -1e30;
+  }
+
+  [[dont_unroll]] for(uint start = 0; start < SEQ; start += BLOCK) {
+    float weights[ROWS][BLOCK];
+    float decay[ROWS];
+    [[unroll]] for(uint j = 0; j < BLOCK; j++) {
+      const uint pos = start + j;
+      const bool live = pos < SEQ && (USE_MASK == 0 || mask[board * SEQ + min(pos, SEQ - 1)] != 0.0);
+      REAL scores[ROWS];
+      [[unroll]] for(uint r = 0; r < ROWS; r++)
+        scores[r] = REAL(0.0);
+      [[unroll]] for(uint i = 0; i < QD / 4; i++) {
+        const REAL4 k = qkv[(kStart + min(pos, SEQ - 1) * QKV_STRIDE) / 4 + i];
+        [[unroll]] for(uint r = 0; r < ROWS; r++)
+          scores[r] += dot(q[r][i], k);
+      }
+      [[unroll]] for(uint r = 0; r < ROWS; r++)
+        weights[r][j] = live ? float(scores[r]) : -1e30;
+    }
+    [[unroll]] for(uint r = 0; r < ROWS; r++) {
+      float newLargest = largest[r];
+      [[unroll]] for(uint j = 0; j < BLOCK; j++)
+        newLargest = max(newLargest, weights[r][j]);
+      decay[r] = exp(largest[r] - newLargest);
+      largest[r] = newLargest;
+      sum[r] *= decay[r];
+      [[unroll]] for(uint j = 0; j < BLOCK; j++) {
+        weights[r][j] = weights[r][j] == -1e30 ? 0.0 : exp(weights[r][j] - newLargest);
+        sum[r] += weights[r][j];
+      }
+    }
+    [[unroll]] for(uint i = 0; i < VD / 4; i++) {
+      [[unroll]] for(uint r = 0; r < ROWS; r++)
+        result[r][i] *= decay[r];
+      [[unroll]] for(uint j = 0; j < BLOCK; j++) {
+        const vec4 v = vec4(qkv[(vStart + min(start + j, SEQ - 1) * QKV_STRIDE) / 4 + i]);
+        [[unroll]] for(uint r = 0; r < ROWS; r++)
+          result[r][i] += weights[r][j] * v;
+      }
+    }
+  }
+
+  [[unroll]] for(uint r = 0; r < ROWS; r++) {
+    const uint xy = firstQuery + r;
+    if(xy < SEQ) {
+      const bool live = USE_MASK == 0 || mask[board * SEQ + xy] != 0.0;
+      const float inverseSum = live && sum[r] > 0.0 ? 1.0 / sum[r] : 0.0;
+      [[unroll]] for(uint i = 0; i < VD / 4; i++)
+        outData[((board * SEQ + xy) * OUT_STRIDE + head * VD) / 4 + i] = REAL4(result[r][i] * inverseSum);
+    }
+  }
+}

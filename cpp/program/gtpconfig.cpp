@@ -554,6 +554,9 @@ string GTPConfig::makeConfig(
 #ifdef USE_OPENCL_BACKEND
         replacement += "openclDeviceToUseThread" + Global::intToString(threadIdx) + " = " + Global::intToString(deviceIdxs[i]) + "\n";
 #endif
+#ifdef USE_VULKAN_BACKEND
+        replacement += "vulkanDeviceToUseThread" + Global::intToString(threadIdx) + " = " + Global::intToString(deviceIdxs[i]) + "\n";
+#endif
 #ifdef USE_ONNX_BACKEND
         replacement += "onnxDeviceToUseThread" + Global::intToString(threadIdx) + " = " + Global::intToString(deviceIdxs[i]) + "\n";
 #endif
