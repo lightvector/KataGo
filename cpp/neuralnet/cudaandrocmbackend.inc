@@ -5835,6 +5835,10 @@ ComputeHandle* NeuralNet::createComputeHandle(
     prop.multiProcessorCount, prop.warpSize,
     maxBatchSize,requireExactNNLen,inputsUseNHWC,useFP16,useNHWC
   );
+  // Clear any sticky HIP error left behind by MIOpen/rocBLAS internal kernel probing
+  // (e.g. hipFuncGetAttributes returning hipErrorInvalidImage before falling back)
+  // so the first cudaPeekAtLastError() in getOutput() does not spuriously fail.
+  (void)cudaGetLastError();
   if(logger != NULL && gpuHandle->graphCache.enabled)
     logger->write(
       "ROCm backend thread " + Global::intToString(serverThreadIdx) + ": using HIP graphs for forward passes at batch sizes up to " +
