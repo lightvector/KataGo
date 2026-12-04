@@ -92,3 +92,13 @@ cpp/build.ninja
 cpp/KataGoSwift.*
 cpp/include/KataGoSwift/KataGoSwift-swift.h
 cpp/external/katagocoreml/proto/
+
+# Local files for the walls fork (weights, local LizzieYzy build, games, backups)
+*.bin.gz
+*.txt.gz
+lizzieyzy-walls/
+genmove-test/
+/*.sgf
+cpp/walls.cfg.bak*
+/Update.txt
+/Required java version.txt

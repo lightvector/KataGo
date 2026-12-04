@@ -79,6 +79,11 @@ static const vector<string> knownCommands = {
 
   "final_score",
   "final_status_list",
+  "kata-final-area",
+  "kata-get-walls",
+  "kata-list-wallsets",
+  "kata-set-wallset",
+  "kata-set-walls",
 
   "loadsgf",
   "printsgf",
@@ -341,6 +346,55 @@ static bool shouldResign(
   return numTurnsOfPla >= resignConsecTurns;
 }
 
+//Alive black or white stone. Walls and empty points are never alive stones.
+static bool isAliveStone(const Board& board, const vector<bool>& isAlive, Loc loc) {
+  return (board.colors[loc] == C_BLACK || board.colors[loc] == C_WHITE) && isAlive[loc];
+}
+
+//Final territory for display: dead stones are removed, then each connected region of
+//non-alive on-board points belongs to a player if it borders only that player's alive stones.
+//Walls are not on board, so they are skipped like off-board points and never belong to anyone.
+//Returns C_BLACK / C_WHITE / C_EMPTY (neutral) per loc; alive stones and walls are C_EMPTY.
+static vector<Color> computeFinalTerritory(const Board& board, const vector<bool>& isAlive) {
+  vector<Color> owner(Board::MAX_ARR_SIZE, C_EMPTY);
+  vector<bool> visited(Board::MAX_ARR_SIZE, false);
+  for(int y = 0; y<board.y_size; y++) {
+    for(int x = 0; x<board.x_size; x++) {
+      Loc start = Location::getLoc(x,y,board.x_size);
+      if(visited[start] || !board.isOnBoard(start) || isAliveStone(board,isAlive,start))
+        continue;
+      vector<Loc> region;
+      vector<Loc> stack;
+      stack.push_back(start);
+      visited[start] = true;
+      bool bordersBlack = false;
+      bool bordersWhite = false;
+      while(!stack.empty()) {
+        Loc loc = stack.back();
+        stack.pop_back();
+        region.push_back(loc);
+        for(int i = 0; i<4; i++) {
+          Loc adj = loc + board.adj_offsets[i];
+          if(!board.isOnBoard(adj))
+            continue;
+          if(isAliveStone(board,isAlive,adj)) {
+            if(board.colors[adj] == C_BLACK) bordersBlack = true;
+            else bordersWhite = true;
+          }
+          else if(!visited[adj]) {
+            visited[adj] = true;
+            stack.push_back(adj);
+          }
+        }
+      }
+      Color regionOwner = (bordersBlack && !bordersWhite) ? C_BLACK : (bordersWhite && !bordersBlack) ? C_WHITE : C_EMPTY;
+      for(Loc loc: region)
+        owner[loc] = regionOwner;
+    }
+  }
+  return owner;
+}
+
 struct GTPEngine {
   GTPEngine(const GTPEngine&) = delete;
   GTPEngine& operator=(const GTPEngine&) = delete;
@@ -399,6 +453,13 @@ struct GTPEngine {
 
   //Positions during this game when genmove was called
   std::vector<Sgf::PositionSample> genmoveSamples;
+  //Points to turn into walls whenever a new board is created. Empty means no walls.
+  //Can be changed at runtime with kata-set-wallset / kata-set-walls.
+  std::vector<std::string> wallPoints;
+  //Name of the wall set in use ("none" for no walls, "custom" for walls set directly by GTP).
+  std::string wallSetName;
+  //All wallSet_<name> entries from the config, in config key order.
+  std::vector<std::pair<std::string,std::vector<std::string>>> wallSets;
 
   GTPEngine(
     const string& modelFile, const string& hModelFile,
@@ -409,7 +470,10 @@ struct GTPEngine {
     double normAvoidRepeatedPatternUtility, double hcapAvoidRepeatedPatternUtility,
     double delayScale, double delayMax,
     Player persp, int pvLen,
-    std::unique_ptr<PatternBonusTable>&& pbTable
+    std::unique_ptr<PatternBonusTable>&& pbTable,
+    const std::vector<std::string>& walls,
+    const std::string& wallName,
+    const std::vector<std::pair<std::string,std::vector<std::string>>>& allWallSets
   )
     :nnModelFile(modelFile),
      humanModelFile(hModelFile),
@@ -446,7 +510,11 @@ struct GTPEngine {
      genmoveTimer(),
      genmoveTimeSum(0.0),
      genmoveExpectedId(0),
-     genmoveSamples()
+     genmoveSamples(),
+     wallPoints(walls),
+     wallSetName(wallName),
+     wallSets(allWallSets)
+
   {
   }
 
@@ -469,6 +537,54 @@ struct GTPEngine {
   }
 
   void clearStatsForNewGame() {
+  }
+
+ //Places walls on an empty board. Points that don't exist on this board size are skipped
+ //(e.g. a 19x19 wall set while the GUI uses 9x9), so changing the board size never fails.
+ //Use kata-get-walls to see which walls actually are on the board.
+  void applyWalls(Board& board) const {
+    for(const std::string& s : wallPoints) {
+      Loc loc;
+      if(!Location::tryOfString(s, board.x_size, board.y_size, loc) || !board.isOnBoard(loc))
+        continue;
+      board.setWall(loc);
+    }
+  }
+
+  //Replace the walls and clear the board. Every point must be valid for the current board size,
+  //otherwise nothing changes and false is returned with an error message.
+  bool trySetWalls(const std::string& name, const std::vector<std::string>& points, std::string& error) {
+    Board test(bot->getRootBoard().x_size, bot->getRootBoard().y_size);
+    for(const std::string& s : points) {
+      Loc loc;
+      if(!Location::tryOfString(s, test.x_size, test.y_size, loc) || !test.isOnBoard(loc)) {
+        error = "Invalid wall point for this board size: " + s;
+        return false;
+      }
+      if(!test.setWall(loc)) {
+        error = "Could not place wall at: " + s;
+        return false;
+      }
+    }
+    wallPoints = points;
+    wallSetName = name;
+    clearBoard();
+    return true;
+  }
+
+  //"walls <name> <p1,p2,...>" using the walls actually on the current board ("none" if there are none).
+  std::string wallsResponse() const {
+    const Board& board = bot->getRootBoard();
+    std::vector<std::string> pts;
+    for(int y = 0; y<board.y_size; y++) {
+      for(int x = 0; x<board.x_size; x++) {
+        Loc loc = Location::getLoc(x,y,board.x_size);
+        if(board.colors[loc] == C_WALL)
+          pts.push_back(Location::toString(loc,board));
+      }
+    }
+    std::string name = wallSetName == "" ? (wallPoints.size() == 0 ? "none" : "custom") : wallSetName;
+    return "walls " + name + " " + (pts.size() == 0 ? std::string("none") : Global::concat(pts,","));
   }
 
   //Specify -1 for the sizes for a default
@@ -571,6 +687,7 @@ struct GTPEngine {
       isGenmoveParams = true;
 
       Board board(boardXSize,boardYSize);
+      applyWalls(board);
       Player pla = P_BLACK;
       BoardHistory hist(board,pla,currentRules,0,Search::resolveHistoryModes(genmoveParams,nnEval));
       vector<Move> newMoveHistory;
@@ -605,6 +722,7 @@ struct GTPEngine {
     int newXSize = bot->getRootBoard().x_size;
     int newYSize = bot->getRootBoard().y_size;
     Board board(newXSize,newYSize);
+    applyWalls(board);
     Player pla = P_BLACK;
     BoardHistory hist(board,pla,currentRules,0,Search::resolveHistoryModes(genmoveParams,nnEval));
     vector<Move> newMoveHistory;
@@ -617,6 +735,7 @@ struct GTPEngine {
     int newXSize = bot->getRootBoard().x_size;
     int newYSize = bot->getRootBoard().y_size;
     Board board(newXSize,newYSize);
+    applyWalls(board);
     bool suc = board.setStonesFailIfNoLibs(initialStones);
     if(!suc)
       return false;
@@ -1375,14 +1494,25 @@ struct GTPEngine {
   void placeFixedHandicap(int n, string& response, bool& responseIsError) {
     int xSize = bot->getRootBoard().x_size;
     int ySize = bot->getRootBoard().y_size;
-    Board board(xSize,ySize);
+    Board stonesOnly(xSize,ySize);
     try {
-      PlayUtils::placeFixedHandicap(board,n);
+      PlayUtils::placeFixedHandicap(stonesOnly,n);
     }
     catch(const StringError& e) {
       responseIsError = true;
       response = string(e.what()) + ", try place_free_handicap";
       return;
+    }
+
+    Board board(xSize,ySize);
+    applyWalls(board);
+    for(int y = 0; y<ySize; y++) {
+      for(int x = 0; x<xSize; x++) {
+        Loc loc = Location::getLoc(x,y,xSize);
+        //setStone returns false on a wall, so stones that land on walls are skipped
+        if(stonesOnly.colors[loc] == C_BLACK)
+          board.setStone(loc,P_BLACK);
+      }
     }
     testAssert(bot->getRootHist().rules == currentRules);
 
@@ -1399,7 +1529,7 @@ struct GTPEngine {
     for(int y = 0; y<board.y_size; y++) {
       for(int x = 0; x<board.x_size; x++) {
         Loc loc = Location::getLoc(x,y,board.x_size);
-        if(board.colors[loc] != C_EMPTY) {
+        if(board.colors[loc] == C_BLACK) {
           response += " " + Location::toString(loc,board);
         }
       }
@@ -1427,6 +1557,7 @@ struct GTPEngine {
     testAssert(bot->getRootHist().rules == currentRules);
 
     Board board(xSize,ySize);
+    applyWalls(board);
     Player pla = P_BLACK;
     BoardHistory hist(board,pla,currentRules,0,Search::resolveHistoryModes(genmoveParams,nnEval));
     double extraBlackTemperature = 0.25;
@@ -1441,7 +1572,7 @@ struct GTPEngine {
     for(int y = 0; y<board.y_size; y++) {
       for(int x = 0; x<board.x_size; x++) {
         Loc loc = Location::getLoc(x,y,board.x_size);
-        if(board.colors[loc] != C_EMPTY) {
+        if(board.colors[loc] == C_BLACK) {
           response += " " + Location::toString(loc,board);
         }
       }
@@ -1588,6 +1719,30 @@ struct GTPEngine {
     isGenmoveParams = true;
 
     return isAlive;
+  }
+
+  //Statuses used to show final territory (kata-final-area, final_status_list *_territory/dame).
+  //Under Tromp-Taylor style rules (area scoring without friendlyPassOk) every stone on the board
+  //counts as it stands, which is exactly how the real final score is computed, so no dead stone
+  //guessing is needed. This also avoids relying on ownership from a net never trained with walls,
+  //which can wrongly call groups with eyes next to walls dead.
+  //For other rules, fall back to the usual search-based statuses.
+  vector<bool> computeFinalAreaStatuses() {
+    stopAndWait();
+    const BoardHistory& hist = bot->getRootHist();
+    if(hist.rules.scoringRule == Rules::SCORING_AREA && !hist.rules.friendlyPassOk) {
+      const Board& board = bot->getRootBoard();
+      vector<bool> isAlive(Board::MAX_ARR_SIZE,false);
+      for(int y = 0; y<board.y_size; y++) {
+        for(int x = 0; x<board.x_size; x++) {
+          Loc loc = Location::getLoc(x,y,board.x_size);
+          if(board.colors[loc] == C_BLACK || board.colors[loc] == C_WHITE)
+            isAlive[loc] = true;
+        }
+      }
+      return isAlive;
+    }
+    return computeAnticipatedStatuses();
   }
 
   string rawNNBrief(const std::vector<Loc>& branch, int whichSymmetry) {
@@ -2138,6 +2293,52 @@ int MainCmds::gtp(const vector<string>& args) {
   //Defaults to 7.5 komi, gtp will generally override this
   const bool loadKomiFromCfg = false;
   Rules initialRules = Setup::loadSingleRules(cfg,loadKomiFromCfg);
+  //Walls: either a single "wallPoints" list, or several named sets "wallSet_<name> = ..."
+  //plus "useWallSet = <name>" to pick one (can also be picked with -override-config useWallSet=<name>).
+  //"useWallSet = none" (or leaving useWallSet out) means no walls from the named sets.
+  std::vector<std::string> wallPoints;
+  std::string wallSetName;
+  if(cfg.contains("useWallSet")) {
+    if(cfg.contains("wallPoints"))
+      throw StringError("Cannot specify both wallPoints and useWallSet in config");
+    wallSetName = Global::trim(cfg.getString("useWallSet"));
+    if(wallSetName != "" && wallSetName != "none") {
+      const std::string key = "wallSet_" + wallSetName;
+      if(!cfg.contains(key))
+        throw StringError("useWallSet = " + wallSetName + " but config has no key " + key);
+      wallPoints = cfg.getStringsNonEmptyTrim(key);
+    }
+  }
+  else if(cfg.contains("wallPoints")){
+    wallPoints = cfg.getStrings("wallPoints");
+  }
+  //Unselected wall sets are not errors, so don't warn about them as unused keys.
+  cfg.markAllKeysUsedWithPrefix("wallSet_");
+  //Collect all named wall sets so the GUI can list and switch between them.
+  std::vector<std::pair<std::string,std::vector<std::string>>> allWallSets;
+  {
+    std::istringstream kvs(cfg.getAllKeyVals());
+    std::string line;
+    while(std::getline(kvs,line)) {
+      if(!Global::isPrefix(line,"wallSet_"))
+        continue;
+      size_t eq = line.find(" = ");
+      if(eq == std::string::npos)
+        continue;
+      std::string key = line.substr(0,eq);
+      std::string name = key.substr(std::string("wallSet_").size());
+      if(name == "" || name == "none" || name == "custom")
+        throw StringError("Invalid wall set name: " + key);
+      allWallSets.push_back(std::make_pair(name, cfg.getStringsNonEmptyTrim(key)));
+    }
+  }
+  {
+    std::string wallMsg = "Walls: " + (wallSetName == "" ? std::string("") : "set '" + wallSetName + "', ") +
+      (wallPoints.size() == 0 ? std::string("none") : Global::concat(wallPoints, ","));
+    logger.write(wallMsg);
+    if(startupPrintMessageToStderr && !logger.isLoggingToStderr())
+      cerr << wallMsg << endl;
+  }
   logger.write("Using " + initialRules.toStringNoKomiMaybeNice() + " rules initially, unless GTP/GUI overrides this");
   if(startupPrintMessageToStderr && !logger.isLoggingToStderr()) {
     cerr << "Using " + initialRules.toStringNoKomiMaybeNice() + " rules initially, unless GTP/GUI overrides this" << endl;
@@ -2253,7 +2454,10 @@ int MainCmds::gtp(const vector<string>& args) {
     normalAvoidRepeatedPatternUtility, handicapAvoidRepeatedPatternUtility,
     initialDelayMoveScale,initialDelayMoveMax,
     perspective,analysisPVLen,
-    std::move(patternBonusTable)
+    std::move(patternBonusTable),
+    wallPoints,
+    wallSetName,
+    allWallSets
   );
   engine->setOrResetBoardSize(cfg,logger,seedRand,defaultBoardXSize,defaultBoardYSize,logger.isLoggingToStderr());
 
@@ -3391,6 +3595,7 @@ int MainCmds::gtp(const vector<string>& args) {
         int xSize = engine->bot->getRootBoard().x_size;
         int ySize = engine->bot->getRootBoard().y_size;
         Board board(xSize,ySize);
+        engine->applyWalls(board);
         for(int i = 0; i<pieces.size(); i++) {
           Loc loc;
           bool suc = tryParseLoc(pieces[i],board,loc);
@@ -3433,6 +3638,102 @@ int MainCmds::gtp(const vector<string>& args) {
         ASSERT_UNREACHABLE;
     }
 
+    else if(command == "kata-final-area") {
+      //One-line result for GUIs: "finalarea <blackArea> <whiteArea> <komi> <points...>", points in
+      //row order from the top-left, one token each: B/W = alive stone, b/w = black/white territory
+      //(dead stones included), - = neutral, # = wall.
+      vector<bool> isAlive = engine->computeFinalAreaStatuses();
+      Board board = engine->bot->getRootBoard();
+      vector<Color> owner = computeFinalTerritory(board,isAlive);
+      int blackArea = 0;
+      int whiteArea = 0;
+      string points;
+      for(int y = 0; y<board.y_size; y++) {
+        for(int x = 0; x<board.x_size; x++) {
+          Loc loc = Location::getLoc(x,y,board.x_size);
+          string tok;
+          if(!board.isOnBoard(loc))
+            tok = "#";
+          else if(isAliveStone(board,isAlive,loc)) {
+            if(board.colors[loc] == C_BLACK) { tok = "B"; blackArea++; }
+            else { tok = "W"; whiteArea++; }
+          }
+          else if(owner[loc] == C_BLACK) { tok = "b"; blackArea++; }
+          else if(owner[loc] == C_WHITE) { tok = "w"; whiteArea++; }
+          else
+            tok = "-";
+          points += " " + tok;
+        }
+      }
+      response = "finalarea " + Global::intToString(blackArea) + " " + Global::intToString(whiteArea) + " " +
+        Global::doubleToString(engine->bot->getRootHist().rules.komi) + points;
+    }
+
+    else if(command == "kata-get-walls") {
+      //"walls <setName> <p1,p2,...>" or "walls none none"
+      response = engine->wallsResponse();
+    }
+
+    else if(command == "kata-list-wallsets") {
+      //"wallsets <name>:<p1,p2,...> <name>:<p1,...> ..." for every wallSet_<name> in the config
+      response = "wallsets";
+      for(const auto& ws : engine->wallSets)
+        response += " " + ws.first + ":" + (ws.second.size() == 0 ? std::string("none") : Global::concat(ws.second,","));
+    }
+
+    else if(command == "kata-set-wallset") {
+      //Switch to a named wall set from the config (or "none") and clear the board.
+      if(pieces.size() != 1) {
+        responseIsError = true;
+        response = "Expected one argument (wall set name or none) for kata-set-wallset";
+      }
+      else {
+        const string& name = pieces[0];
+        bool found = false;
+        vector<string> pts;
+        if(name == "none")
+          found = true;
+        for(const auto& ws : engine->wallSets) {
+          if(ws.first == name) { found = true; pts = ws.second; }
+        }
+        string err;
+        if(!found) {
+          responseIsError = true;
+          response = "Unknown wall set: " + name;
+        }
+        else if(!engine->trySetWalls(name,pts,err)) {
+          responseIsError = true;
+          response = err;
+        }
+        else {
+          response = engine->wallsResponse();
+          logger.write("Walls changed by GTP: " + response);
+        }
+      }
+    }
+
+    else if(command == "kata-set-walls") {
+      //Set walls directly, e.g. "kata-set-walls D4,E5,F6" or "kata-set-walls D4 E5 F6".
+      //No arguments or "none" removes all walls. Clears the board.
+      vector<string> pts;
+      for(const string& piece : pieces) {
+        for(const string& t : Global::split(piece,',')) {
+          string tt = Global::trim(t);
+          if(tt != "" && Global::toLower(tt) != "none")
+            pts.push_back(tt);
+        }
+      }
+      string err;
+      if(!engine->trySetWalls(pts.size() == 0 ? "none" : "custom",pts,err)) {
+        responseIsError = true;
+        response = err;
+      }
+      else {
+        response = engine->wallsResponse();
+        logger.write("Walls changed by GTP: " + response);
+      }
+    }
+
     else if(command == "final_status_list") {
       int statusMode = 0;
       if(pieces.size() != 1) {
@@ -3446,13 +3747,41 @@ int MainCmds::gtp(const vector<string>& args) {
           statusMode = 1;
         else if(pieces[0] == "dead")
           statusMode = 2;
+        else if(pieces[0] == "black_territory")
+          statusMode = 4;
+        else if(pieces[0] == "white_territory")
+          statusMode = 5;
+        else if(pieces[0] == "dame")
+          statusMode = 6;
         else {
           responseIsError = true;
-          response = "Argument to final_status_list must be 'alive' or 'seki' or 'dead'";
+          response = "Argument to final_status_list must be 'alive' or 'seki' or 'dead' or 'black_territory' or 'white_territory' or 'dame'";
           statusMode = 3;
         }
 
-        if(statusMode < 3) {
+        if(statusMode >= 4) {
+          vector<bool> isAlive = engine->computeFinalAreaStatuses();
+          Board board = engine->bot->getRootBoard();
+          vector<Color> owner = computeFinalTerritory(board,isAlive);
+          response = "";
+          for(int y = 0; y<board.y_size; y++) {
+            for(int x = 0; x<board.x_size; x++) {
+              Loc loc = Location::getLoc(x,y,board.x_size);
+              if(!board.isOnBoard(loc) || isAliveStone(board,isAlive,loc))
+                continue;
+              bool report =
+                (statusMode == 4 && owner[loc] == C_BLACK) ||
+                (statusMode == 5 && owner[loc] == C_WHITE) ||
+                (statusMode == 6 && owner[loc] == C_EMPTY);
+              if(report) {
+                if(response.size() > 0)
+                  response += " ";
+                response += Location::toString(loc,board);
+              }
+            }
+          }
+        }
+        else if(statusMode < 3) {
           vector<bool> isAlive = engine->computeAnticipatedStatuses();
           Board board = engine->bot->getRootBoard();
           vector<Loc> locsToReport;
@@ -3461,7 +3790,7 @@ int MainCmds::gtp(const vector<string>& args) {
             for(int y = 0; y<board.y_size; y++) {
               for(int x = 0; x<board.x_size; x++) {
                 Loc loc = Location::getLoc(x,y,board.x_size);
-                if(board.colors[loc] != C_EMPTY && isAlive[loc])
+                if((board.colors[loc] == C_BLACK || board.colors[loc] == C_WHITE) && isAlive[loc])
                   locsToReport.push_back(loc);
               }
             }
@@ -3470,7 +3799,7 @@ int MainCmds::gtp(const vector<string>& args) {
             for(int y = 0; y<board.y_size; y++) {
               for(int x = 0; x<board.x_size; x++) {
                 Loc loc = Location::getLoc(x,y,board.x_size);
-                if(board.colors[loc] != C_EMPTY && !isAlive[loc])
+                if((board.colors[loc] == C_BLACK || board.colors[loc] == C_WHITE) && !isAlive[loc])
                   locsToReport.push_back(loc);
               }
             }
@@ -3568,7 +3897,7 @@ int MainCmds::gtp(const vector<string>& args) {
             //same moves would give if entered via play commands on the bot's own history.
             sgf->setupInitialBoardAndHist(
               sgfRules, sgfInitialBoard, sgfInitialNextPla, sgfInitialHist,
-              Search::resolveHistoryModes(engine->getGenmoveParams(), engine->nnEval)
+              Search::resolveHistoryModes(engine->getGenmoveParams(), engine->nnEval),engine->wallPoints
             );
             sgfInitialHist.setInitialTurnNumber(sgfInitialBoard.numStonesOnBoard()); //Should give more accurate temperaure and time control behavior
             sgfBoard = sgfInitialBoard;
