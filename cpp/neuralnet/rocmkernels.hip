@@ -96,6 +96,9 @@ size_t rocmDot2AttentionPermBytes(int batchSize, int seqLen) {
   // Per batch element: seqLen positions followed by the on-board count, padded to 4 bytes.
   return (size_t)batchSize * ((seqLen + 2) & ~1) * sizeof(short);
 }
+float rocmDot2AttentionKScale(int headDim) {
+  return 1.4426950408889634f / sqrtf((float)headDim);
+}
 static __host__ __device__ inline int rkPermStride(int seqLen) { return (seqLen + 2) & ~1; }
 
 // Block-wide ordered partition of the positions of batch element n: on-board positions in order
@@ -482,8 +485,7 @@ void rocmDot2AttentionPrep(
   dim3 grid(numKVHeads, batchSize);
   size_t shm = ((size_t)seqLen * sizeof(short) + 15) / 16 * 16;
   uint32_t* vcw = (uint32_t*)vc;
-  // Softmax scale and the log2(e) of computing exp as exp2, folded into K.
-  const float kScale = 1.4426950408889634f / sqrtf((float)headDim);
+  const float kScale = rocmDot2AttentionKScale(headDim);
 #define RK_PREP_LAUNCH(DIM, MODE) \
   rkAttnPrepKernel<DIM, NT, MODE><<<grid, NT, shm, stream>>>( \
     q, k, v, mask, kc, vcw, perm, seqLen, numHeads, numKVHeads, qStride, kvStride, kScale, \
@@ -558,4 +560,46 @@ void rocmDot2Attention(
   else
     rkLaunchDot2Attention<64, TM64, NT64, 2>(
       2 * waves <= targetWaves, q, kc, vcw, perm, output, batchSize, seqLen, numHeads, numKVHeads, qStride, stream);
+}
+
+//==============================================================================================
+// RMSNorm statistics
+//==============================================================================================
+
+// One thread per (token, 32-channel group). Sums in the order of the CK GEMM's ADD_ROWSS epilogue
+// (rocmckgemm.hip): each 8 channels sequentially, then the four partials pairwise.
+__global__ void rkRowSumSqKernel(const half* __restrict__ in, float* __restrict__ out, int total, int groups) {
+  const int i = blockIdx.x * blockDim.x + threadIdx.x;
+  if(i >= total)
+    return;
+  const int t = i / groups;
+  const int g = i - t * groups;
+  const uint4* row = reinterpret_cast<const uint4*>(in + ((size_t)t * groups + g) * 32);
+  float s[4];
+  #pragma unroll
+  for(int c = 0; c < 4; c++) {
+    const uint4 u = row[c];
+    const uint32_t w[4] = {u.x, u.y, u.z, u.w};
+    float acc = 0.0f;
+    #pragma unroll
+    for(int j = 0; j < 4; j++) {
+      const rk_h2 h = rkU32ToH2(w[j]);
+      acc += (float)h[0] * (float)h[0];
+      acc += (float)h[1] * (float)h[1];
+    }
+    s[c] = acc;
+  }
+  out[i] = (s[0] + s[1]) + (s[2] + s[3]);
+}
+
+void rocmRowSumSq(const half* in, float* out, int tokens, int channels, hipStream_t stream) {
+  if(channels % 32 != 0)
+    throw std::runtime_error("rocmRowSumSq: channels must be a multiple of 32");
+  const long long total = (long long)tokens * (channels / 32);
+  if(total >= (1LL << 31))
+    throw std::runtime_error("rocmRowSumSq: too many elements");
+  if(total == 0)
+    return;
+  const int threads = 256;
+  rkRowSumSqKernel<<<(int)((total + threads - 1) / threads), threads, 0, stream>>>(in, out, (int)total, channels / 32);
 }
