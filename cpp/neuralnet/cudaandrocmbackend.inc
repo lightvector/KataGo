@@ -869,6 +869,63 @@ static void rocmTokenGemmCkOrHipblas(
 #endif
 }
 
+//ROCm FP16: out[t][o] += sum_i in[t][i] * w[o][i] and normOut = act(out * scale + bias) * mask of the
+//updated out (RocmCkGemmOp::ADD_NORMACT), a following norm fused into the GEMM that produces its
+//input, with weightsOutMajor for CK and weightsInMajor ([inC][outC]) for the hipBLAS fallback. The
+//tokens are batchSize * xySize positions, for the mask ([batchSize][xySize]).
+static void rocmTokenGemmAddNormAct(
+  CudaHandles* cudaHandles,
+  const string& name,
+  const void* weightsOutMajor,
+  const void* weightsInMajor,
+  int outChannels,
+  int inChannels,
+  const void* inputBuf,
+  void* outputBuf,
+  int batchSize,
+  int xySize,
+  const void* maskBuf,
+  const void* scale,
+  const void* bias,
+  int activation,
+  void* normOutBuf
+) {
+  const int tokens = batchSize * xySize;
+  RocmCkGemmEpilogueParams prm;
+  prm.normAct.out = (half*)normOutBuf;
+  prm.normAct.outStride = outChannels;
+  prm.normAct.scale = (const half*)scale;
+  prm.normAct.bias = (const half*)bias;
+  prm.normAct.mask = (const half*)maskBuf;
+  prm.normAct.activation = activation;
+  auto runHipblas = [&]() {
+#if defined(hipblasVersionMajor) && hipblasVersionMajor >= 2
+    const float alpha = 1.0f;
+    const float beta = 1.0f;
+    CUBLAS_ERR(name.c_str(),hipblasGemmEx(
+      cudaHandles->cublas, HIPBLAS_OP_N, HIPBLAS_OP_N,
+      outChannels, tokens, inChannels,
+      &alpha,
+      weightsInMajor, HIP_R_16F, outChannels,
+      inputBuf, HIP_R_16F, inChannels,
+      &beta,
+      outputBuf, HIP_R_16F, outChannels,
+      HIPBLAS_COMPUTE_32F, HIPBLAS_GEMM_DEFAULT));
+    customCudaApplyCScaleBiasNHWC(
+      (const half*)outputBuf, (half*)normOutBuf, (const half*)scale, (const half*)bias, (const half*)maskBuf,
+      batchSize, xySize, outChannels, activation, cudaHandles->stream);
+    CUDA_ERR(name.c_str(), hipPeekAtLastError());
+#else
+    // Only reached when no CK instance fits, which the CK builds' hipBLAS never lacks.
+    (void)weightsInMajor; (void)batchSize; (void)xySize;
+    throw StringError(name + ": the ADD_NORMACT hipBLAS fallback needs hipBLAS 2.0 or newer");
+#endif
+  };
+  rocmTokenGemmCkOrHipblas(
+    cudaHandles, name, weightsOutMajor, outChannels, inChannels, inputBuf, inChannels, outputBuf, outChannels,
+    tokens, RocmCkGemmOp::ADD_NORMACT, runHipblas, &prm);
+}
+
 //Transposes in-major [inC][outC] weights (the layout of MatMulLayerDesc) to out-major [outC][inC].
 static vector<float> transposeInMajorWeights(const vector<float>& w, int inChannels, int outChannels) {
   vector<float> t((size_t)inChannels * outChannels);
@@ -1378,6 +1435,29 @@ struct ConvLayer {
     return workspaceBytes;
   }
 
+  // Whether applyAddNormAct runs: the 1x1 GEMM path in FP16 with the CK weights.
+  bool canApplyAddNormAct() const {
+    return use1x1Matmul && usingFP16 && matmulWeightOutMajorBuf.buf != nullptr;
+  }
+  // out += conv1x1(in), and normOut = act(out * scale + bias) * mask of the updated out, see
+  // rocmTokenGemmAddNormAct.
+  void applyAddNormAct(
+    CudaHandles* cudaHandles,
+    int batchSize,
+    const void* inputBuf,
+    void* outputBuf,
+    const void* maskBuf,
+    const void* scale,
+    const void* bias,
+    int activation,
+    void* normOutBuf
+  ) const {
+    testAssert(canApplyAddNormAct());
+    rocmTokenGemmAddNormAct(
+      cudaHandles, name, matmulWeightOutMajorBuf.buf, matmulWeightBuf.buf, outChannels, inChannels, inputBuf, outputBuf,
+      batchSize, matmulSpatialSize, maskBuf, scale, bias, activation, normOutBuf);
+  }
+
   void apply(
     CudaHandles* cudaHandles,
     ScratchBuffers* scratch,
@@ -1786,6 +1866,29 @@ struct ConvLayer {
     return workspaceBytes;
   }
 
+  // Whether applyAddNormAct runs: the 1x1 GEMM path in FP16 with the CK weights.
+  bool canApplyAddNormAct() const {
+    return use1x1Matmul && usingFP16 && matmulWeightOutMajorBuf.buf != nullptr;
+  }
+  // out += conv1x1(in), and normOut = act(out * scale + bias) * mask of the updated out, see
+  // rocmTokenGemmAddNormAct.
+  void applyAddNormAct(
+    CudaHandles* cudaHandles,
+    int batchSize,
+    const void* inputBuf,
+    void* outputBuf,
+    const void* maskBuf,
+    const void* scale,
+    const void* bias,
+    int activation,
+    void* normOutBuf
+  ) const {
+    testAssert(canApplyAddNormAct());
+    rocmTokenGemmAddNormAct(
+      cudaHandles, name, matmulWeightOutMajorBuf.buf, matmulWeightBuf.buf, outChannels, inChannels, inputBuf, outputBuf,
+      batchSize, matmulSpatialSize, maskBuf, scale, bias, activation, normOutBuf);
+  }
+
   void apply(
     CudaHandles* cudaHandles,
     ScratchBuffers* scratch,
@@ -2187,6 +2290,32 @@ struct MatMulLayer {
     }
 
   }
+
+#ifdef KATAGO_GPU_HIP
+  // Whether applyAddNormAct runs: FP16 with the CK weights.
+  bool canApplyAddNormAct() const {
+    return usingFP16 && matBufOutMajor.buf != nullptr;
+  }
+  // output += input * W over batchSize * xySize tokens, and normOut = act(output * scale + bias) * mask
+  // of the updated output, see rocmTokenGemmAddNormAct.
+  void applyAddNormAct(
+    CudaHandles* cudaHandles,
+    int batchSize,
+    int xySize,
+    const void* inputBuf,
+    void* outputBuf,
+    const void* maskBuf,
+    const void* scale,
+    const void* bias,
+    int activation,
+    void* normOutBuf
+  ) const {
+    testAssert(canApplyAddNormAct());
+    rocmTokenGemmAddNormAct(
+      cudaHandles, name, matBufOutMajor.buf, matBuf.buf, outChannels, inChannels, inputBuf, outputBuf,
+      batchSize, xySize, maskBuf, scale, bias, activation, normOutBuf);
+  }
+#endif
 
 };
 
@@ -2628,7 +2757,9 @@ struct BlockStack {
     void* trunkBuf,
     void* trunkScratchBuf,
     void* workspaceBuf,
-    size_t workspaceBytes
+    size_t workspaceBytes,
+    const BatchNormLayer* finalNorm = NULL,
+    void* finalNormBuf = NULL
   ) const;
 
 };
@@ -2678,6 +2809,9 @@ struct NestedBottleneckResidualBlock {
     return bytes;
   }
 
+  // When inputNormed is set, preBN of trunkBuf has already been computed into trunkScratchBuf.
+  // With outNorm, also applies outNorm (with maskBuf) to the updated trunk into outNormBuf, fused
+  // into postConv's GEMM where possible.
   void apply(
     CudaHandles* cudaHandles,
     ScratchBuffers* scratch,
@@ -2687,12 +2821,24 @@ struct NestedBottleneckResidualBlock {
     void* maskBuf,
     float* maskSumBuf,
     void* workspaceBuf,
-    size_t workspaceBytes
+    size_t workspaceBytes,
+    bool inputNormed = false,
+    const BatchNormLayer* outNorm = NULL,
+    void* outNormBuf = NULL
   ) const {
     SizedBuf<void*> mid(scratch->allocator, scratch->getBufSizeXY(normActConv1.outChannels));
     SizedBuf<void*> midScratch(scratch->allocator, scratch->getBufSizeXY(normActConv1.outChannels));
     assert(normActConv1.outChannels == normActConv2.inChannels);
-    normActConv1.apply(cudaHandles,scratch,batchSize,false,trunkBuf,trunkScratchBuf,mid.buf,maskBuf,workspaceBuf,workspaceBytes);
+    if(inputNormed) {
+#ifdef DEBUG_INTERMEDIATE_VALUES
+      CudaUtils::debugPrint3D(string("AFTER NORM "), trunkScratchBuf, batchSize, normActConv1.inChannels, normActConv1.nnXLen*normActConv1.nnYLen, normActConv1.usingNHWC, normActConv1.usingFP16);
+#endif
+      normActConv1.conv.apply(cudaHandles,scratch,batchSize,false,trunkScratchBuf,mid.buf,workspaceBuf,workspaceBytes);
+    }
+    else
+      normActConv1.apply(cudaHandles,scratch,batchSize,false,trunkBuf,trunkScratchBuf,mid.buf,maskBuf,workspaceBuf,workspaceBytes);
+    // The inner stack applies postBN to its output (into midScratch, fused into its last linear2
+    // where possible), so only the postConv is left.
     blocks.apply(
       cudaHandles,
       scratch,
@@ -2702,9 +2848,25 @@ struct NestedBottleneckResidualBlock {
       mid.buf,
       midScratch.buf,
       workspaceBuf,
-      workspaceBytes
+      workspaceBytes,
+      &normActConv2.norm,
+      midScratch.buf
     );
-    normActConv2.apply(cudaHandles,scratch,batchSize,true,mid.buf,midScratch.buf,trunkBuf,maskBuf,workspaceBuf,workspaceBytes);
+#ifdef DEBUG_INTERMEDIATE_VALUES
+    CudaUtils::debugPrint3D(string("AFTER NORM "), midScratch.buf, batchSize, normActConv2.inChannels, normActConv2.nnXLen*normActConv2.nnYLen, normActConv2.usingNHWC, normActConv2.usingFP16);
+#else
+#ifdef KATAGO_GPU_HIP
+    if(outNorm != NULL && normActConv2.conv.canApplyAddNormAct() && outNorm->usingFP16 && outNorm->usingNHWC) {
+      normActConv2.conv.applyAddNormAct(
+        cudaHandles, batchSize, midScratch.buf, trunkBuf, maskBuf,
+        outNorm->mergedScaleBuf.buf, outNorm->mergedBiasBuf.buf, outNorm->activation, outNormBuf);
+      return;
+    }
+#endif
+#endif
+    normActConv2.conv.apply(cudaHandles,scratch,batchSize,true,midScratch.buf,trunkBuf,workspaceBuf,workspaceBytes);
+    if(outNorm != NULL)
+      outNorm->apply(cudaHandles,batchSize,trunkBuf,maskBuf,outNormBuf);
   }
 
 };
@@ -3957,7 +4119,9 @@ struct TransformerFFNBlock {
     return 0;
   }
 
-  // pendingTrunkDelta, trunkRowSumSq: see TransformerAttentionBlock::apply.
+  // pendingTrunkDelta, trunkRowSumSq: see TransformerAttentionBlock::apply. outNorm (exact boards
+  // only, maskBuf null): also applies outNorm to the updated trunk into outNormBuf, fused into the
+  // linear2 GEMM where possible (the stack's final norm, see BlockStack::apply).
   void apply(
     CudaHandles* cudaHandles,
     ScratchBuffers* scratch,
@@ -3969,8 +4133,11 @@ struct TransformerFFNBlock {
     void* workspaceBuf,
     size_t workspaceBytes,
     void** pendingTrunkDelta = NULL,
-    TrunkRowSumSq* trunkRowSumSq = NULL
+    TrunkRowSumSq* trunkRowSumSq = NULL,
+    const BatchNormLayer* outNorm = NULL,
+    void* outNormBuf = NULL
   ) const {
+    testAssert(outNorm == NULL || maskBuf == NULL);
     (void)maskSumBuf;
 
     int seqLen = nnXLen * nnYLen;
@@ -4075,6 +4242,18 @@ struct TransformerFFNBlock {
     // Same masking logic as the attention block's output projection: fuse the residual into the
     // GEMM only when there is no mask.
     if(maskBuf == NULL) {
+#if defined(KATAGO_GPU_HIP) && !defined(DEBUG_INTERMEDIATE_VALUES)
+      // The stack's final norm in linear2's epilogue; nothing after this block needs row statistics.
+      if(outNorm != NULL && linear2.canApplyAddNormAct() && outNorm->usingFP16 && outNorm->usingNHWC) {
+        linear2.applyAddNormAct(
+          cudaHandles, batchSize, seqLen, ffnBuf.buf, trunkBuf, NULL,
+          outNorm->mergedScaleBuf.buf, outNorm->mergedBiasBuf.buf, outNorm->activation, outNormBuf);
+        if(trunkRowSumSq != NULL)
+          trunkRowSumSq->valid = false;
+        CUDA_ERR(name.c_str(), cudaPeekAtLastError());
+        return;
+      }
+#endif
       // With trunkRowSumSq, also leave the updated trunk's row statistics for the next block.
       linear2.apply(
         cudaHandles, scratch, matBatchSize, ffnBuf.buf, trunkBuf, workspaceBuf, workspaceBytes, true,
@@ -4082,6 +4261,8 @@ struct TransformerFFNBlock {
       if(trunkRowSumSq != NULL)
         trunkRowSumSq->valid = true;
       CUDA_ERR(name.c_str(), cudaPeekAtLastError());
+      if(outNorm != NULL)
+        outNorm->apply(cudaHandles,batchSize,trunkBuf,maskBuf,outNormBuf);
     }
     else {
       linear2.apply(cudaHandles, scratch, matBatchSize, ffnBuf.buf, trunkScratchBuf, workspaceBuf, workspaceBytes, false);
@@ -4258,8 +4439,12 @@ void BlockStack::apply(
   void* trunkBuf,
   void* trunkScratchBuf,
   void* workspaceBuf,
-  size_t workspaceBytes
+  size_t workspaceBytes,
+  const BatchNormLayer* finalNorm,
+  void* finalNormBuf
 ) const {
+  // Set once finalNorm has been handed to the last block.
+  bool finalNormDone = finalNorm == NULL;
 
   // Consecutive transformer blocks on the masked path defer each block's residual add and fuse
   // it into the next block's pre-norm (one kernel instead of two, one less trunk round trip).
@@ -4293,10 +4478,16 @@ void BlockStack::apply(
 #endif
   TrunkRowSumSq* trunkRowSumSqArg = trunkRowSumSq.buf != nullptr ? &trunkRowSumSq : NULL;
 
+  // Set when the previous block (a nested bottleneck one) left the current nested bottleneck block's
+  // preBN of the trunk in trunkScratchBuf.
+  bool trunkScratchHoldsNorm = false;
   for(int i = 0; i<blocks.size(); i++) {
 #ifdef DEBUG_INTERMEDIATE_VALUES
     CudaUtils::debugPrint3D(KATAGO_GPU_BACKEND_NAME " Blockstack block " + Global::intToString(i), trunkBuf, batchSize, trunkNumChannels, nnXLen*nnYLen, usingNHWC, usingFP16, maskBuf);
 #endif
+    const bool isLast = i + 1 == (int)blocks.size();
+    const bool inputNormed = trunkScratchHoldsNorm;
+    trunkScratchHoldsNorm = false;
 
     if(blocks[i].first == ORDINARY_BLOCK_KIND) {
       flushPendingDelta();
@@ -4333,6 +4524,11 @@ void BlockStack::apply(
       flushPendingDelta();
       trunkRowSumSq.valid = false;
       NestedBottleneckResidualBlock* block = (NestedBottleneckResidualBlock*)blocks[i].second.get();
+      // A following nested bottleneck block's preBN reads only the trunk this block's postConv
+      // writes, so it is computed there (fused into the GEMM where possible).
+      const BatchNormLayer* nextNorm = NULL;
+      if(!isLast && blocks[i+1].first == NESTED_BOTTLENECK_BLOCK_KIND)
+        nextNorm = &((NestedBottleneckResidualBlock*)blocks[i+1].second.get())->normActConv1.norm;
       block->apply(
         cudaHandles,
         scratch,
@@ -4342,8 +4538,13 @@ void BlockStack::apply(
         maskBuf,
         maskSumBuf,
         workspaceBuf,
-        workspaceBytes
+        workspaceBytes,
+        inputNormed,
+        isLast ? finalNorm : nextNorm,
+        isLast ? finalNormBuf : trunkScratchBuf
       );
+      trunkScratchHoldsNorm = nextNorm != NULL;
+      finalNormDone |= isLast;
     }
     else if(blocks[i].first == TRANSFORMER_ATTENTION_BLOCK_KIND) {
       TransformerAttentionBlock* block = (TransformerAttentionBlock*)blocks[i].second.get();
@@ -4363,6 +4564,8 @@ void BlockStack::apply(
     }
     else if(blocks[i].first == TRANSFORMER_FFN_BLOCK_KIND) {
       TransformerFFNBlock* block = (TransformerFFNBlock*)blocks[i].second.get();
+      // On exact boards the residual add is not deferred, so the final norm can follow it here.
+      const bool takesFinalNorm = isLast && maskBuf == NULL;
       block->apply(
         cudaHandles,
         scratch,
@@ -4374,8 +4577,11 @@ void BlockStack::apply(
         workspaceBuf,
         workspaceBytes,
         pendingDeltaArg,
-        trunkRowSumSqArg
+        trunkRowSumSqArg,
+        takesFinalNorm ? finalNorm : NULL,
+        takesFinalNorm ? finalNormBuf : NULL
       );
+      finalNormDone |= takesFinalNorm;
     }
     else {
       ASSERT_UNREACHABLE;
@@ -4388,6 +4594,8 @@ void BlockStack::apply(
     }
   }
   flushPendingDelta();
+  if(!finalNormDone)
+    finalNorm->apply(cudaHandles,batchSize,trunkBuf,maskBuf,finalNormBuf);
 }
 //------------------------------------------------------------------------------
 
@@ -4677,7 +4885,9 @@ struct Trunk {
       testAssert(inputMetaBuf == NULL);
     }
 
-    //Flip trunkBuf and trunkScratch.buf so that the result gets accumulated in trunkScratch.buf
+    //Flip trunkBuf and trunkScratch.buf so that the result gets accumulated in trunkScratch.buf,
+    //and then with the final norm port it from trunkScratch.buf to trunkBuf. A batch norm is handed
+    //to the stack, whose last block can fuse it.
     blocks.apply(
       cudaHandles,
       scratch,
@@ -4687,16 +4897,12 @@ struct Trunk {
       trunkScratch.buf,
       trunkBuf,
       workspaceBuf,
-      workspaceBytes
+      workspaceBytes,
+      trunkNormKind == TRUNK_NORM_KIND_STANDARD ? trunkTipBN.get() : NULL,
+      trunkBuf
     );
-
-    //And now with the final norm port it from trunkScratch.buf to trunkBuf.
-    if(trunkNormKind == TRUNK_NORM_KIND_STANDARD) {
-      trunkTipBN->apply(cudaHandles,batchSize,trunkScratch.buf,maskBuf,trunkBuf);
-    }
-    else {
+    if(trunkNormKind != TRUNK_NORM_KIND_STANDARD)
       trunkTipRMSNorm->apply(cudaHandles,scratch,batchSize,trunkScratch.buf,trunkBuf,maskBuf,maskSumBuf);
-    }
 
     #ifdef DEBUG_INTERMEDIATE_VALUES
     CudaUtils::debugPrint3D(string("Trunk tip"), trunkBuf, batchSize, trunkNumChannels, nnXLen*nnYLen, usingNHWC, usingFP16);

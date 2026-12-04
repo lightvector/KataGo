@@ -29,6 +29,9 @@ enum class RocmCkGemmOp {
   // over each 32 consecutive channels (outChannels % 32 == 0), into params->rowSumSqOut, laid out
   // [tokens][outChannels / 32] FP32 like rocmRowSumSq (rocmkernels.h) computes them from scratch.
   ADD_ROWSS,
+  // ADD, plus act(out * scale + bias) * mask of the updated rows into params->normAct.out (see
+  // RocmCkNormActOut), in the FP16 arithmetic of customCudaApplyCScaleBiasNHWC.
+  ADD_NORMACT,
   // SwiGLU over interleaved weight rows, row 2c the linear1 weights and row 2c+1 the gate weights of
   // FFN channel c: out[t][c] = SiLU(p[t][2c]) * p[t][2c+1] for c < outChannels / 2, from the FP32
   // products, rounded once to FP16.
@@ -60,7 +63,17 @@ struct RocmCkAttnQKVOut {
   float kScale = 0.0f;
 };
 
-// Options of the custom-epilogue ops (ADD_ROWSS, SWIGLU, ATTN_QKV).
+// The normalized output and parameters of RocmCkGemmOp::ADD_NORMACT. mask may be null.
+struct RocmCkNormActOut {
+  half* out = nullptr;
+  int outStride = 0;
+  const half* scale = nullptr;
+  const half* bias = nullptr;
+  const half* mask = nullptr;
+  int activation = 0;
+};
+
+// Options of the custom-epilogue ops (ADD_ROWSS, ADD_NORMACT, SWIGLU, ATTN_QKV).
 struct RocmCkGemmEpilogueParams {
   // SWIGLU and ATTN_QKV, optional: the [tokens][inChannels / 32] sums of squares of the input rows
   // (see ADD_ROWSS). Then each input row is first normalized as an RMSNorm with no gain does,
@@ -72,6 +85,8 @@ struct RocmCkGemmEpilogueParams {
   float* rowSumSqOut = nullptr;
   // ATTN_QKV.
   RocmCkAttnQKVOut attn;
+  // ADD_NORMACT.
+  RocmCkNormActOut normAct;
 };
 
 // The kernel instances, which perform differently per problem shape, so callers time them.
@@ -80,8 +95,8 @@ int rocmCkGemmNumInstances();
 bool rocmCkGemmSupports(
   int instance, RocmCkGemmOp op, int tokens, int outChannels, int inChannels, int inStride, int wStride, int outStride);
 // Runs instance on the problem, which it must support. params is for the custom-epilogue ops only,
-// and required by ADD_ROWSS and ATTN_QKV, whose attn.headDim must be a power of two, at least 8;
-// rmsRowSumSq needs inChannels % 32 == 0. Pointers must be 16-byte aligned.
+// and required by ADD_ROWSS, ADD_NORMACT and ATTN_QKV, whose attn.headDim must be a power of two,
+// at least 8; rmsRowSumSq needs inChannels % 32 == 0. Pointers must be 16-byte aligned.
 void rocmCkGemmRun(
   int instance, RocmCkGemmOp op,
   const half* in, int inStride, const half* w, int wStride, half* out, int outStride,

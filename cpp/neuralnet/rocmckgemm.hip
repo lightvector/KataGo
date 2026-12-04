@@ -3,6 +3,7 @@
 // KATAGO_ROCM_CK_GEMM_ARCHS by CMakeLists.txt.
 
 #include "../neuralnet/rocmckgemm.h"
+#include "../neuralnet/rocmfastactivation.h"
 
 #include <stdexcept>
 #include <string>
@@ -87,6 +88,7 @@ struct EpilogueArgs {
   float rmsEpsilon;
   float* rowSumSqOut;
   RocmCkAttnQKVOut attn;
+  RocmCkNormActOut normAct;
 };
 
 // Each epilogue's apply gets the 8 product channels m..m+7 of token n, in FP32, and returns the sum
@@ -107,6 +109,50 @@ struct AddRowSumSqEpilogue {
     }
     *p = u;
     return ss;
+  }
+};
+
+// RocmCkGemmOp::ADD_NORMACT: ADD_ROWSS's add, then the batch norm and activation of the updated
+// values into normAct.out. The activation is a runtime switch: uniform, and one kernel per tile
+// instead of one per activation.
+struct AddNormActEpilogue {
+  static constexpr bool ROW_SUM_SQ = false;
+  template<int ACTIVATION>
+  __device__ static uint4 normAct(const RocmCkNormActOut& o, uint4 u, int m, int n) {
+    const uint4 su = *reinterpret_cast<const uint4*>(o.scale + m);
+    const uint4 bu = *reinterpret_cast<const uint4*>(o.bias + m);
+    half* h = reinterpret_cast<half*>(&u);
+    const half* s = reinterpret_cast<const half*>(&su);
+    const half* b = reinterpret_cast<const half*>(&bu);
+    const half mk = o.mask != nullptr ? o.mask[n] : __float2half(1.0f);
+    #pragma unroll
+    for(int i = 0; i < 8; i++) {
+      half a = __hfma(h[i], s[i], b[i]);
+      if(o.mask != nullptr)
+        a = __hmul(a, mk);
+      h[i] = rocmFastActivation<ACTIVATION>(a);
+    }
+    return u;
+  }
+  __device__ static float apply(const EpilogueArgs& args, const float (&v)[8], int m, int n) {
+    uint4* p = reinterpret_cast<uint4*>(args.out + (size_t)n * args.outStride + m);
+    uint4 u = *p;
+    _Float16* h = reinterpret_cast<_Float16*>(&u);
+    #pragma unroll
+    for(int i = 0; i < 8; i++)
+      h[i] = h[i] + (_Float16)v[i];
+    *p = u;
+    const RocmCkNormActOut& o = args.normAct;
+    uint4 r;
+    switch(o.activation) {
+      case ACTIVATION_RELU: r = normAct<ACTIVATION_RELU>(o, u, m, n); break;
+      case ACTIVATION_MISH: r = normAct<ACTIVATION_MISH>(o, u, m, n); break;
+      case ACTIVATION_MISH_SCALE8: r = normAct<ACTIVATION_MISH_SCALE8>(o, u, m, n); break;
+      case ACTIVATION_SILU: r = normAct<ACTIVATION_SILU>(o, u, m, n); break;
+      default: r = normAct<ACTIVATION_IDENTITY>(o, u, m, n); break;
+    }
+    *reinterpret_cast<uint4*>(o.out + (size_t)n * o.outStride + m) = r;
+    return 0.0f;
   }
 };
 
@@ -422,7 +468,8 @@ bool runEpilogueGemm(
     reinterpret_cast<const F16*>(w), reinterpret_cast<const F16*>(in), reinterpret_cast<_Float16*>(out),
     outStride, outChannels, tokens, inChannels, wStride, inStride,
     params != nullptr ? params->rmsRowSumSq : nullptr, params != nullptr ? params->rmsEpsilon : 0.0f,
-    params != nullptr ? params->rowSumSqOut : nullptr, params != nullptr ? params->attn : RocmCkAttnQKVOut{}};
+    params != nullptr ? params->rowSumSqOut : nullptr, params != nullptr ? params->attn : RocmCkAttnQKVOut{},
+    params != nullptr ? params->normAct : RocmCkNormActOut{}};
   const auto [gdx, gdy, gdz] = G::CalculateGridSize(outChannels, tokens);
   if(G::CalculateHasMainKBlockLoop(inChannels))
     kernelGemmDppEpilogue<T, Epilogue, true><<<dim3(gdx, gdy, gdz), dim3(T::BS), 0, stream>>>(args);
@@ -445,6 +492,9 @@ bool runTile(
         checkOnly, in, inStride, w, wStride, out, outStride, tokens, outChannels, inChannels, stream);
     case RocmCkGemmOp::ADD_ROWSS:
       return runEpilogueGemm<T, AddRowSumSqEpilogue>(
+        checkOnly, in, inStride, w, wStride, out, outStride, tokens, outChannels, inChannels, stream, params);
+    case RocmCkGemmOp::ADD_NORMACT:
+      return runEpilogueGemm<T, AddNormActEpilogue>(
         checkOnly, in, inStride, w, wStride, out, outStride, tokens, outChannels, inChannels, stream, params);
     case RocmCkGemmOp::SWIGLU:
       return runEpilogueGemm<T, SwiGLUEpilogue>(
@@ -526,6 +576,15 @@ void rocmCkGemmRun(
   }
   if(op == RocmCkGemmOp::ADD_ROWSS && (params == nullptr || params->rowSumSqOut == nullptr))
     throw std::runtime_error("rocmCkGemmRun: ADD_ROWSS needs params->rowSumSqOut");
+  if(op == RocmCkGemmOp::ADD_NORMACT) {
+    if(params == nullptr || params->normAct.out == nullptr || params->normAct.scale == nullptr ||
+       params->normAct.bias == nullptr || params->normAct.outStride % 8 != 0)
+      throw std::runtime_error("rocmCkGemmRun: ADD_NORMACT needs params->normAct (outStride a multiple of 8)");
+    const int a = params->normAct.activation;
+    if(a != ACTIVATION_IDENTITY && a != ACTIVATION_RELU && a != ACTIVATION_MISH && a != ACTIVATION_MISH_SCALE8 &&
+       a != ACTIVATION_SILU)
+      throw std::runtime_error("rocmCkGemmRun: ADD_NORMACT does not support this activation");
+  }
   if(params != nullptr && params->rmsRowSumSq != nullptr && inChannels % 32 != 0)
     throw std::runtime_error("rocmCkGemmRun: rmsRowSumSq needs inChannels a multiple of 32");
   if((op == RocmCkGemmOp::SET || op == RocmCkGemmOp::ADD) && params != nullptr)
