@@ -501,7 +501,8 @@ struct ActMish {
     const P two = pset1<P>(2.0f);
     const P e = fastExp(pmin(x,pset1<P>(20.0f)));
     const P y = pmul(e,padd(e,two));
-    return pdiv(pmul(x,y),padd(y,two));
+    // Divide before multiplying by x, since x*y overflows for very large x.
+    return pmul(x,pdiv(y,padd(y,two)));
   }
 };
 struct ActSilu {
@@ -577,9 +578,14 @@ static inline void maskedSoftmaxRow(int n, float* scores, float scale, const flo
     maxVal = pmax(maxVal, padd(ploadu<Packet>(scores+i),ploadu<Packet>(maskBias+i)));
   const Packet maxAll = pset1<Packet>(Eigen::internal::predux_max(maxVal));
   const Packet scaleVal = pset1<Packet>(scale);
-  Packet sum = pset1<Packet>(0.0f);
+  const Packet zero = pset1<Packet>(0.0f);
+  Packet sum = zero;
   for(int i = 0; i < n; i += PACKET_SIZE) {
-    const Packet e = pmul(fastExp(pmul(psub(ploadu<Packet>(scores+i),maxAll),scaleVal)),ploadu<Packet>(mask+i));
+    // The exponent is already <= 0 except for masked-out entries, whose scores can exceed the max. Clamping it keeps
+    // their exp finite, so multiplying by the 0 mask gives 0 rather than NaN when fastExp is an unclamped exp.
+    // pmin follows std::min and returns its first argument if that is NaN, so NaN scores still propagate.
+    const Packet arg = pmin(pmul(psub(ploadu<Packet>(scores+i),maxAll),scaleVal),zero);
+    const Packet e = pmul(fastExp(arg),ploadu<Packet>(mask+i));
     pstoreu(scores+i, e);
     sum = padd(sum,e);
   }

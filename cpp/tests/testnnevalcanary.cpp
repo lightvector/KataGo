@@ -562,7 +562,14 @@ static void saveReferenceValuesToFile(const std::vector<std::shared_ptr<NNOutput
 static void loadReferenceValuesFromFile(std::vector<std::shared_ptr<NNOutput>>& referenceValues, const string& referenceFileName, Logger& logger, bool verbose) {
   testAssert(referenceFileName != "");
   referenceValues.clear();
-  std::vector<std::string> lines = FileUtils::readFileLines(referenceFileName,'\n');
+  std::vector<std::string> lines;
+  if(Global::isSuffix(referenceFileName,".gz")) {
+    std::string contents;
+    FileUtils::uncompressAndLoadFileIntoString(referenceFileName, "", contents);
+    lines = Global::split(contents,'\n');
+  }
+  else
+    lines = FileUtils::readFileLines(referenceFileName,'\n');
 
   for(const string& line: lines) {
     if(Global::trim(line) != "") {
@@ -585,7 +592,10 @@ bool Tests::runBackendErrorTest(
   double pdaForTest,
   double nnPolicyTemperatureForTest,
   bool& fp32BatchSuccessBuf,
-  const string& referenceFileName
+  const string& referenceFileName,
+  bool saveReference,
+  const string& positionsFileName,
+  double fp32ToleranceFactor
 ) {
 
   int maxBatchSize = nnEval->getMaxBatchSize();
@@ -624,8 +634,45 @@ bool Tests::runBackendErrorTest(
     return hists;
   };
 
+  auto loadPositionsFile = [&]() {
+    std::vector<BoardHistory> hists;
+    const int nnXLen = nnEval->getNNXLen();
+    const int nnYLen = nnEval->getNNYLen();
+    int numSkipped = 0;
+    std::vector<string> lines = FileUtils::readFileLines(positionsFileName,'\n');
+    for(size_t i = 0; i<lines.size(); i++) {
+      if(Global::trim(lines[i]) == "")
+        continue;
+      const string where = positionsFileName + " line " + Global::uint64ToString((uint64_t)(i+1));
+      Sgf::PositionSample sample = Sgf::PositionSample::ofJsonLine(lines[i]);
+      if(sample.board.x_size > nnXLen || sample.board.y_size > nnYLen) {
+        numSkipped++;
+        continue;
+      }
+      Rules rules;
+      if(sample.rules == "" || !Rules::tryParseRules(sample.rules,rules))
+        throw StringError(where + ": missing or invalid rules");
+      BoardHistory hist;
+      Player nextPla;
+      if(!sample.tryGetCurrentBoardHistory(rules,nextPla,hist,BoardHistoryModes()))
+        throw StringError(where + ": illegal move or invalid encore phase");
+      hists.push_back(hist);
+    }
+    if(verbose)
+      logger.write(
+        "Loaded " + Global::uint64ToString((uint64_t)hists.size()) + " positions from " + positionsFileName +
+        ", skipped " + Global::intToString(numSkipped) + " on boards larger than the neural net size"
+      );
+    return hists;
+  };
+
   std::vector<BoardHistory> hists;
-  if(boardSizeDataset == "9")
+  if(positionsFileName != "") {
+    if(quickTest)
+      throw StringError("Quick test is not supported with a positions file");
+    hists = loadPositionsFile();
+  }
+  else if(boardSizeDataset == "9")
     hists = loadHists(TestCommon::getMultiGameSize9Data());
   else if(boardSizeDataset == "13")
     hists = loadHists(TestCommon::getMultiGameSize13Data());
@@ -677,13 +724,10 @@ bool Tests::runBackendErrorTest(
 
   std::vector<std::shared_ptr<NNOutput>> referenceValues;
   bool loadedReferenceValuesFromFile = false;
-#ifndef USE_EIGEN_BACKEND
-  if(referenceFileName != "") {
+  if(referenceFileName != "" && !saveReference) {
     loadReferenceValuesFromFile(referenceValues, referenceFileName, logger, verbose);
     loadedReferenceValuesFromFile = true;
   }
-#endif
-  (void)loadReferenceValuesFromFile;
 
   std::vector<std::shared_ptr<NNOutput>> fp32;
   std::vector<std::shared_ptr<NNOutput>> fp32Batched(hists.size());
@@ -768,6 +812,18 @@ bool Tests::runBackendErrorTest(
       throw StringError(
         "Number of reference values loaded from file does not match number of positions "
         + Global::uint64ToString(referenceValues.size()) + " " + Global::uint64ToString(fp32.size()));
+    //The hash of the neural net inputs catches reference values that are for different positions or a different
+    //featurization. Only checked for positions files, since the reference files for the built-in datasets are not
+    //kept in the repo and may predate changes to how the hash is computed.
+    if(positionsFileName != "") {
+      for(size_t i = 0; i<referenceValues.size(); i++) {
+        if(referenceValues[i]->nnHash != fp32[i]->nnHash)
+          throw StringError(
+            "Reference value " + Global::uint64ToString((uint64_t)i) + " in " + referenceFileName +
+            " is for different neural net inputs than position " + Global::uint64ToString((uint64_t)i) +
+            " of " + positionsFileName + ", the reference file may need to be regenerated");
+      }
+    }
   }
   else {
     logger.write("Using unbatched fp32 as the reference values");
@@ -799,24 +855,25 @@ bool Tests::runBackendErrorTest(
   fp32BatchSuccessBuf = true;
   bool success = true;
 
+  const double f = fp32ToleranceFactor;
   {
     GpuErrorStats stats;
     computeStats("fp32 error vs reference", fp32, stats);
     // 99% score limit is looser than max/4 would give: leadError/scoreMeanError run a touch noisier on
     // some backends (notably TensorRT, whose "fp32" uses TF32/fused tensor-core GEMMs) on rectangle boards.
-    fp32BatchSuccessBuf = fp32BatchSuccessBuf && stats.checkStats99( 0.45, 0.34, 0.45, 0.0006);
-    fp32BatchSuccessBuf = fp32BatchSuccessBuf && stats.checkStatsMax(1.35, 0.900, 1.35, 0.0012);
+    fp32BatchSuccessBuf = fp32BatchSuccessBuf && stats.checkStats99( 0.45*f, 0.34*f, 0.45*f, 0.0006*f);
+    fp32BatchSuccessBuf = fp32BatchSuccessBuf && stats.checkStatsMax(1.35*f, 0.900*f, 1.35*f, 0.0012*f);
     if(verbose)
-      stats.reportClosestMargin("fp32 error vs reference", logger, 0.45, 0.34, 0.45, 0.0006, 1.35, 0.900, 1.35, 0.0012);
+      stats.reportClosestMargin("fp32 error vs reference", logger, 0.45*f, 0.34*f, 0.45*f, 0.0006*f, 1.35*f, 0.900*f, 1.35*f, 0.0012*f);
   }
 
   {
     GpuErrorStats stats;
     computeStats("batched fp32 error vs reference", fp32Batched, stats);
-    fp32BatchSuccessBuf = fp32BatchSuccessBuf && stats.checkStats99( 0.45, 0.34, 0.45, 0.0006);
-    fp32BatchSuccessBuf = fp32BatchSuccessBuf && stats.checkStatsMax(1.35, 0.900, 1.35, 0.0012);
+    fp32BatchSuccessBuf = fp32BatchSuccessBuf && stats.checkStats99( 0.45*f, 0.34*f, 0.45*f, 0.0006*f);
+    fp32BatchSuccessBuf = fp32BatchSuccessBuf && stats.checkStatsMax(1.35*f, 0.900*f, 1.35*f, 0.0012*f);
     if(verbose)
-      stats.reportClosestMargin("batched fp32 error vs reference", logger, 0.45, 0.34, 0.45, 0.0006, 1.35, 0.900, 1.35, 0.0012);
+      stats.reportClosestMargin("batched fp32 error vs reference", logger, 0.45*f, 0.34*f, 0.45*f, 0.0006*f, 1.35*f, 0.900*f, 1.35*f, 0.0012*f);
   }
 
   if(nnEval32 != nnEval) {
@@ -838,11 +895,8 @@ bool Tests::runBackendErrorTest(
     }
   }
 
-#ifdef USE_EIGEN_BACKEND
-  if(referenceFileName != "")
+  if(referenceFileName != "" && saveReference)
     saveReferenceValuesToFile(referenceValues, referenceFileName, logger, verbose);
-#endif
-  (void)saveReferenceValuesToFile;
 
   return success && fp32BatchSuccessBuf;
 

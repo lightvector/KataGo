@@ -105,9 +105,17 @@ namespace Tests {
     bool& fp32BatchSuccessBuf,
     //Values on disk to compare correctness. We consider the pure-cpu float32 Eigen implementation of the neural network
     //to be the source of truth, since it is more likely to be stable and doesn't depend special hardware or drivers like
-    //GPUs or other accelerators.
-    //When running with Eigen backend, will overwrite this file with Eigen's results.
-    const std::string& referenceFileName
+    //GPUs or other accelerators. When loading, the file may be gzipped if its name ends in ".gz".
+    const std::string& referenceFileName,
+    //If true, write the unbatched fp32 results to referenceFileName instead of loading it.
+    bool saveReference,
+    //If nonempty, test on the positions in this file instead of boardSizeDataset's built-in games. One
+    //Sgf::PositionSample json per line, whose "rules" field (including komi) is used as-is. Positions on boards larger
+    //than the neural net size are skipped.
+    const std::string& positionsFileName,
+    //Multiplies the error limits for fp32 vs the reference, e.g. a small value for a tight check of a backend against
+    //reference values from an earlier version of the same backend.
+    double fp32ToleranceFactor
   );
 
   //testbackendreference.cpp
