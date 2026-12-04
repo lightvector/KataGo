@@ -105,23 +105,30 @@ void SelfplayManager::maybeAutoCleanupAlreadyLocked() {
 
 
 void SelfplayManager::cleanupUnusedModelsOlderThan(double seconds) {
-  std::lock_guard<std::mutex> lock(managerMutex);
-  double now = timer.getSeconds();
-  for(size_t i = 0; i<modelDatas.size(); i++) {
-    ModelData* foundData = modelDatas[i];
-    if(foundData->acquireCount <= 0 && now - foundData->lastReleaseTime > seconds) {
-      testAssert(foundData->acquireCount == 0);
-      logger->write("Unloading network that hasn't been used in a while: " + foundData->modelName);
-      //Trigger data writing loop to quit once it reaches end of its queue
-      foundData->finishedGameQueue.setReadOnly();
-      totalNumRowsProcessed += foundData->nnEval->numRowsProcessed();
-      //Data write loop is responsible for deleting ModelData, if it exists
-      if(!foundData->hasDataWriteLoop)
-        delete foundData;
-      modelDatas.erase(modelDatas.begin()+i);
-      i--;
+  std::vector<ModelData*> toDelete;
+  {
+    std::lock_guard<std::mutex> lock(managerMutex);
+    double now = timer.getSeconds();
+    for(size_t i = 0; i<modelDatas.size(); i++) {
+      ModelData* foundData = modelDatas[i];
+      if(foundData->acquireCount <= 0 && now - foundData->lastReleaseTime > seconds) {
+        testAssert(foundData->acquireCount == 0);
+        logger->write("Unloading network that hasn't been used in a while: " + foundData->modelName);
+        //Trigger data writing loop to quit once it reaches end of its queue
+        foundData->finishedGameQueue.setReadOnly();
+        totalNumRowsProcessed += foundData->nnEval->numRowsProcessed();
+        //Data write loop is responsible for deleting ModelData, if it exists
+        if(!foundData->hasDataWriteLoop)
+          toDelete.push_back(foundData);
+        modelDatas.erase(modelDatas.begin()+i);
+        i--;
+      }
     }
   }
+  //Delete after releasing the lock. Deleting a neural net evaluator can take many seconds while
+  //other evaluators keep the GPU busy, and other threads should not block on the manager meanwhile.
+  for(ModelData* modelData: toDelete)
+    delete modelData;
 }
 
 void SelfplayManager::clearUnusedModelCaches() {
