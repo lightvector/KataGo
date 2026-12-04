@@ -8,7 +8,9 @@ match 指令完全不會放牆。所以這裡改成開 `katago gtp`，用 genmov
 
 每組牆存在 <輸出資料夾>/<牆名稱>/game_01.sgf ...，已經存在的棋譜會跳過，
 所以中途斷掉重跑同一行指令就會接著下。
-結果另外記在 <輸出資料夾>/summary.csv。
+結果另外記在 <輸出資料夾>/summary.csv（含 komi 欄）。
+用 --komis 7.5,5.5,3.5 或 --plan plan.csv 可以掃描貼目，棋譜存在 <牆名稱>/komi_<貼目>/。
+用 --workers N 可以同時開 N 個 KataGo。
 牆的名稱和位置記在 SGF 根節點的 WS[名稱]、WP[D4,E5,...]（自訂欄位），
 改過的 LizzieYzy 載入時會自動換牆。
 每一手的黑方勝率、黑方領先目數寫在該手的註解 C[...]，
@@ -195,109 +197,159 @@ def tag_sgf(path, wall_name, wall_points, game_no, result_if_resign, infos=None,
     return m.group(1) if m else ""
 
 
+def play_task(task):
+    """跑一組 (牆, 貼目, 盤數)。task = (name, komi, games, wall_dir, args)。"""
+    name, komi, games, wall_dir, args = task
+    os.makedirs(wall_dir, exist_ok=True)
+    tag = "%s komi %g" % (name, komi)
+    todo = [g for g in range(1, games + 1)
+            if not os.path.exists(os.path.join(wall_dir, "game_%02d.sgf" % g))]
+    if not todo:
+        print("[%s] 已經下完 %d 盤，跳過" % (tag, games), flush=True)
+        return
+    summary_path = os.path.join(args.out, "summary.csv")
+
+    override = "useWallSet=%s,defaultBoardSize=%d,reportAnalysisWinratesAs=BLACK,logDir=%s" % (
+        name, args.boardsize, os.path.join(wall_dir, "logs"))
+    if args.override:
+        override += "," + args.override
+    cmd = [args.katago, "gtp", "-model", args.model, "-config", args.config,
+           "-override-config", override]
+    errlog = open(os.path.join(wall_dir, "katago_stderr.log"), "a")
+    gtp = Gtp(cmd, errlog)
+    try:
+        walls_resp = gtp.send("kata-get-walls")
+        print("[%s] 牆：%s" % (tag, walls_resp), flush=True)
+        parts = walls_resp.split()
+        wall_points = parts[2] if len(parts) >= 3 and parts[2] != "none" else ""
+        gtp.send("boardsize %d" % args.boardsize)
+        gtp.send("komi %g" % komi)
+        for g in todo:
+            t0 = time.time()
+            gtp.send("clear_board")
+            color = "b"
+            passes = 0
+            moves = 0
+            resign_result = ""
+            infos = []
+            lzs = []
+            rows = []
+            while moves < args.max_moves:
+                # interval 很大 = 只在搜尋結束時回報一次分析
+                resp = gtp.send("kata-genmove_analyze %s interval 100000 rootInfo true" % color)
+                mv, info = parse_info(resp)
+                lzs.append(make_lz(resp, color))
+                mv = mv.lower()
+                moves += 1
+                if info is not None:
+                    wr, lead, visits, best, best_visits = info
+                    rows.append([moves, color.upper(), mv, "%.4f" % wr, "%.2f" % lead,
+                                 visits, best.lower(), best_visits])
+                if mv != "resign":
+                    infos.append(info)
+                if mv == "resign":
+                    resign_result = "W+R" if color == "b" else "B+R"
+                    break
+                passes = passes + 1 if mv == "pass" else 0
+                if passes >= 2:
+                    break
+                color = "w" if color == "b" else "b"
+            sgf_path = os.path.abspath(os.path.join(wall_dir, "game_%02d.sgf" % g))
+            tmp_path = sgf_path + ".tmp"
+            gtp.send("printsgf " + tmp_path)
+            result = tag_sgf(tmp_path, name, wall_points, g, resign_result, infos, lzs)
+            with open(os.path.join(wall_dir, "game_%02d_moves.csv" % g), "w", newline="") as f:
+                w = csv.writer(f)
+                w.writerow(["move", "color", "coord", "black_winrate", "black_scoreLead",
+                            "total_visits", "best_move", "best_move_visits"])
+                w.writerows(rows)
+            if not result:
+                result = "unfinished(%d moves)" % moves
+            os.replace(tmp_path, sgf_path)
+            secs = time.time() - t0
+            print("[%s] 第 %d/%d 盤：%d 手，結果 %s，用了 %.0f 秒" %
+                  (tag, g, games, moves, result, secs), flush=True)
+            with SUMMARY_LOCK:
+                new_file = not os.path.exists(summary_path)
+                with_komi = True
+                if not new_file:
+                    with open(summary_path, encoding="utf-8") as f:
+                        with_komi = "komi" in f.readline()
+                with open(summary_path, "a", newline="") as f:
+                    w = csv.writer(f)
+                    if new_file:
+                        w.writerow(["wallSet", "game", "moves", "result", "seconds", "komi"])
+                    row = [name, g, moves, result, "%.0f" % secs]
+                    if with_komi:
+                        row.append("%g" % komi)
+                    w.writerow(row)
+    finally:
+        gtp.close()
+        errlog.close()
+
+
+SUMMARY_LOCK = None
+
+
+def _init_worker(lock):
+    global SUMMARY_LOCK
+    SUMMARY_LOCK = lock
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--katago", default="./katago")
     ap.add_argument("--model", default="model.bin.gz")
     ap.add_argument("--config", default="walls.cfg")
     ap.add_argument("--out", default="wall_games")
-    ap.add_argument("--games", type=int, default=10, help="每組牆下幾盤")
+    ap.add_argument("--games", type=int, default=10, help="每組牆（每個貼目）下幾盤")
     ap.add_argument("--sets", default="", help="用逗號分開的牆名稱；不給就跑 config 裡全部的 wallSet_")
     ap.add_argument("--boardsize", type=int, default=19)
     ap.add_argument("--komi", type=float, default=7.5)
+    ap.add_argument("--komis", default="",
+                    help="貼目掃描，用逗號分開，例如 7.5,5.5,3.5；每組牆每個貼目各下 --games 盤，"
+                         "存在 <out>/<牆>/komi_<貼目>/")
+    ap.add_argument("--plan", default="",
+                    help="CSV 檔，欄位 wallSet,komi,games，每列指定一組牆用哪個貼目下幾盤（會蓋過 --sets/--komis/--games）")
+    ap.add_argument("--workers", type=int, default=1, help="同時開幾個 KataGo 一起下（共用同一張 GPU）")
     ap.add_argument("--max-moves", type=int, default=600, help="超過這麼多手就停 (避免無限下)")
     ap.add_argument("--override", default="", help="額外的 -override-config，例如 maxVisits=500,numSearchThreads=6")
     args = ap.parse_args()
 
-    names = [s.strip() for s in args.sets.split(",") if s.strip()] if args.sets else read_wall_sets(args.config)
-    all_names = set(read_wall_sets(args.config))
-    bad = [n for n in names if n not in all_names]
+    all_names = read_wall_sets(args.config)
+    sweep = bool(args.komis or args.plan)
+    plan = []  # (name, komi, games)
+    if args.plan:
+        with open(args.plan, encoding="utf-8-sig") as f:
+            for r in csv.DictReader(f):
+                plan.append((r["wallSet"].strip(), float(r["komi"]), int(r["games"])))
+    else:
+        names = [s.strip() for s in args.sets.split(",") if s.strip()] if args.sets else all_names
+        komis = [float(k) for k in args.komis.split(",") if k.strip()] if args.komis else [args.komi]
+        plan = [(n, k, args.games) for n in names for k in komis]
+    bad = sorted({n for n, _, _ in plan if n not in set(all_names)})
     if bad:
         sys.exit("config 裡找不到這些牆：%s" % ", ".join(bad))
-    print("要跑的牆 (%d 組)：%s" % (len(names), ", ".join(names)), flush=True)
+    print("要跑 %d 組 (牆, 貼目)，共 %d 盤" % (len(plan), sum(g for _, _, g in plan)), flush=True)
 
     os.makedirs(args.out, exist_ok=True)
-    summary_path = os.path.join(args.out, "summary.csv")
-    new_summary = not os.path.exists(summary_path)
-
-    for name in names:
+    tasks = []
+    for name, komi, games in plan:
         wall_dir = os.path.join(args.out, name)
-        os.makedirs(wall_dir, exist_ok=True)
-        todo = [g for g in range(1, args.games + 1)
-                if not os.path.exists(os.path.join(wall_dir, "game_%02d.sgf" % g))]
-        if not todo:
-            print("[%s] 已經下完 %d 盤，跳過" % (name, args.games), flush=True)
-            continue
+        if sweep:
+            wall_dir = os.path.join(wall_dir, "komi_%g" % komi)
+        tasks.append((name, komi, games, wall_dir, args))
 
-        override = "useWallSet=%s,defaultBoardSize=%d,reportAnalysisWinratesAs=BLACK,logDir=%s" % (
-            name, args.boardsize, os.path.join(wall_dir, "logs"))
-        if args.override:
-            override += "," + args.override
-        cmd = [args.katago, "gtp", "-model", args.model, "-config", args.config,
-               "-override-config", override]
-        errlog = open(os.path.join(wall_dir, "katago_stderr.log"), "a")
-        gtp = Gtp(cmd, errlog)
-        try:
-            walls_resp = gtp.send("kata-get-walls")
-            print("[%s] 牆：%s" % (name, walls_resp), flush=True)
-            parts = walls_resp.split()
-            wall_points = parts[2] if len(parts) >= 3 and parts[2] != "none" else ""
-            gtp.send("boardsize %d" % args.boardsize)
-            gtp.send("komi %g" % args.komi)
-            for g in todo:
-                t0 = time.time()
-                gtp.send("clear_board")
-                color = "b"
-                passes = 0
-                moves = 0
-                resign_result = ""
-                infos = []
-                lzs = []
-                rows = []
-                while moves < args.max_moves:
-                    # interval 很大 = 只在搜尋結束時回報一次分析
-                    resp = gtp.send("kata-genmove_analyze %s interval 100000 rootInfo true" % color)
-                    mv, info = parse_info(resp)
-                    lzs.append(make_lz(resp, color))
-                    mv = mv.lower()
-                    moves += 1
-                    if info is not None:
-                        wr, lead, visits, best, best_visits = info
-                        rows.append([moves, color.upper(), mv, "%.4f" % wr, "%.2f" % lead,
-                                     visits, best.lower(), best_visits])
-                    if mv != "resign":
-                        infos.append(info)
-                    if mv == "resign":
-                        resign_result = "W+R" if color == "b" else "B+R"
-                        break
-                    passes = passes + 1 if mv == "pass" else 0
-                    if passes >= 2:
-                        break
-                    color = "w" if color == "b" else "b"
-                sgf_path = os.path.abspath(os.path.join(wall_dir, "game_%02d.sgf" % g))
-                tmp_path = sgf_path + ".tmp"
-                gtp.send("printsgf " + tmp_path)
-                result = tag_sgf(tmp_path, name, wall_points, g, resign_result, infos, lzs)
-                with open(os.path.join(wall_dir, "game_%02d_moves.csv" % g), "w", newline="") as f:
-                    w = csv.writer(f)
-                    w.writerow(["move", "color", "coord", "black_winrate", "black_scoreLead",
-                                "total_visits", "best_move", "best_move_visits"])
-                    w.writerows(rows)
-                if not result:
-                    result = "unfinished(%d moves)" % moves
-                os.replace(tmp_path, sgf_path)
-                secs = time.time() - t0
-                print("[%s] 第 %d/%d 盤：%d 手，結果 %s，用了 %.0f 秒" %
-                      (name, g, args.games, moves, result, secs), flush=True)
-                with open(summary_path, "a", newline="") as f:
-                    w = csv.writer(f)
-                    if new_summary:
-                        w.writerow(["wallSet", "game", "moves", "result", "seconds"])
-                        new_summary = False
-                    w.writerow([name, g, moves, result, "%.0f" % secs])
-        finally:
-            gtp.close()
-            errlog.close()
+    import multiprocessing as mp
+    lock = mp.Lock()
+    if args.workers <= 1:
+        _init_worker(lock)
+        for t in tasks:
+            play_task(t)
+    else:
+        with mp.Pool(args.workers, initializer=_init_worker, initargs=(lock,)) as pool:
+            for _ in pool.imap_unordered(play_task, tasks):
+                pass
     print("全部完成，棋譜在 %s/" % args.out, flush=True)
 
 
