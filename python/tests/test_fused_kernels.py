@@ -766,3 +766,33 @@ def test_board_attention_keys_not_at_start(monkeypatch, skip_empty):
     for a, b in zip(out, ref):
         assert torch.isfinite(a).all()
         assert _rel(a.float(), b) < 2e-3
+
+
+def test_transformer_forward_on_cpu():
+    """A transformer model runs on CPU through both trunk paths: flex attention, which Inductor does not compile
+    there, is only used on CUDA."""
+    from katago.train import modelconfigs
+    from katago.train.model_pytorch import Model
+    from benchmark_fresh_model import load_batch
+
+    cfg = modelconfigs.config_of_name["b10c384h6nbttflrs-fson-silu"].copy()
+    batch = load_batch(os.path.join(os.path.dirname(__file__), "..", "testdata", "benchmark_data_1024.npz"), 2, 19, cfg,
+                       torch.device("cpu"))
+    model = Model(cfg, 19)
+    model.initialize()
+    assert model.use_flex_attention
+    for per_block in (False, True):
+        model.compile_per_block_trunk = per_block
+        outs = model(batch["binaryInputNCHW"], batch["globalInputNC"])
+        assert all(torch.isfinite(o).all() for heads in outs for o in heads)
+
+
+def test_cuda_graph_compile_mode_rejected_with_per_block_trunk(monkeypatch):
+    from katago.train import modelconfigs, trainloop_helpers
+    from katago.train.model_pytorch import Model
+
+    monkeypatch.setenv("KATAGO_COMPILE_MODE", "max-autotune")
+    model = Model(modelconfigs.config_of_name["b10c384h6nbttflrs-fson-silu"].copy(), 19)
+    with pytest.raises(ValueError, match="max-autotune-no-cudagraphs"):
+        trainloop_helpers.configure_model_for_compile(model, per_block=True)
+    trainloop_helpers.configure_model_for_compile(model, per_block=False)

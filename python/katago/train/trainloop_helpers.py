@@ -35,6 +35,7 @@ KATAGO_COMPILE_MODE (default "default"):
   torch.compile mode for the model and compiled loss.
   "max-autotune-no-cudagraphs" trades minutes of extra compile/tuning time for a few percent throughput.
   It retunes per GPU model, per batch size, so it should be re-measured on each machine.
+  "max-autotune" adds CUDA graphs and only works with KATAGO_COMPILE_PER_BLOCK=0.
 KATAGO_MODEL_NORMS_ONLY_AT_PRINT (default 1):
   Compute model norm metrics only on logging batches instead of every batch.
 KATAGO_COMPILE_TRAINING_LOSS (default 1):
@@ -294,6 +295,13 @@ def configure_model_for_compile(raw_model, per_block=None):
     if per_block and not raw_model.supports_per_block_compile():
         logging.info("Model does not support per-block compilation, compiling it as a single graph instead")
         per_block = False
+    if per_block and get_compile_mode() == "max-autotune":
+        # CUDA graph trees reuse a graph's output memory on its next replay, and the per-block trunk replays one
+        # compiled graph for every block, so each block's output would be overwritten while it is still needed.
+        raise ValueError(
+            "KATAGO_COMPILE_MODE=max-autotune uses CUDA graphs, which do not work with the per-block compiled trunk "
+            "(KATAGO_COMPILE_PER_BLOCK, on by default for transformers): one compiled graph runs every block, and each "
+            "run overwrites the previous block's output. Use KATAGO_COMPILE_MODE=max-autotune-no-cudagraphs instead.")
     raw_model.compile_per_block_trunk = per_block
     _configure_persistent_swiglu(raw_model)
     raw_model.packed_tokens = False

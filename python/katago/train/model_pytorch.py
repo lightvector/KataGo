@@ -3709,7 +3709,8 @@ class Model(torch.nn.Module):
                     block.normactconvq.norm.skip_mask = True
         # Flex-attention with a block mask built once per forward, instead of the
         # additive -inf attention bias whose handling roughly doubles the cost of
-        # the mem-efficient SDPA backend. Same masking semantics (keys only).
+        # the mem-efficient SDPA backend. Same masking semantics (keys only). CUDA only: on other devices
+        # (where Inductor fails to compile flex attention, for example on CPU) the forward uses the bias instead.
         self.use_flex_attention = (
             env_flag("KATAGO_FLEX_ATTENTION", default=True) and trunk_is_plain_transformer
         )
@@ -4030,7 +4031,7 @@ class Model(torch.nn.Module):
         if self.tab_module is not None:
             tab_keys, tab_queries = self.tab_module(out, mask)
             block_shared_data[TAB_KQ] = TABKeyQueryData(keys=tab_keys, queries=tab_queries)
-        if self.use_flex_attention:
+        if self.use_flex_attention and mask.is_cuda:
             block_shared_data[FLEX_BLOCK_MASK] = build_flex_attention_block_mask(mask)
             block_shared_data[BOARD_KEYMASK] = (mask.reshape(mask.shape[0], -1) > 0.5).to(torch.int8)
         if self.attn_logit_penalty_cap is not None:
@@ -4398,7 +4399,7 @@ class Model(torch.nn.Module):
             for t in (out, block_mask, packed.pos):
                 torch._dynamo.maybe_mark_dynamic(t, 1)
         else:
-            if self.use_flex_attention:
+            if self.use_flex_attention and mask.is_cuda:
                 block_shared_data[FLEX_BLOCK_MASK] = build_flex_attention_block_mask(mask, compile_inner=True)
                 block_shared_data[BOARD_KEYMASK] = (mask.reshape(mask.shape[0], -1) > 0.5).to(torch.int8)
             block_mask = mask.view(batch_size, orig_H * orig_W, 1) if self.transformer_seq_layout else mask
