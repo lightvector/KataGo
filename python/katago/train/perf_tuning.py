@@ -66,7 +66,21 @@ def model_kernel_shapes(model):
             if entry not in ffn:
                 ffn.append(entry)
     board = bool(attn) and all(a["q_head_dim"] == a["v_head_dim"] and a["q_head_dim"] in (16, 32, 64, 128) for a in attn)
-    return dict(attention=attn, swiglu=ffn, flex=bool(getattr(model, "use_flex_attention", False)), board_attention=board)
+    return dict(attention=attn, swiglu=ffn, flex=bool(getattr(model, "use_flex_attention", False)), board_attention=board,
+                packed_tokens=bool(model.supports_packed_tokens()))
+
+
+def _packed_layout(board_mask):
+    """(T,) indices of the on-board positions of board_mask ((B, 1, H, W) or (B, S) 0/1) in the flattened (B * S)
+    layout, the (2, T) int32 positions as in model_pytorch.PackedTokens, and cu_seqlens."""
+    batch = board_mask.shape[0]
+    seq = board_mask[0].numel()
+    onboard = board_mask.reshape(batch, seq) > 0.5
+    index = onboard.reshape(-1).nonzero().squeeze(1)
+    pos = torch.stack([index % seq, index // seq]).to(torch.int32)
+    cu = torch.zeros(batch + 1, dtype=torch.int32, device=board_mask.device)
+    cu[1:] = torch.cumsum(onboard.sum(dim=1, dtype=torch.int32), dim=0)
+    return index, pos, cu
 
 
 # ---------------------------------------------------------------------------------------------------------
@@ -85,7 +99,7 @@ def _flex_grids(size):
     return list(fwd), list(bwd)
 
 
-def tune_flex(board_mask, num_heads, head_dim, default_opts, size="standard", min_gain=0.02, log=print):
+def tune_flex(board_mask, num_heads, head_dim, default_opts, size="standard", min_gain=0.02, log=print, dtype=torch.float16):
     """Tune flex attention kernel_options for head dim `head_dim` with the board key mask of `board_mask`
     ((B, 1, H, W) or (B, S) 0/1), with the default 128-token block mask and, except for size "quick", also with a
     64-token block mask. Returns (options or None, block mask size or None, info dict); None means keep the
@@ -101,7 +115,7 @@ def tune_flex(board_mask, num_heads, head_dim, default_opts, size="standard", mi
     onboard = keys_onboard.reshape(batch, 1, seq, 1)
     scale = 1.0 / math.sqrt(head_dim)
     gen = torch.Generator(device=dev).manual_seed(0)
-    q0, k0, v0, g0 = [torch.randn(batch, num_heads, seq, head_dim, device=dev, dtype=torch.float16, generator=gen) for _ in range(4)]
+    q0, k0, v0, g0 = [torch.randn(batch, num_heads, seq, head_dim, device=dev, dtype=dtype, generator=gen) for _ in range(4)]
 
     def mask_mod(b, h, q_idx, kv_idx):
         return keys_onboard[b, kv_idx]
@@ -246,7 +260,11 @@ def _flex_time_fresh_process(board_mask, num_heads, head_dim, opts, block_size):
         env.pop("KATAGO_PERF_CONFIG", None)
         cmd = [sys.executable, "-m", "katago.train.perf_tuning", "flex_time", mask_path, str(board_mask.device.index or 0),
                str(num_heads), str(head_dim), str(block_size), json.dumps(opts)]
-        p = subprocess.run(cmd, env=env, capture_output=True, text=True, cwd=os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+        try:
+            p = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=900,
+                               cwd=os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+        except subprocess.TimeoutExpired:
+            return None
         for line in p.stdout.splitlines():
             if line.startswith("FLEX_TIME "):
                 return float(line.split()[1])
@@ -282,7 +300,7 @@ def _flex_time_main(mask_path, device_index, num_heads, head_dim, block_size, op
 # ---------------------------------------------------------------------------------------------------------
 # Board attention (katago/train/board_attention.py)
 
-def tune_board_attention(board_mask, num_heads, head_dim, size="standard", min_gain=0.02, log=print):
+def tune_board_attention(board_mask, num_heads, head_dim, size="standard", min_gain=0.02, log=print, dtype=torch.float16):
     """Tune the board attention forward and backward launch configs with the key mask of `board_mask`
     ((B, 1, H, W) or (B, S) 0/1). Returns ({kernel config name: config}, info). Also reports flex attention with
     its current default options for comparison, in info["flex_us"]."""
@@ -295,7 +313,7 @@ def tune_board_attention(board_mask, num_heads, head_dim, size="standard", min_g
     onboard = keymask.bool().reshape(batch, 1, seq, 1)
     scale = 1.0 / math.sqrt(head_dim)
     gen = torch.Generator(device=dev).manual_seed(0)
-    q, k, v, g = [torch.randn(batch, num_heads, seq, head_dim, device=dev, dtype=torch.float16, generator=gen) for _ in range(4)]
+    q, k, v, g = [torch.randn(batch, num_heads, seq, head_dim, device=dev, dtype=dtype, generator=gen) for _ in range(4)]
 
     def masked(t):
         return torch.where(onboard, t.float(), 0.0)
@@ -354,36 +372,51 @@ def tune_board_attention(board_mask, num_heads, head_dim, size="standard", min_g
         log(f"  {name}: default {base_us:.1f} us, best {best_us:.1f} us ({100 * gain:+.1f}%) {best}")
         if gain >= min_gain:
             results[name] = best
+    # Each backward candidate was checked with the chosen forward's logsumexp. Check the chosen pair once more as a
+    # whole, which also covers a backward left at its default.
+    o, lse = ba._fwd_impl(q, k, v, keymask, scale, results.get("board_attn_fwd", ba._FWD_CONFIG))
+    pair_err = check([o] + list(ba._bwd_impl(g, q, k, v, o, lse, keymask, scale, results.get("board_attn_bwd", ba._BWD_CONFIG))))
+    if pair_err > tol:
+        log(f"  board_attn_bwd: the chosen forward and backward configs together are off by {pair_err:.2e}; not using them")
+        results = {}
     return results, info
 
 
 # ---------------------------------------------------------------------------------------------------------
 # Fused RoPE
 
-def tune_rope(batch, pos_len, num_heads, head_dim, v_head_dim, qk_norm, norm_batch, size="standard", min_gain=0.02, log=print):
-    """Tune the fused RoPE forward and backward launch configs. Returns ({kernel config name: config}, info)."""
+def tune_rope(batch, pos_len, num_heads, head_dim, v_head_dim, qk_norm, norm_batch, size="standard", min_gain=0.02, log=print,
+              board_mask=None, dtype=torch.float16):
+    """Tune the fused RoPE forward and backward launch configs. Returns ({kernel config name: config}, info).
+    With board_mask ((B, 1, H, W) 0/1), tunes for the packed sequence of its on-board tokens (see
+    Model.packed_tokens), where the backward handles one batch item per program and BLOCK_B is not searched."""
     from katago.train import fused_rope as fr
 
     dev = torch.device("cuda")
     seq = pos_len * pos_len
     channels = 2 * num_heads * head_dim + num_heads * v_head_dim
     gen = torch.Generator(device=dev).manual_seed(0)
-    qkv = torch.randn(batch, seq, channels, device=dev, dtype=torch.float16, generator=gen)
+    pos = None
+    rows, length = batch, seq
+    if board_mask is not None:
+        _, pos, _ = _packed_layout(board_mask)
+        rows, length = 1, pos.shape[1]
+    qkv = torch.randn(rows, length, channels, device=dev, dtype=dtype, generator=gen)
     freqs = torch.randn(num_heads, head_dim // 2, 2, device=dev, generator=gen) * 0.3
     qw = 1.0 + 0.2 * torch.randn(head_dim, device=dev, generator=gen)
     kw = 1.0 + 0.2 * torch.randn(head_dim, device=dev, generator=gen)
-    grads = [torch.randn(batch, num_heads, seq, d, device=dev, dtype=torch.float16, generator=gen) for d in (head_dim, head_dim, v_head_dim)]
+    grads = [torch.randn(rows, num_heads, length, d, device=dev, dtype=dtype, generator=gen) for d in (head_dim, head_dim, v_head_dim)]
     norm_grads = [torch.randn(norm_batch, num_heads, seq, device=dev, generator=gen) * 0.01 for _ in range(2)] if norm_batch > 0 else [None, None]
 
     def fwd_call():
         if qk_norm:
-            return fr._qkn_fwd_impl(qkv, freqs, qw, kw, 1e-6, pos_len, num_heads, head_dim, v_head_dim, norm_batch)
-        return fr._fwd_impl(qkv, freqs, pos_len, num_heads, head_dim, v_head_dim, norm_batch)
+            return fr._qkn_fwd_impl(qkv, freqs, qw, kw, 1e-6, pos_len, num_heads, head_dim, v_head_dim, norm_batch, pos)
+        return fr._fwd_impl(qkv, freqs, pos_len, num_heads, head_dim, v_head_dim, norm_batch, pos)
 
     def bwd_call():
         if qk_norm:
-            return fr._qkn_bwd_impl(*grads, *norm_grads, qkv, freqs, qw, kw, 1e-6, pos_len, num_heads, head_dim, v_head_dim)
-        return fr._bwd_impl(*grads, *norm_grads, qkv, freqs, pos_len, num_heads, head_dim, v_head_dim)
+            return fr._qkn_bwd_impl(*grads, *norm_grads, qkv, freqs, qw, kw, 1e-6, pos_len, num_heads, head_dim, v_head_dim, pos)
+        return fr._bwd_impl(*grads, *norm_grads, qkv, freqs, pos_len, num_heads, head_dim, v_head_dim, pos)
 
     results = {}
     info = {}
@@ -395,6 +428,15 @@ def tune_rope(batch, pos_len, num_heads, head_dim, v_head_dim, qk_norm, norm_bat
     else:
         fwd_grid = [dict(BLOCK_S=s, num_warps=w, num_stages=st) for s, w, st in itertools.product([16, 32, 64, 128], [1, 2, 4, 8], [1, 2, 3])]
         bwd_grid = [dict(BLOCK_S=s, BLOCK_B=b, num_warps=w, num_stages=st) for s, b, w, st in itertools.product([16, 32, 64], [1, 2, 4, 8], [2, 4, 8], [1, 2, 3])]
+    if pos is not None:
+        # The packed backward ignores BLOCK_B. Keep the default's, so the config stays as good unpacked.
+        default_b = getattr(fr, bwd_attr)["BLOCK_B"]
+        bwd_grid = [c for c in bwd_grid if c["BLOCK_B"] == default_b] or [dict(c, BLOCK_B=default_b) for c in bwd_grid]
+        unique = []
+        for c in bwd_grid:
+            if c not in unique:
+                unique.append(c)
+        bwd_grid = unique
     for (name, attr, call), grid in zip(specs, (fwd_grid, bwd_grid)):
         default = dict(getattr(fr, attr))
         ref = [t.clone() for t in call()]
@@ -428,10 +470,89 @@ def tune_rope(batch, pos_len, num_heads, head_dim, v_head_dim, qk_norm, norm_bat
     return results, info
 
 
+def tune_varlen_attention(board_mask, num_heads, head_dim, size="standard", min_gain=0.02, log=print, dtype=torch.float16):
+    """Tune the packed-sequence board attention forward and backward launch configs (board_attn_varlen_fwd/bwd) on
+    the on-board tokens of board_mask ((B, 1, H, W) 0/1). Returns ({kernel config name: config}, info)."""
+    from katago.train import board_attention as ba
+
+    dev = board_mask.device
+    batch = board_mask.shape[0]
+    seq = board_mask[0].numel()
+    index, _, cu = _packed_layout(board_mask)
+    keymask = board_mask.reshape(batch, seq) > 0.5
+    scale = 1.0 / math.sqrt(head_dim)
+    gen = torch.Generator(device=dev).manual_seed(0)
+    padded = [torch.randn(batch, num_heads, seq, head_dim, device=dev, dtype=dtype, generator=gen) for _ in range(4)]
+
+    def pack(t):
+        return t.transpose(0, 1).reshape(num_heads, batch * seq, -1).index_select(1, index).unsqueeze(0).contiguous()
+
+    q, k, v, g = [pack(t) for t in padded]
+    qf, kf, vf = [t.float().requires_grad_(True) for t in padded[:3]]
+    p = torch.softmax(torch.where(keymask[:, None, None, :], (qf @ kf.transpose(-1, -2)) * scale, float("-inf")), dim=-1)
+    of = p @ vf
+    ref = [pack(t) for t in [of.detach()] + list(torch.autograd.grad(of, (qf, kf, vf), padded[3].float()))]
+    del qf, kf, vf, p, of, padded
+
+    def check(outs):
+        return max(_rel(a.float(), b) for a, b in zip(outs, ref))
+
+    if size == "quick":
+        fwd_grid = [dict(BLOCK_M=bm, BLOCK_N=bn, num_warps=4, num_stages=st) for bm, bn, st in itertools.product([64, 128], [64, 128], [2, 3])]
+        bwd_grid = [dict(BLOCK_M=bm, BLOCK_N=bn, num_warps=4, num_stages=st) for bm, bn, st in itertools.product([32, 64], [64, 128], [1, 2])]
+    else:
+        fwd_grid = [dict(BLOCK_M=bm, BLOCK_N=bn, num_warps=nw, num_stages=st)
+                    for bm, bn, nw, st in itertools.product([32, 64, 128], [32, 64, 128], [2, 4, 8], [1, 2, 3])]
+        bwd_grid = [dict(BLOCK_M=bm, BLOCK_N=bn, num_warps=nw, num_stages=st)
+                    for bm, bn, nw, st in itertools.product([16, 32, 64, 128], [32, 64, 128], [2, 4, 8], [1, 2, 3])]
+
+    max_seqlen = seq
+    results, info = {}, {}
+    o, lse = ba._varlen_fwd_impl(q, k, v, cu, max_seqlen, scale, ba._VARLEN_FWD_CONFIG)
+    dq, dk, dv = ba._varlen_bwd_impl(g, q, k, v, o, lse, cu, max_seqlen, scale, ba._VARLEN_BWD_CONFIG)
+    tol = 2 * check([o, dq, dk, dv]) + 2e-4
+    for name, grid, default in (("board_attn_varlen_fwd", fwd_grid, dict(ba._VARLEN_FWD_CONFIG)),
+                                ("board_attn_varlen_bwd", bwd_grid, dict(ba._VARLEN_BWD_CONFIG))):
+        if name == "board_attn_varlen_fwd":
+            call = lambda cfg: ba._varlen_fwd_impl(q, k, v, cu, max_seqlen, scale, cfg)
+            outs_of = lambda cfg: list(call(cfg)[:1]) + [dq, dk, dv]
+        else:
+            o, lse = ba._varlen_fwd_impl(q, k, v, cu, max_seqlen, scale, results.get("board_attn_varlen_fwd", ba._VARLEN_FWD_CONFIG))
+            call = lambda cfg: ba._varlen_bwd_impl(g, q, k, v, o, lse, cu, max_seqlen, scale, cfg)
+            outs_of = lambda cfg: [o] + list(call(cfg))
+        base_us = _bench_us(lambda: call(default))
+        best, best_us, searched = default, base_us, []
+        for cand in grid:
+            try:
+                if check(outs_of(cand)) > tol:
+                    continue
+                us = _bench_us(lambda: call(cand), warmup=5, rep=40)
+            except Exception:
+                continue
+            searched.append(dict(config=cand, us=us))
+            if us < best_us:
+                best, best_us = cand, us
+        if best is not default:
+            base_us, best_us = _retime_alternating(None, None, default, best, launch=call)
+        gain = base_us / best_us - 1.0
+        info[name] = dict(default_us=base_us, best_us=best_us, gain=gain, best=best, searched=searched)
+        log(f"  {name}: default {base_us:.1f} us, best {best_us:.1f} us ({100 * gain:+.1f}%) {best}")
+        if gain >= min_gain:
+            results[name] = best
+    # As in tune_board_attention, check the chosen forward and backward configs together.
+    o, lse = ba._varlen_fwd_impl(q, k, v, cu, max_seqlen, scale, results.get("board_attn_varlen_fwd", ba._VARLEN_FWD_CONFIG))
+    pair_err = check([o] + list(ba._varlen_bwd_impl(g, q, k, v, o, lse, cu, max_seqlen, scale,
+                                                    results.get("board_attn_varlen_bwd", ba._VARLEN_BWD_CONFIG))))
+    if pair_err > tol:
+        log(f"  board_attn_varlen_bwd: the chosen forward and backward configs together are off by {pair_err:.2e}; not using them")
+        results = {}
+    return results, info
+
+
 # ---------------------------------------------------------------------------------------------------------
 # Fused SwiGLU dual GEMM
 
-def tune_swiglu(num_tokens, in_channels, ffn_channels, size="standard", min_gain=0.02, log=print):
+def tune_swiglu(num_tokens, in_channels, ffn_channels, size="standard", min_gain=0.02, log=print, dtype=torch.float16):
     """Tune the fused SwiGLU forward and backward launch configs for one (K, N) shape with num_tokens rows.
     Returns ({kernel config name: config}, info). Only configs whose BLOCK_K and BLOCK_N divide the shape
     are considered, so the shape stays supported."""
@@ -440,9 +561,9 @@ def tune_swiglu(num_tokens, in_channels, ffn_channels, size="standard", min_gain
     dev = torch.device("cuda")
     M, K, N = num_tokens, in_channels, ffn_channels
     gen = torch.Generator(device=dev).manual_seed(0)
-    x = torch.randn(M, K, device=dev, dtype=torch.float16, generator=gen)
-    w13 = (torch.randn(2 * N, K, device=dev, generator=gen) / K ** 0.5).to(torch.float16)
-    dh = torch.randn(M, N, device=dev, dtype=torch.float16, generator=gen)
+    x = torch.randn(M, K, device=dev, dtype=dtype, generator=gen)
+    w13 = (torch.randn(2 * N, K, device=dev, generator=gen) / K ** 0.5).to(dtype)
+    dh = torch.randn(M, N, device=dev, dtype=dtype, generator=gen)
 
     def launch_fwd(cfg):
         h = torch.empty((M, N), dtype=x.dtype, device=dev)
@@ -478,7 +599,8 @@ def tune_swiglu(num_tokens, in_channels, ffn_channels, size="standard", min_gain
                 out = launch(cand)
             except Exception:
                 continue
-            if not torch.isfinite(out).all().item() or _rel(out.float(), ref) > 2e-3:
+            # Configs differ only in summation order, which changes the output's rounding.
+            if not torch.isfinite(out).all().item() or _rel(out.float(), ref) > (2e-3 if dtype == torch.float16 else 1.5e-2):
                 continue
             us = _bench_us(lambda: launch(cand), warmup=5, rep=40)
             searched.append(dict(config=dict(cand), us=us))
@@ -492,6 +614,93 @@ def tune_swiglu(num_tokens, in_channels, ffn_channels, size="standard", min_gain
         if gain >= min_gain:
             results[name] = best
     return results, info
+
+
+def tune_swiglu_persistent(num_tokens, in_channels, ffn_channels, size="standard", min_gain=0.02, log=print, dtype=torch.float16):
+    """Tune the persistent SwiGLU kernels (KATAGO_FUSED_SWIGLU_PERSISTENT) for one (K, N) shape with num_tokens rows,
+    checking each config against an fp32 reference. Returns ({kernel config name: config}, info, usable): usable is
+    whether both kernels have at least one correct config (the default or a searched one) on this GPU. Configs are
+    only returned when faster than the persistent default by min_gain. info also reports the default fused kernel's
+    time with its current config, for comparison."""
+    from katago.train import fused_swiglu as fs
+
+    dev = torch.device("cuda")
+    M, K, N = num_tokens, in_channels, ffn_channels
+    gen = torch.Generator(device=dev).manual_seed(0)
+    x = torch.randn(M, K, device=dev, dtype=dtype, generator=gen)
+    w1 = (torch.randn(N, K, device=dev, generator=gen) / K ** 0.5).to(dtype)
+    w2 = (torch.randn(N, K, device=dev, generator=gen) / K ** 0.5).to(dtype)
+    w13 = torch.cat([w1, w2], dim=0)
+    w13i = fs.interleave_rows(w1, w2).contiguous()
+    dh = torch.randn(M, N, device=dev, dtype=dtype, generator=gen)
+    x1 = x.float() @ w1.float().t()
+    gate = x.float() @ w2.float().t()
+    sig = torch.sigmoid(x1)
+    refs = {
+        "swiglu_persistent_fwd": x1 * sig * gate,
+        "swiglu_persistent_bwd": torch.stack([dh.float() * gate * sig * (1 + x1 * (1 - sig)), dh.float() * x1 * sig],
+                                             dim=2).reshape(M, 2 * N),
+    }
+    del x1, gate, sig
+    launches = {
+        "swiglu_persistent_fwd": (lambda cfg: fs._persistent_fwd_impl(x, w13i, cfg), lambda: fs._fwd_impl(x, w13),
+                                  dict(fs._PERSISTENT_FWD_CONFIG)),
+        "swiglu_persistent_bwd": (lambda cfg: fs._persistent_bwd_impl(x, w13i, dh, cfg), lambda: fs._bwd_intermediates_impl(x, w13, dh),
+                                  dict(fs._PERSISTENT_BWD_CONFIG)),
+    }
+    if size == "quick":
+        shapes = [(128, 64, 4), (128, 128, 8)]
+        grid = list(itertools.product(shapes, [64], [3], [False], [False, True], [1, 2]))
+    else:
+        shapes = [(128, 64, 4), (128, 64, 8), (128, 128, 8), (256, 64, 8)]
+        grid = list(itertools.product(shapes, [64, 128], [3, 4], [False, True], [False, True], [1, 2]))
+
+    results, info, usable = {}, {}, True
+    for name, (launch, shipped, default) in launches.items():
+        ref = refs[name]
+        shipped_out = shipped().float()
+        shipped_err = _rel(shipped_out[:, :N] if name.endswith("bwd") else shipped_out,
+                           ref.view(M, N, 2)[:, :, 0] if name.endswith("bwd") else ref)
+        del shipped_out
+        tol = 1.5 * shipped_err + 1e-4
+        shipped_us = _bench_us(shipped)
+
+        def valid(cfg):
+            if K % cfg["BLOCK_K"] or N % cfg["BLOCK_N"]:
+                return False
+            try:
+                out = launch(cfg)
+            except Exception:
+                return False
+            return bool(torch.isfinite(out).all().item()) and _rel(out.float(), ref) <= tol
+
+        default_ok = valid(default)
+        default_us = _bench_us(lambda: launch(default)) if default_ok else float("inf")
+        best, best_us, searched = (default if default_ok else None), default_us, []
+        for (bm, bn, nw), bk, st, ws, fl, pps in grid:
+            cand = dict(BLOCK_M=bm, BLOCK_N=bn, BLOCK_K=bk, GROUP_M=8, PROGRAMS_PER_SM=pps, FLATTEN=fl, WARP_SPEC=ws,
+                        num_warps=nw, num_stages=st)
+            if not valid(cand):
+                continue
+            us = _bench_us(lambda: launch(cand), warmup=5, rep=40)
+            searched.append(dict(config=dict(cand), us=us))
+            if us < best_us:
+                best, best_us = cand, us
+        if best is None:
+            usable = False
+            info[name] = dict(shipped_us=shipped_us, usable=False, searched=searched)
+            log(f"  {name} (K={K}, N={N}): no correct config on this GPU")
+            continue
+        if default_ok and best is not default:
+            default_us, best_us = _retime_alternating(None, None, default, best, launch=launch)
+        gain = default_us / best_us - 1.0 if default_ok else float("inf")
+        info[name] = dict(default_us=default_us, best_us=best_us, gain=gain, best=best, shipped_us=shipped_us,
+                          usable=True, searched=searched)
+        log(f"  {name} (K={K}, N={N}): default {default_us:.1f} us, best {best_us:.1f} us, "
+            f"default fused kernel {shipped_us:.1f} us ({shipped_us / best_us:.2f}x) {best}")
+        if gain >= min_gain:
+            results[name] = best
+    return results, info, usable
 
 
 if __name__ == "__main__":

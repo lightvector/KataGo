@@ -35,12 +35,14 @@ PERF_CONFIG_ENV = "KATAGO_PERF_CONFIG"
 SETTING_NAMES = {
     "KATAGO_FUSED_QKV_PROJ",
     "KATAGO_FUSED_SWIGLU_KERNEL",
+    "KATAGO_FUSED_SWIGLU_PERSISTENT",
     "KATAGO_FUSED_ROPE_BACKWARD",
     "KATAGO_FUSED_QK_NORM",
     "KATAGO_FUSED_ROPE_PENALTY_NORMS",
     "KATAGO_FLEX_ATTENTION",
     "KATAGO_FLEX_KERNEL_OPTIONS",
     "KATAGO_ATTENTION_KERNEL",
+    "KATAGO_PACKED_TOKENS",
     "KATAGO_COMPILE_MODE",
     "KATAGO_COMPILE_PER_BLOCK",
     "KATAGO_MUON_BATCHED_NS",
@@ -70,10 +72,14 @@ KERNEL_CONFIG_NAMES = {
     "rope_qkn_bwd": "katago/train/fused_rope.py",
     "swiglu_fwd": "katago/train/fused_swiglu.py",
     "swiglu_bwd": "katago/train/fused_swiglu.py",
+    "swiglu_persistent_fwd": "katago/train/fused_swiglu.py",
+    "swiglu_persistent_bwd": "katago/train/fused_swiglu.py",
     "flex_head_dim_32": "katago/train/model_pytorch.py",
     "flex_block_mask": "katago/train/model_pytorch.py",
     "board_attn_fwd": "katago/train/board_attention.py",
     "board_attn_bwd": "katago/train/board_attention.py",
+    "board_attn_varlen_fwd": "katago/train/board_attention.py",
+    "board_attn_varlen_bwd": "katago/train/board_attention.py",
 }
 
 _loaded = None
@@ -127,10 +133,19 @@ def get_setting(name: str) -> Optional[str]:
 
 
 def kernel_config(name: str, default: dict) -> dict:
-    """Launch parameters for kernel `name`: the performance config's entry if it has one, else `default`."""
+    """Launch parameters for kernel `name`: `default` updated with the performance config's entry, if it has one.
+    An entry with a parameter the code does not have (from a config written for another code version) is an
+    error, since the kernel would otherwise run with a parameter silently ignored."""
     assert name in KERNEL_CONFIG_NAMES, name
     override = _load().get("kernel_configs", {}).get(name)
-    return dict(default) if override is None else dict(override)
+    if override is None:
+        return dict(default)
+    unknown = sorted(set(override) - set(default))
+    if unknown:
+        raise ValueError(f"Performance config {os.environ.get(PERF_CONFIG_ENV)}: kernel config {name!r} has unknown "
+                         f"parameters {unknown} (known: {sorted(default)}). Was it written for another version of the "
+                         "code? Rerun tune_training_perf.py.")
+    return dict(default, **override)
 
 
 def describe() -> str:
@@ -152,7 +167,8 @@ def check_matches_setup(gpu_name: str, num_gpus: int, model_kind: str, batch_siz
     if not tuned_for:
         return
     current = {"gpu_name": gpu_name, "num_gpus": num_gpus, "model_kind": model_kind, "batch_size": batch_size}
-    mismatched = {k: (tuned_for.get(k), v) for k, v in current.items() if k in tuned_for and tuned_for[k] != v}
+    # None means unknown here (a resumed run without -model-kind, for example), not a mismatch.
+    mismatched = {k: (tuned_for.get(k), v) for k, v in current.items() if v is not None and k in tuned_for and tuned_for[k] != v}
     try:
         import torch
         import triton

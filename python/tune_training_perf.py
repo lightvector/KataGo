@@ -7,9 +7,11 @@ the hardware and setup, checks the result, and writes a JSON config (format in k
 Train with it by setting KATAGO_PERF_CONFIG=<config path> in the environment of train.py.
 
 Phases:
-  1. Kernel launch configs: microbenchmarks of the custom kernels (flex attention, fused RoPE, fused SwiGLU)
-     at this setup's exact shapes. Every candidate's outputs and gradients are checked against the default
-     config's, and a candidate is kept only if it is faster by at least -kernel-min-gain.
+  1. Kernel launch configs: microbenchmarks of the custom kernels at this setup's exact shapes: attention (the
+     packed-sequence kernels when the model packs on-board tokens, otherwise flex attention and the board
+     attention kernels), fused RoPE, fused SwiGLU, and on GPUs of compute capability 9.0 or higher the
+     persistent SwiGLU kernels. Every candidate's outputs and gradients are checked against a reference, and a
+     candidate is kept only if it is faster than the default config by at least -kernel-min-gain.
   2. Settings: whole training steps (benchmark_fresh_model.py -mode trainloop) with each candidate setting
      added to the current config in turn. Each comparison runs blocks of four benchmark runs in the order
      current, candidate, candidate, current, so that slow drift cancels, and adds blocks until the result is
@@ -52,8 +54,10 @@ DEFAULT_DATA = os.path.join(HERE, "testdata", "benchmark_data_1024.npz")
 # names a condition on the setup (see setting_applies). "prior" says how much the measurement must favor a
 # change before it is kept (see PRIORS).
 SETTING_CANDIDATES = [
+    dict(name="KATAGO_FUSED_SWIGLU_PERSISTENT", values=["1"], tiers=("quick", "standard", "thorough"), requires="swiglu_persistent", prior="neutral"),
     dict(name="KATAGO_FUSED_SWIGLU_KERNEL", values=["0"], tiers=("quick", "standard", "thorough"), requires="fused_swiglu", prior="neutral"),
     dict(name="KATAGO_ATTENTION_KERNEL", values=["board"], tiers=("quick", "standard", "thorough"), requires="board_attention", prior="neutral"),
+    dict(name="KATAGO_PACKED_TOKENS", values=["0"], tiers=("thorough",), requires="packed_tokens", prior="default_favored"),
     dict(name="TORCHINDUCTOR_MAX_AUTOTUNE_GEMM", values=["1"], tiers=("quick", "standard", "thorough"), prior="neutral"),
     dict(name="KATAGO_MUON_GATHER_BF16_UPDATES", values=["0"], tiers=("quick", "standard", "thorough"), requires="ddp_muon", prior="neutral"),
     dict(name="KATAGO_MUON_NS_BATCH_SIZE", values=["64", "16"], tiers=("quick", "standard", "thorough"), requires="muon", prior="neutral"),
@@ -63,7 +67,7 @@ SETTING_CANDIDATES = [
     dict(name="KATAGO_PREFERRED_BLAS", values=["cublaslt"], tiers=("standard", "thorough"), prior="neutral"),
     dict(name="KATAGO_DDP_BUCKET_CAP_MB", values=["10", "50", "100"], tiers=("standard", "thorough"), requires="ddp", prior="neutral"),
     dict(name="KATAGO_FUSED_QKV_PROJ", values=["0"], tiers=("thorough",), requires="transformer", prior="default_favored"),
-    dict(name="KATAGO_FLEX_ATTENTION", values=["0"], tiers=("thorough",), requires="flex", prior="default_favored"),
+    dict(name="KATAGO_FLEX_ATTENTION", values=["0"], tiers=("thorough",), requires="flex_unpacked", prior="default_favored"),
     dict(name="KATAGO_COMPILE_MODE", values=["max-autotune-no-cudagraphs"], tiers=("thorough",), prior="neutral"),
     dict(name="KATAGO_DDP_STATIC_GRAPH", values=["0"], tiers=("thorough",), requires="ddp", prior="default_favored"),
 ]
@@ -112,6 +116,9 @@ def parse_args(argv=None):
     p.add_argument("-attn-logit-penalty-batch-frac", type=float, default=1.0)
     p.add_argument("-wd-floor-frac", type=float, default=None)
     p.add_argument("-pos-len", type=int, default=19)
+    p.add_argument("-distinct-batches", type=int, default=None,
+                   help="Different batches each benchmark run cycles through, so that per-batch variation such as the "
+                        "packed token count is measured. Default: up to 4, as many as -data holds")
     p.add_argument("-data", default=DEFAULT_DATA, help="npz file the benchmark batches come from")
     p.add_argument("-tier", default="standard", choices=["quick", "standard", "thorough"])
     p.add_argument("-output", required=True, help="Path of the performance config to write")
@@ -149,32 +156,48 @@ def kernel_worker(args):
     shapes = perf_tuning.model_kernel_shapes(model)
     props = torch.cuda.get_device_properties(dev)
     out = dict(shapes=shapes, gpu_name=props.name, gpu_memory_bytes=props.total_memory, kernel_configs={}, kernel_info={})
+    # Written now and again at the end, so that the model's shapes and the GPU are known even if a candidate kernel
+    # crashes this process.
+    with open(args["kernel_worker"], "w") as f:
+        json.dump(out, f, indent=1)
     batch = args["batch_size"]
     half = args["use_amp"] or args["use_bf16"]
+    dtype = torch.bfloat16 if args["use_bf16"] else torch.float16
     if not half:
         print("Kernel phase skipped: the fused kernels are used only under fp16/bf16 autocast")
     elif shapes["attention"]:
         attn = shapes["attention"][0]
         if len(shapes["attention"]) > 1:
             print(f"Model has several attention shapes; tuning for the first: {attn}")
-        if shapes["flex"]:
+        packed = shapes["packed_tokens"]
+        if packed:
+            # Flex and the unpacked board attention are not used. Packing is only turned off in the thorough tier, and
+            # then runs with their default launch configs.
+            print("Tuning packed-sequence attention launch configs")
+            data = load_batch(args["data"], batch, args["pos_len"], cfg, dev)
+            board = data["binaryInputNCHW"][:, 0:1]
+            best, info = perf_tuning.tune_varlen_attention(board, attn["num_heads"], attn["q_head_dim"], size, args["kernel_min_gain"], log, dtype=dtype)
+            out["kernel_info"].update(info)
+            out["kernel_configs"].update(best)
+            del data, board
+        if shapes["flex"] and not packed:
             default = get_flex_kernel_options(attn["q_head_dim"], attn["v_head_dim"])
             if default is not None:
                 print("Tuning flex attention launch options")
                 data = load_batch(args["data"], batch, args["pos_len"], cfg, dev)
                 board = data["binaryInputNCHW"][:, 0:1]
-                best, block_size, info = perf_tuning.tune_flex(board, attn["num_heads"], attn["q_head_dim"], default, size, args["kernel_min_gain"], log)
+                best, block_size, info = perf_tuning.tune_flex(board, attn["num_heads"], attn["q_head_dim"], default, size, args["kernel_min_gain"], log, dtype=dtype)
                 out["kernel_info"]["flex_head_dim_32"] = info
                 if best is not None:
                     out["kernel_configs"]["flex_head_dim_32"] = best
                 if block_size is not None:
                     out["kernel_configs"]["flex_block_mask"] = {"BLOCK_SIZE": block_size}
                 del data, board
-        if shapes["flex"] and shapes["board_attention"] and attn["q_head_dim"] == attn["v_head_dim"]:
+        if shapes["flex"] and shapes["board_attention"] and not packed and attn["q_head_dim"] == attn["v_head_dim"]:
             print("Tuning board attention launch configs")
             data = load_batch(args["data"], batch, args["pos_len"], cfg, dev)
             board = data["binaryInputNCHW"][:, 0:1]
-            best, info = perf_tuning.tune_board_attention(board, attn["num_heads"], attn["q_head_dim"], size, args["kernel_min_gain"], log)
+            best, info = perf_tuning.tune_board_attention(board, attn["num_heads"], attn["q_head_dim"], size, args["kernel_min_gain"], log, dtype=dtype)
             out["kernel_info"].update(info)
             out["kernel_configs"].update(best)
             del data, board
@@ -183,8 +206,11 @@ def kernel_worker(args):
             norm_batch = 0
             if args["attn_logit_penalty_cap"] is not None:
                 norm_batch = max(1, int(math.ceil(batch * args["attn_logit_penalty_batch_frac"])))
+            rope_board = None
+            if packed:
+                rope_board = load_batch(args["data"], batch, args["pos_len"], cfg, dev)["binaryInputNCHW"][:, 0:1]
             best, info = perf_tuning.tune_rope(batch, args["pos_len"], attn["num_heads"], attn["q_head_dim"], attn["v_head_dim"],
-                                               attn["qk_norm"], norm_batch, size, args["kernel_min_gain"], log)
+                                               attn["qk_norm"], norm_batch, size, args["kernel_min_gain"], log, board_mask=rope_board, dtype=dtype)
             out["kernel_info"].update(info)
             out["kernel_configs"].update(best)
     if half and shapes["swiglu"]:
@@ -192,11 +218,30 @@ def kernel_worker(args):
         # block sizes divide every shape.
         k, n = max(shapes["swiglu"], key=lambda s: s[0] * s[1])
         print(f"Tuning fused SwiGLU launch configs (K={k}, N={n})")
-        best, info = perf_tuning.tune_swiglu(batch * args["pos_len"] ** 2, k, n, size, args["kernel_min_gain"], log)
+        best, info = perf_tuning.tune_swiglu(batch * args["pos_len"] ** 2, k, n, size, args["kernel_min_gain"], log, dtype=dtype)
         for name, c in best.items():
             if all(kk % c["BLOCK_K"] == 0 and nn % c["BLOCK_N"] == 0 for kk, nn in shapes["swiglu"]):
                 out["kernel_configs"][name] = c
         out["kernel_info"].update(info)
+        from katago.train import fused_swiglu
+        if fused_swiglu.persistent_available(dev):
+            print(f"Tuning persistent SwiGLU launch configs (K={k}, N={n})")
+            best, info, usable = perf_tuning.tune_swiglu_persistent(batch * args["pos_len"] ** 2, k, n, size, args["kernel_min_gain"], log, dtype=dtype)
+            out["kernel_info"].update(info)
+            configs = {name: best.get(name, getattr(fused_swiglu, attr)) for name, attr in
+                       (("swiglu_persistent_fwd", "_PERSISTENT_FWD_CONFIG"), ("swiglu_persistent_bwd", "_PERSISTENT_BWD_CONFIG"))}
+            # Offered as a setting only when both kernels have a correct config that tiles every FFN shape, and their
+            # combined time beats the default fused kernel's.
+            faster = usable and (
+                info["swiglu_persistent_fwd"]["best_us"] + info["swiglu_persistent_bwd"]["best_us"]
+                < info["swiglu_persistent_fwd"]["shipped_us"] + info["swiglu_persistent_bwd"]["shipped_us"])
+            if usable and not faster:
+                print("  swiglu_persistent: slower than the default fused kernel here, not offered as a setting")
+            shapes["swiglu_persistent"] = faster and all(
+                fused_swiglu.persistent_supported_shape(kk, nn, configs["swiglu_persistent_fwd"], configs["swiglu_persistent_bwd"])
+                for kk, nn in shapes["swiglu"])
+            if shapes["swiglu_persistent"]:
+                out["kernel_configs"].update(best)
     with open(args["kernel_worker"], "w") as f:
         json.dump(out, f, indent=1)
 
@@ -206,6 +251,31 @@ def kernel_worker(args):
 
 def gpu_args(args):
     return ["-multi-gpus", args["multi_gpus"]] if args["multi_gpus"] else ["-gpu", str(args["gpu"])]
+
+
+def free_port():
+    import socket
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("localhost", 0))
+        return sock.getsockname()[1]
+
+
+def run_child(cmd, env, timeout):
+    """Run cmd in its own process group and return (returncode, combined output), or (None, output so far) if it
+    timed out. On timeout the whole group is killed, including DDP worker processes it spawned."""
+    import signal
+    p = subprocess.Popen(cmd, env=env, cwd=HERE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                         start_new_session=True)
+    try:
+        out, _ = p.communicate(timeout=timeout)
+        return p.returncode, out
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(p.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        out, _ = p.communicate()
+        return None, out
 
 
 def common_setup_args(args):
@@ -233,6 +303,7 @@ def run_benchmark(args, config, workdir, log, label, iters=None, warmup_iters=No
     write_config(path, config)
     cmd = [sys.executable, os.path.join(HERE, "benchmark_fresh_model.py")] + common_setup_args(args) + gpu_args(args) + [
         "-optimizer", args["optimizer"], "-mode", "trainloop", "-data", args["data"],
+        "-distinct-batches", str(args["distinct_batches"]), "-master-port", str(free_port()),
         "-num-iters", str(iters or args["iters"]), "-warmup-iters", str(warmup_iters or args["warmup_iters"])]
     if args["use_amp"]:
         cmd.append("-use-amp")
@@ -246,27 +317,28 @@ def run_benchmark(args, config, workdir, log, label, iters=None, warmup_iters=No
         cmd += ["-wd-floor-frac", str(args["wd_floor_frac"])]
     env = clean_env()
     env["KATAGO_PERF_CONFIG"] = path
-    try:
-        p = subprocess.run(cmd, env=env, cwd=HERE, capture_output=True, text=True, timeout=3600)
-    except subprocess.TimeoutExpired:
+    returncode, text = run_child(cmd, env, timeout=3600)
+    if returncode is None:
         log(f"    {label}: timed out")
         return None
-    text = p.stdout + p.stderr
     tp = re.search(r"Throughput: ([\d,.]+) samples/s", text)
-    if p.returncode != 0 or tp is None:
-        log(f"    {label}: benchmark failed (exit {p.returncode}): {tail(text)}")
+    if returncode != 0 or tp is None:
+        log(f"    {label}: benchmark failed (exit {returncode}): {tail(text)}")
         return None
     peak = re.search(r"Peak GPU memory \(rank 0\): ([\d.]+) GiB", text)
     loss = re.search(r"Final loss_sum: ([-\d.eE+naif]+)", text)
     warm = re.search(r"Warmup took ([\d.]+) s", text)
+    skipped = re.search(r"Bad-gnorm batches: \d+/\d+ \((\d+) nonfinite", text)
     return dict(throughput=float(tp.group(1).replace(",", "")), peak_gib=float(peak.group(1)) if peak else None,
-                loss=float(loss.group(1)) if loss else None, warmup_s=float(warm.group(1)) if warm else None)
+                loss=float(loss.group(1)) if loss else None, warmup_s=float(warm.group(1)) if warm else None,
+                nonfinite_steps=int(skipped.group(1)) if skipped else None)
 
 
 def run_preflight(args, config, workdir, log):
     path = os.path.join(workdir, "validate.json")
     write_config(path, config)
-    cmd = [sys.executable, os.path.join(HERE, "check_training_paths.py")] + common_setup_args(args) + gpu_args(args)
+    cmd = [sys.executable, os.path.join(HERE, "check_training_paths.py")] + common_setup_args(args) + gpu_args(args) + [
+        "-master-port", str(free_port())]
     if args["use_bf16"]:
         cmd.append("-use-bf16")
     if args["attn_logit_penalty_cap"] is not None:
@@ -274,13 +346,11 @@ def run_preflight(args, config, workdir, log):
                 "-attn-logit-penalty-batch-frac", str(args["attn_logit_penalty_batch_frac"])]
     env = clean_env()
     env["KATAGO_PERF_CONFIG"] = path
-    try:
-        p = subprocess.run(cmd, env=env, cwd=HERE, capture_output=True, text=True, timeout=7200)
-    except subprocess.TimeoutExpired:
+    returncode, text = run_child(cmd, env, timeout=7200)
+    if returncode is None:
         log("    preflight timed out")
         return False
-    text = p.stdout + p.stderr
-    passed = p.returncode == 0 and "PREFLIGHT PASSED" in text
+    passed = returncode == 0 and "PREFLIGHT PASSED" in text
     if not passed:
         log(f"    preflight FAILED: {tail(text, 1500)}")
     return passed
@@ -344,18 +414,24 @@ def run_block(args, config_a, config_b, workdir, log, label_a, label_b):
 
 
 def block_disturbed(block, sigma, n_pairs):
-    """A block whose two runs of one config differ by much more than the noise seen so far, most likely from
-    something else using the machine. Only judged once the noise estimate rests on a few pairs."""
+    """A block whose two runs of the current config (A) differ by much more than the noise seen so far, most likely
+    from something else using the machine. Only judged once the noise estimate rests on a few pairs. Erratic runs of
+    the candidate (B) do not exclude a block: they may be caused by the candidate itself, so they count against it."""
     if sigma is None or n_pairs < 4:
         return False
-    return any(abs(x1 - x2) / ((x1 + x2) / 2) > 4 * math.sqrt(2) * sigma for x1, x2 in (block["a"], block["b"]))
+    x1, x2 = block["a"]
+    return abs(x1 - x2) / ((x1 + x2) / 2) > 4 * math.sqrt(2) * sigma
 
 
 def estimate(blocks, stats):
-    """Mean paired relative gain of B over A and its standard error."""
+    """Mean paired relative gain of B over A and its standard error. The per-run noise is the larger of the pooled
+    estimate and the candidate's own, from the spread of its two runs in each block, so that a candidate noisier
+    than the machine's usual runs is not judged with too small an error."""
     ds = [b["d"] for b in blocks]
     gain = mean(ds)
     sigma = stats.sigma() or 0.0
+    b_pairs = [((x1 - x2) / ((x1 + x2) / 2)) ** 2 for x1, x2 in (b["b"] for b in blocks)]
+    sigma = max(sigma, math.sqrt(sum(b_pairs) / (2 * len(b_pairs))))
     se = sigma / math.sqrt(len(ds))
     if len(ds) >= 3:
         sd = math.sqrt(sum((d - gain) ** 2 for d in ds) / (len(ds) - 1))
@@ -430,14 +506,17 @@ def log_decision(log, rec):
         f"peak {rec['b_peak_gib']:.1f} vs {rec['a_peak_gib']:.1f} GiB: {rec['reason']} -> {'KEEP' if rec['decision'] else 'not kept'}")
 
 
-def log_summary(log, decisions, kernel):
+def log_summary(log, decisions, kernel, final_kernel_configs):
     log("Summary")
-    log("  Kernel launch configs (phase 1, microbenchmarks):")
+    log("  Kernel launch configs (phase 1, microbenchmarks), and whether the final config uses the tuned one:")
     for name, info in sorted(kernel.get("kernel_info", {}).items()):
-        if info:
-            kept = name in kernel.get("kernel_configs", {})
-            log(f"    {name:18s} default {info['default_us']:8.1f} us, best {info['best_us']:8.1f} us ({100 * info['gain']:+5.1f}%)"
-                f"{' -> used' if kept else ''}")
+        if not info:
+            continue
+        if not info.get("usable", True):
+            log(f"    {name:22s} no correct config on this GPU")
+            continue
+        log(f"    {name:22s} default {info['default_us']:8.1f} us, best {info['best_us']:8.1f} us ({100 * info['gain']:+5.1f}%)"
+            f"{' -> used' if name in final_kernel_configs else ''}")
     log("  Whole-step comparisons (phase 2 and 3), gain over the config at that point +- standard error:")
     for d in decisions:
         if d["kind"] in ("noise_calibration", "validation") or d.get("gain") is None:
@@ -464,6 +543,32 @@ def mean(xs):
 
 # ---------------------------------------------------------------------------------------------------------
 
+def active_kernel_names(settings, shapes):
+    """Names of the kernel launch configs whose kernels run with these settings (on top of the code defaults)."""
+    def on(name, default="1"):
+        return settings.get(name, default) != "0"
+    names = set()
+    per_block = on("KATAGO_COMPILE_PER_BLOCK")
+    fused_rope = any(a["fused_rope"] for a in shapes["attention"]) and per_block and on("KATAGO_FUSED_ROPE_BACKWARD") \
+        and on("KATAGO_FUSED_QKV_PROJ")
+    if fused_rope:
+        names |= {"rope_fwd", "rope_bwd", "rope_qkn_bwd"}
+    packed = shapes.get("packed_tokens", False) and fused_rope and on("KATAGO_PACKED_TOKENS")
+    if packed:
+        names |= {"board_attn_varlen_fwd", "board_attn_varlen_bwd"}
+    elif shapes["flex"] and on("KATAGO_FLEX_ATTENTION"):
+        if settings.get("KATAGO_ATTENTION_KERNEL") == "board":
+            names |= {"board_attn_fwd", "board_attn_bwd"}
+        else:
+            names |= {"flex_head_dim_32", "flex_block_mask"}
+    if shapes["swiglu"] and on("KATAGO_FUSED_SWIGLU_KERNEL"):
+        if settings.get("KATAGO_FUSED_SWIGLU_PERSISTENT") == "1":
+            names |= {"swiglu_persistent_fwd", "swiglu_persistent_bwd"}
+        else:
+            names |= {"swiglu_fwd", "swiglu_bwd"}
+    return names
+
+
 def setting_applies(cand, args, shapes):
     req = cand.get("requires")
     ddp = bool(args["multi_gpus"]) and len(args["multi_gpus"].split(",")) > 1
@@ -478,7 +583,11 @@ def setting_applies(cand, args, shapes):
         "transformer": bool(shapes["attention"]),
         "fused_rope": any(a["fused_rope"] for a in shapes["attention"]),
         "flex": shapes["flex"],
-        "board_attention": shapes["flex"] and shapes.get("board_attention", False) and (args["use_amp"] or args["use_bf16"]),
+        "flex_unpacked": shapes["flex"] and not shapes.get("packed_tokens", False),
+        "board_attention": (shapes["flex"] and shapes.get("board_attention", False) and not shapes.get("packed_tokens", False)
+                            and (args["use_amp"] or args["use_bf16"])),
+        "packed_tokens": shapes.get("packed_tokens", False),
+        "swiglu_persistent": shapes.get("swiglu_persistent", False) and (args["use_amp"] or args["use_bf16"]),
     }[req]
 
 
@@ -491,28 +600,48 @@ def main():
         raise ValueError("-use-amp and -use-bf16 are mutually exclusive")
     if args["warmup_iters"] < 10:
         raise ValueError("-warmup-iters must be at least 10: GradScaler calibration and late compiles fall in the first steps")
+    if args["distinct_batches"] is None:
+        import numpy as np
+        with np.load(args["data"]) as npz:
+            rows = npz["globalInputNC"].shape[0]
+        args["distinct_batches"] = max(1, min(4, rows // args["batch_size"]))
     out_path = os.path.abspath(args["output"])
     workdir = tempfile.mkdtemp(prefix="tune_training_perf_", dir=os.path.dirname(out_path))
     log = Log(out_path + ".log")
     started = datetime.datetime.now()
     log(f"tune_training_perf started {started.isoformat(timespec='seconds')}, tier {args['tier']}, workdir {workdir}")
     log("Setup: " + " ".join(f"{k}={v}" for k, v in args.items() if k not in ("kernel_worker",)))
+    from katago.train import perf_config
+    inherited = sorted(name for name in perf_config.SETTING_NAMES | {"KATAGO_PERF_CONFIG"} if name in os.environ)
+    if inherited:
+        log(f"  WARNING: {', '.join(inherited)} set in this shell. The tuning runs ignore them, but a training run started "
+            "from this shell would use them in place of the config's values.")
 
     # Phase 1
     log("Phase 1: kernel launch configs")
     kernel_out = os.path.join(workdir, "kernels.json")
-    p = subprocess.run([sys.executable, os.path.abspath(__file__)] + sys.argv[1:] + ["-kernel-worker", kernel_out],
-                       env=clean_env(), cwd=HERE, capture_output=True, text=True)
-    for line in (p.stdout or "").splitlines():
-        if line.startswith(("Tuning", "  ", "Kernel phase", "Model has")):
+    returncode, text = run_child([sys.executable, os.path.abspath(__file__)] + sys.argv[1:] + ["-kernel-worker", kernel_out],
+                                 clean_env(), timeout=3 * 3600)
+    names = sorted(list(perf_config.KERNEL_CONFIG_NAMES) + ["swiglu_persistent"], key=len, reverse=True)
+    kernel_line = re.compile(r"  (%s)[: ]" % "|".join(names))
+    for line in (text or "").splitlines():
+        # Kernel result lines start with "  <kernel config name>". Other indented output (such as compiler dumps for
+        # candidate configs that fail to compile) is left out of the log.
+        if line.startswith(("Tuning", "Kernel phase", "Model has")) or kernel_line.match(line):
             log(line)
-    if p.returncode != 0:
-        log(f"Kernel phase failed, continuing without kernel configs: {tail(p.stdout + p.stderr, 1500)}")
-        kernel = dict(kernel_configs={}, kernel_info={}, shapes=None, gpu_name=None, gpu_memory_bytes=None)
-    else:
+    kernel = None
+    if os.path.exists(kernel_out):
         with open(kernel_out) as f:
             kernel = json.load(f)
-    shapes = kernel["shapes"] or dict(attention=[], swiglu=[], flex=False)
+    if returncode != 0:
+        why = "timed out" if returncode is None else f"failed (exit {returncode})"
+        log(f"Kernel phase {why}, continuing without kernel configs: {tail(text, 1500)}")
+        if kernel is not None:
+            kernel = dict(kernel, kernel_configs={})
+    if kernel is None:
+        log("ERROR: the kernel phase did not get far enough to describe the model; cannot tune.")
+        sys.exit(1)
+    shapes = kernel["shapes"]
     gpu_mem_gib = kernel["gpu_memory_bytes"] / 2**30 if kernel["gpu_memory_bytes"] else None
     mem_limit = args["max_memory_frac"] * gpu_mem_gib if gpu_mem_gib else None
 
@@ -522,7 +651,16 @@ def main():
     stats = Stats()
     decisions = []
     defaults = dict(version=1, settings={}, kernel_configs={})
-    current = dict(version=1, settings={}, kernel_configs=dict(kernel["kernel_configs"]))
+    all_kernel_configs = dict(kernel["kernel_configs"])
+
+    def active_configs(settings):
+        names = active_kernel_names(settings, shapes)
+        return {k: v for k, v in all_kernel_configs.items() if k in names}
+
+    # Kernel configs are judged for the kernels that run in the config being tested. Those of kernels that only a
+    # later setting turns on are judged after the settings (see below).
+    current = dict(version=1, settings={}, kernel_configs=active_configs({}))
+    judged_kernel_configs = set(current["kernel_configs"])
     if not warm_up(args, defaults, workdir, log, "defaults"):
         log("The benchmark fails with the code defaults; cannot tune.")
         sys.exit(1)
@@ -543,7 +681,16 @@ def main():
                                  bias=0.0, floor=0.0, max_blocks=3, min_blocks=3)
         rec.update(kind="noise_calibration", label="defaults vs defaults (noise calibration)", decision=None, reason="")
         decisions.append(rec)
+    if stats.sigma() is None:
+        log("  the first comparison failed; measuring the noise with the code defaults instead")
+        rec = sequential_compare(args, defaults, defaults, workdir, log, "defaults", "defaults", stats,
+                                 bias=0.0, floor=0.0, max_blocks=3, min_blocks=3)
+        rec.update(kind="noise_calibration", label="defaults vs defaults (noise calibration)", decision=None, reason="")
+        decisions.append(rec)
     sigma = stats.sigma()
+    if sigma is None:
+        log("ERROR: benchmark runs keep failing on this machine; cannot tune.")
+        sys.exit(1)
     log(f"  per-run noise {100 * sigma:.2f}% (relative standard deviation of one benchmark run)")
     if sigma > 0.03:
         log(f"  WARNING: runs on this machine vary by {100 * sigma:.1f}%; small gains cannot be resolved within the "
@@ -585,19 +732,53 @@ def main():
                 log(f"  keeping {cand['name']}={value}, the best of the accepted values")
             current = trial
 
+    # Kernel configs of kernels turned on by the chosen settings, and none of kernels they turned off.
+    active = active_configs(current["settings"])
+    pending = {k: v for k, v in active.items() if k not in judged_kernel_configs}
+    current["kernel_configs"] = {k: v for k, v in current["kernel_configs"].items() if k in active}
+    if pending:
+        trial = dict(current, kernel_configs=dict(current["kernel_configs"], **pending))
+        label = "kernel configs " + ",".join(sorted(pending))
+        if not warm_up(args, trial, workdir, log, label):
+            rec = dict(kind="kernel_configs", label=label, decision=False, reason="the config fails to run", gain=None, se=None, blocks=[])
+        else:
+            rec = sequential_compare(args, current, trial, workdir, log, "current", label, stats,
+                                     bias=KERNEL_CONFIG_BIAS, floor=0.0, max_blocks=max_blocks)
+            rec.update(kind="kernel_configs", label=label)
+        decisions.append(rec)
+        log_decision(log, rec)
+        if rec["decision"]:
+            current = trial
+
     # Phase 3
     log("Phase 3: validation")
+    validation_retried = False
     while True:
         if not current["settings"] and not current["kernel_configs"]:
             log("  nothing beats the code defaults; writing an empty config")
             break
         final_runs = [run_benchmark(args, current, workdir, log, "final"), run_benchmark(args, defaults, workdir, log, "defaults")]
         ok_runs = final_runs[0] is not None and final_runs[1] is not None
-        loss_ok = ok_runs and final_runs[0]["loss"] is not None and final_runs[1]["loss"] is not None and \
-            abs(final_runs[0]["loss"] - final_runs[1]["loss"]) <= 0.01 * abs(final_runs[1]["loss"])
+        loss_ok = False
+        if ok_runs and final_runs[0]["loss"] is not None and final_runs[1]["loss"] is not None:
+            # Under fp16 the gradient scaler skips the first steps whose gradients overflow. Kernels that sum in a
+            # different order can make one borderline step overflow or not, so the runs then differ by a whole
+            # optimizer step and their losses legitimately differ by a fraction of a percent. With equal skip counts
+            # the losses must agree closely. The gradient comparison against the plain PyTorch path in the
+            # preflight is the main correctness check either way.
+            same_steps = final_runs[0].get("nonfinite_steps") == final_runs[1].get("nonfinite_steps")
+            tolerance = 0.001 if same_steps else 0.01
+            loss_ok = abs(final_runs[0]["loss"] - final_runs[1]["loss"]) <= tolerance * abs(final_runs[1]["loss"])
         if ok_runs:
-            log(f"  final loss {final_runs[0]['loss']} vs defaults {final_runs[1]['loss']}" + ("" if loss_ok else " -> MISMATCH"))
+            log(f"  final loss {final_runs[0]['loss']} vs defaults {final_runs[1]['loss']}, steps skipped by the gradient "
+                f"scaler {final_runs[0].get('nonfinite_steps')} vs {final_runs[1].get('nonfinite_steps')}" + ("" if loss_ok else " -> MISMATCH"))
         preflight_ok = ok_runs and loss_ok and run_preflight(args, current, workdir, log)
+        if not preflight_ok and not validation_retried:
+            # One more try before dropping a change, in case the failure was a one-off (a crashed run, a port in use).
+            validation_retried = True
+            log("  validation failed; trying it once more before dropping a change")
+            continue
+        validation_retried = False
         decisions.append(dict(kind="validation", label="validation", decision=preflight_ok, gain=None, se=None, blocks=[],
                               reason="final loss matches and preflight passed" if preflight_ok else
                               ("final loss mismatch" if ok_runs and not loss_ok else "benchmark or preflight failed"),
@@ -608,6 +789,7 @@ def main():
         current = drop_last_change(current, log, "validation failed")
 
     validated = json.dumps(current, sort_keys=True)
+    final_retried = False
     while current["settings"] or current["kernel_configs"]:
         rec = sequential_compare(args, defaults, current, workdir, log, "defaults", "final", stats,
                                  bias=FINAL_BIAS, floor=0.0, max_blocks=max(2, max_blocks), min_blocks=2)
@@ -615,7 +797,15 @@ def main():
                    config=dict(settings=current["settings"], kernel_configs=sorted(current["kernel_configs"])))
         decisions.append(rec)
         log_decision(log, rec)
-        if rec["decision"] or rec["gain"] is None:
+        if rec["gain"] is None:
+            if not final_retried:
+                final_retried = True
+                log("  the comparison with the defaults failed; trying it once more")
+                continue
+            log("  WARNING: the comparison with the code defaults could not be completed. Keeping the validated config, "
+                "each of whose changes was measured faster on its own; check the failed runs above.")
+            break
+        if rec["decision"]:
             break
         # Not measurably faster than the defaults: the settings were kept on unlucky measurements, or do not
         # combine well. Drop the most recently added change and check again.
@@ -637,7 +827,7 @@ def main():
         tier=args["tier"], date=started.isoformat(timespec="seconds"),
     )
     report_path = out_path + ".report.json"
-    finals = [d for d in decisions if d["kind"] == "final"]
+    finals = [d for d in decisions if d["kind"] == "final" and d.get("gain") is not None]
     current["measurements"] = dict(
         report=report_path, per_run_noise=stats.sigma(),
         final=dict(gain=finals[-1]["gain"], se=finals[-1]["se"], tuned=finals[-1]["b_mean"], default=finals[-1]["a_mean"],
@@ -651,7 +841,7 @@ def main():
                        per_run_noise=stats.sigma(), priors=PRIORS, kernel_config_bias=KERNEL_CONFIG_BIAS, final_bias=FINAL_BIAS,
                        kernel_phase=kernel, decisions=decisions,
                        config=dict(settings=current["settings"], kernel_configs=current["kernel_configs"])), f, indent=1)
-    log_summary(log, decisions, kernel)
+    log_summary(log, decisions, kernel, current["kernel_configs"])
     log(f"Wrote {out_path} after {(datetime.datetime.now() - started).total_seconds() / 60:.0f} min: "
         f"settings {current['settings']}, kernel configs {sorted(current['kernel_configs'])}")
     log(f"Every measurement and decision is in {report_path}")

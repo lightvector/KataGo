@@ -17,7 +17,7 @@ def test_stats_and_estimate():
     assert 0.003 < stats.sigma() < 0.02
     gain, se = ttp.estimate(blocks, stats)
     assert 0.045 < gain < 0.055
-    assert se == pytest.approx(stats.sigma() / 2 ** 0.5)
+    assert se >= stats.sigma() / 2 ** 0.5
 
 
 def test_robust_sigma_ignores_one_outlier():
@@ -69,3 +69,38 @@ def test_setting_candidates_are_known_settings():
     for cand in ttp.SETTING_CANDIDATES:
         assert cand["name"] in perf_config.SETTING_NAMES
         assert set(cand["tiers"]) <= {"quick", "standard", "thorough"}
+
+
+def test_estimate_uses_noisy_candidates_own_spread():
+    stats = ttp.Stats()
+    for _ in range(6):
+        stats.add_block(dict(a=[100.0, 100.2], b=[100.1, 100.0]))
+    quiet = stats.sigma()
+    # The candidate's two runs per block differ by about 4%, far more than the pooled noise.
+    blocks = [dict(a=[100.0, 100.1], b=[104.0, 100.0]), dict(a=[100.1, 100.0], b=[100.0, 104.2])]
+    for b in blocks:
+        b["d"] = sum(b["b"]) / sum(b["a"]) - 1.0
+    gain, se = ttp.estimate(blocks, stats)
+    assert se > 5 * quiet / 2 ** 0.5
+
+
+def test_only_current_config_outliers_exclude_a_block():
+    sigma = 0.002
+    erratic_candidate = dict(a=[100.0, 100.1], b=[100.0, 90.0])
+    erratic_current = dict(a=[100.0, 90.0], b=[100.0, 100.1])
+    assert not ttp.block_disturbed(erratic_candidate, sigma, n_pairs=10)
+    assert ttp.block_disturbed(erratic_current, sigma, n_pairs=10)
+
+
+def test_active_kernel_names():
+    shapes = dict(attention=[dict(fused_rope=True)], swiglu=[(384, 1152)], flex=True, packed_tokens=True)
+    assert ttp.active_kernel_names({}, shapes) == {"rope_fwd", "rope_bwd", "rope_qkn_bwd", "board_attn_varlen_fwd",
+                                                   "board_attn_varlen_bwd", "swiglu_fwd", "swiglu_bwd"}
+    unpacked = ttp.active_kernel_names({"KATAGO_PACKED_TOKENS": "0", "KATAGO_ATTENTION_KERNEL": "board"}, shapes)
+    assert {"board_attn_fwd", "board_attn_bwd"} <= unpacked and "flex_head_dim_32" not in unpacked
+    assert {"flex_head_dim_32", "flex_block_mask"} <= ttp.active_kernel_names({"KATAGO_PACKED_TOKENS": "0"}, shapes)
+    persistent = ttp.active_kernel_names({"KATAGO_FUSED_SWIGLU_PERSISTENT": "1"}, shapes)
+    assert {"swiglu_persistent_fwd", "swiglu_persistent_bwd"} <= persistent and "swiglu_fwd" not in persistent
+    single_graph = ttp.active_kernel_names({"KATAGO_COMPILE_PER_BLOCK": "0"}, shapes)
+    assert "rope_fwd" not in single_graph and "board_attn_varlen_fwd" not in single_graph
+    assert "swiglu_fwd" not in ttp.active_kernel_names({"KATAGO_FUSED_SWIGLU_KERNEL": "0"}, shapes)

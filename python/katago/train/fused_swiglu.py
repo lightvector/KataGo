@@ -15,11 +15,22 @@ path (which rounds the two intermediates to fp16 or bf16 first).
 
 Exposed as torch custom ops (katago::fused_swiglu_fwd / katago::fused_swiglu_bwd_intermediates)
 with an autograd rule, so they are opaque to torch.compile and work under DDP like any other op.
-They have no autocast rule: the inputs must already be fp16 or bf16, and TransformerFFNBlock
+
+A second, persistent implementation (KATAGO_FUSED_SWIGLU_PERSISTENT, off by default, chosen per setup by
+tune_training_perf.py) runs a fixed number of programs that each loop over many output tiles, loading tiles with
+TMA. It needs compute capability 9.0 or higher. It stores W1 and W2 with their rows interleaved
+([w1_0, w2_0, w1_1, w2_1, ...]), so that each program computes both projections of a tile as one wide matrix
+product and splits the result. The backward's (M, 2N) intermediate gradient then has its columns interleaved the
+same way, and the input and weight gradient GEMMs use the interleaved weights, so autograd maps the weight
+gradient back to W1 and W2 unchanged. On H200 at the tf3-b11c768 shape it is about 1.3x faster forward and 1.2x
+backward than the default kernel.
+The custom ops have no autocast rule: the inputs must already be fp16 or bf16, and TransformerFFNBlock
 casts them first. K (input channels) and N (ffn channels) must be multiples of the kernel tile
 sizes, REQUIRED_K_MULTIPLE and REQUIRED_N_MULTIPLE below. TransformerFFNBlock falls back to
 ordinary matmuls otherwise.
 """
+
+import logging
 
 import torch
 import triton
@@ -151,6 +162,221 @@ def is_supported_shape(in_channels: int, ffn_channels: int) -> bool:
     return in_channels % REQUIRED_K_MULTIPLE == 0 and ffn_channels % REQUIRED_N_MULTIPLE == 0
 
 
+# ---- Persistent implementation ------------------------------------------------------------------
+
+
+@triton.jit
+def _tile_pid(tile_id, num_pid_m, num_pid_n, GROUP_M: tl.constexpr):
+    num_pid_in_group = GROUP_M * num_pid_n
+    group_id = tile_id // num_pid_in_group
+    first_pid_m = group_id * GROUP_M
+    group_size_m = min(num_pid_m - first_pid_m, GROUP_M)
+    pid_m = first_pid_m + ((tile_id % num_pid_in_group) % group_size_m)
+    pid_n = (tile_id % num_pid_in_group) // group_size_m
+    return pid_m, pid_n
+
+
+@triton.jit
+def _persistent_swiglu_fwd_kernel(
+    a_desc, w_desc, h_desc, M, N, K,
+    BLOCK_M: tl.constexpr, BLOCK_N: tl.constexpr, BLOCK_K: tl.constexpr, GROUP_M: tl.constexpr,
+    NUM_PROGS: tl.constexpr, FLATTEN: tl.constexpr, WARP_SPEC: tl.constexpr, OUT_BF16: tl.constexpr,
+):
+    # a: (M, K). w: (2N, K) with W1 and W2 rows interleaved, so rows [2 * n0, 2 * (n0 + BLOCK_N)) hold the
+    # matching BLOCK_N rows of each. h: (M, N). Out-of-range rows of the last M tile are zero-filled on load
+    # and dropped on store by TMA.
+    start_pid = tl.program_id(0)
+    num_pid_m = tl.cdiv(M, BLOCK_M)
+    num_pid_n = tl.cdiv(N, BLOCK_N)
+    num_tiles = num_pid_m * num_pid_n
+    k_tiles = tl.cdiv(K, BLOCK_K)
+    for tile_id in tl.range(start_pid, num_tiles, NUM_PROGS, flatten=FLATTEN, warp_specialize=WARP_SPEC):
+        pid_m, pid_n = _tile_pid(tile_id, num_pid_m, num_pid_n, GROUP_M)
+        off_m = pid_m * BLOCK_M
+        acc = tl.zeros((BLOCK_M, 2 * BLOCK_N), dtype=tl.float32)
+        for ki in range(k_tiles):
+            a = a_desc.load([off_m, ki * BLOCK_K])
+            w = w_desc.load([pid_n * 2 * BLOCK_N, ki * BLOCK_K])
+            acc = tl.dot(a, w.T, acc)
+        x1, gate = tl.split(tl.reshape(acc, (BLOCK_M, BLOCK_N, 2)))
+        h = x1 * tl.sigmoid(x1) * gate
+        if OUT_BF16:
+            h_desc.store([off_m, pid_n * BLOCK_N], h.to(tl.bfloat16))
+        else:
+            h_desc.store([off_m, pid_n * BLOCK_N], h.to(tl.float16))
+
+
+@triton.jit
+def _persistent_swiglu_bwd_kernel(
+    a_desc, w_desc, dh_desc, d_desc, M, N, K,
+    BLOCK_M: tl.constexpr, BLOCK_N: tl.constexpr, BLOCK_K: tl.constexpr, GROUP_M: tl.constexpr,
+    NUM_PROGS: tl.constexpr, FLATTEN: tl.constexpr, WARP_SPEC: tl.constexpr, OUT_BF16: tl.constexpr,
+):
+    # As the forward, then writes d: (M, 2N) with columns interleaved like the rows of w,
+    # [d_x1_0, d_gate_0, d_x1_1, d_gate_1, ...].
+    start_pid = tl.program_id(0)
+    num_pid_m = tl.cdiv(M, BLOCK_M)
+    num_pid_n = tl.cdiv(N, BLOCK_N)
+    num_tiles = num_pid_m * num_pid_n
+    k_tiles = tl.cdiv(K, BLOCK_K)
+    for tile_id in tl.range(start_pid, num_tiles, NUM_PROGS, flatten=FLATTEN, warp_specialize=WARP_SPEC):
+        pid_m, pid_n = _tile_pid(tile_id, num_pid_m, num_pid_n, GROUP_M)
+        off_m = pid_m * BLOCK_M
+        acc = tl.zeros((BLOCK_M, 2 * BLOCK_N), dtype=tl.float32)
+        for ki in range(k_tiles):
+            a = a_desc.load([off_m, ki * BLOCK_K])
+            w = w_desc.load([pid_n * 2 * BLOCK_N, ki * BLOCK_K])
+            acc = tl.dot(a, w.T, acc)
+        x1, gate = tl.split(tl.reshape(acc, (BLOCK_M, BLOCK_N, 2)))
+        dh = dh_desc.load([off_m, pid_n * BLOCK_N]).to(tl.float32)
+        s = tl.sigmoid(x1)
+        dsilu = s * (1.0 + x1 * (1.0 - s))
+        d = tl.reshape(tl.join(dh * gate * dsilu, dh * x1 * s), (BLOCK_M, 2 * BLOCK_N))
+        if OUT_BF16:
+            d_desc.store([off_m, pid_n * 2 * BLOCK_N], d.to(tl.bfloat16))
+        else:
+            d_desc.store([off_m, pid_n * 2 * BLOCK_N], d.to(tl.float16))
+
+
+# Measured on H200 at M = 224 * 361, K = 384, N = 1152 (tf3-b11c768). PROGRAMS_PER_SM sets the number of
+# persistent programs as a multiple of the GPU's SM count.
+_PERSISTENT_FWD_CONFIG = perf_config.kernel_config("swiglu_persistent_fwd", dict(
+    BLOCK_M=128, BLOCK_N=128, BLOCK_K=64, GROUP_M=8, PROGRAMS_PER_SM=1, FLATTEN=True, WARP_SPEC=False,
+    num_warps=8, num_stages=3))
+_PERSISTENT_BWD_CONFIG = perf_config.kernel_config("swiglu_persistent_bwd", dict(
+    BLOCK_M=128, BLOCK_N=128, BLOCK_K=64, GROUP_M=8, PROGRAMS_PER_SM=1, FLATTEN=False, WARP_SPEC=False,
+    num_warps=8, num_stages=3))
+# Whether trainloop_helpers.configure_model_for_compile turns on the persistent kernels in each FFN block where
+# persistent_usable holds (see TransformerFFNBlock.fused_swiglu_persistent).
+PERSISTENT = perf_config.get_setting("KATAGO_FUSED_SWIGLU_PERSISTENT") == "1"
+if perf_config.get_setting("KATAGO_FUSED_SWIGLU_PERSISTENT") not in (None, "0", "1"):
+    raise ValueError(f"KATAGO_FUSED_SWIGLU_PERSISTENT must be 0 or 1, got {perf_config.get_setting('KATAGO_FUSED_SWIGLU_PERSISTENT')!r}")
+
+_persistent_available = {}
+
+
+def persistent_available(device) -> bool:
+    """Whether the persistent kernels can run on this device: TMA (compute capability 9.0 or higher) and a Triton
+    with host-side tensor descriptors."""
+    index = torch.device(device).index if torch.device(device).index is not None else torch.cuda.current_device()
+    if index not in _persistent_available:
+        ok = torch.cuda.get_device_capability(index)[0] >= 9
+        if ok:
+            try:
+                from triton.tools.tensor_descriptor import TensorDescriptor  # noqa: F401
+            except ImportError:
+                ok = False
+        _persistent_available[index] = ok
+    return _persistent_available[index]
+
+
+_persistent_usable = {}
+
+
+def persistent_usable(device, in_channels: int, ffn_channels: int) -> bool:
+    """Whether the persistent kernels run with the configured launch configs for this (K, N) on this device: the
+    GPU supports them, the shape divides the tiles, and a small trial launch succeeds (a config can need more
+    shared memory than some GPUs have). Cached. Must be called outside torch.compile tracing."""
+    device = torch.device(device)
+    if device.index is None:
+        device = torch.device("cuda", torch.cuda.current_device())
+    key = (device.index, in_channels, ffn_channels, repr(_PERSISTENT_FWD_CONFIG), repr(_PERSISTENT_BWD_CONFIG))
+    if key not in _persistent_usable:
+        ok = persistent_available(device) and persistent_supported_shape(in_channels, ffn_channels)
+        if ok:
+            try:
+                with torch.no_grad():
+                    gen = torch.Generator(device=device).manual_seed(0)
+                    m = 300  # not a multiple of the tile height, so the partial last tile is checked too
+                    x = torch.randn(m, in_channels, device=device, generator=gen).to(torch.float16)
+                    w1, w2 = [(torch.randn(ffn_channels, in_channels, device=device, generator=gen) / in_channels ** 0.5)
+                              .to(torch.float16) for _ in range(2)]
+                    dh = torch.randn(m, ffn_channels, device=device, generator=gen).to(torch.float16)
+                    h = _persistent_fwd_impl(x, interleave_rows(w1, w2))
+                    d13 = _persistent_bwd_impl(x, interleave_rows(w1, w2), dh)
+                    x1 = x.float() @ w1.float().t()
+                    gate = x.float() @ w2.float().t()
+                    sig = torch.sigmoid(x1)
+                    ref_h = x1 * sig * gate
+                    ref_d = torch.stack([dh.float() * gate * sig * (1 + x1 * (1 - sig)), dh.float() * x1 * sig], dim=2)
+                    for out, ref in ((h, ref_h), (d13.view(m, ffn_channels, 2), ref_d)):
+                        err = ((out.float() - ref).norm() / ref.norm()).item()
+                        if not err < 1e-2:
+                            raise RuntimeError(f"trial result differs from the fp32 reference (relative error {err})")
+            except Exception as e:
+                logging.warning(f"Persistent SwiGLU kernels failed a trial launch for K={in_channels}, N={ffn_channels} "
+                                f"on {device}: {type(e).__name__}: {str(e)[:200]}")
+                ok = False
+        _persistent_usable[key] = ok
+    return _persistent_usable[key]
+
+
+def persistent_supported_shape(in_channels: int, ffn_channels: int, fwd_config=None, bwd_config=None) -> bool:
+    fwd_config = fwd_config or _PERSISTENT_FWD_CONFIG
+    bwd_config = bwd_config or _PERSISTENT_BWD_CONFIG
+    return all(in_channels % c["BLOCK_K"] == 0 and ffn_channels % c["BLOCK_N"] == 0 for c in (fwd_config, bwd_config))
+
+
+def interleave_rows(w1: torch.Tensor, w2: torch.Tensor) -> torch.Tensor:
+    """(2N, K) weight with the rows of w1 and w2 (each (N, K)) alternating."""
+    return torch.stack([w1, w2], dim=1).reshape(2 * w1.shape[0], w1.shape[1])
+
+
+def _tma_ready(t: torch.Tensor) -> torch.Tensor:
+    # TMA needs a 16-byte aligned base address and row stride, and unit stride along rows.
+    if not t.is_contiguous() or t.data_ptr() % 16 != 0:
+        t = t.contiguous()
+    return t
+
+
+def _persistent_launch(kernel, cfg, m, n, device, descriptors, out_bf16, k):
+    num_progs = cfg["PROGRAMS_PER_SM"] * torch.cuda.get_device_properties(device).multi_processor_count
+    num_tiles = triton.cdiv(m, cfg["BLOCK_M"]) * triton.cdiv(n, cfg["BLOCK_N"])
+    num_progs = max(1, min(num_progs, num_tiles))
+    kernel[(num_progs,)](
+        *descriptors, m, n, k,
+        BLOCK_M=cfg["BLOCK_M"], BLOCK_N=cfg["BLOCK_N"], BLOCK_K=cfg["BLOCK_K"], GROUP_M=cfg["GROUP_M"],
+        NUM_PROGS=num_progs, FLATTEN=cfg["FLATTEN"], WARP_SPEC=cfg["WARP_SPEC"], OUT_BF16=out_bf16,
+        num_warps=cfg["num_warps"], num_stages=cfg["num_stages"],
+    )
+
+
+def _persistent_fwd_impl(x: torch.Tensor, w13i: torch.Tensor, cfg=None) -> torch.Tensor:
+    from triton.tools.tensor_descriptor import TensorDescriptor
+    cfg = cfg or _PERSISTENT_FWD_CONFIG
+    assert x.dim() == 2 and w13i.dim() == 2 and x.dtype == w13i.dtype and x.dtype in (torch.float16, torch.bfloat16)
+    m, k = x.shape
+    n = w13i.shape[0] // 2
+    assert w13i.shape[1] == k and k % cfg["BLOCK_K"] == 0 and n % cfg["BLOCK_N"] == 0
+    x, w13i = _tma_ready(x), _tma_ready(w13i)
+    h = torch.empty((m, n), dtype=x.dtype, device=x.device)
+    descriptors = (
+        TensorDescriptor.from_tensor(x, [cfg["BLOCK_M"], cfg["BLOCK_K"]]),
+        TensorDescriptor.from_tensor(w13i, [2 * cfg["BLOCK_N"], cfg["BLOCK_K"]]),
+        TensorDescriptor.from_tensor(h, [cfg["BLOCK_M"], cfg["BLOCK_N"]]),
+    )
+    _persistent_launch(_persistent_swiglu_fwd_kernel, cfg, m, n, x.device, descriptors, x.dtype == torch.bfloat16, k)
+    return h
+
+
+def _persistent_bwd_impl(x: torch.Tensor, w13i: torch.Tensor, dh: torch.Tensor, cfg=None) -> torch.Tensor:
+    from triton.tools.tensor_descriptor import TensorDescriptor
+    cfg = cfg or _PERSISTENT_BWD_CONFIG
+    m, k = x.shape
+    n = w13i.shape[0] // 2
+    assert dh.shape == (m, n) and dh.dtype == x.dtype and k % cfg["BLOCK_K"] == 0 and n % cfg["BLOCK_N"] == 0
+    x, w13i, dh = _tma_ready(x), _tma_ready(w13i), _tma_ready(dh)
+    d13 = torch.empty((m, 2 * n), dtype=x.dtype, device=x.device)
+    descriptors = (
+        TensorDescriptor.from_tensor(x, [cfg["BLOCK_M"], cfg["BLOCK_K"]]),
+        TensorDescriptor.from_tensor(w13i, [2 * cfg["BLOCK_N"], cfg["BLOCK_K"]]),
+        TensorDescriptor.from_tensor(dh, [cfg["BLOCK_M"], cfg["BLOCK_N"]]),
+        TensorDescriptor.from_tensor(d13, [cfg["BLOCK_M"], 2 * cfg["BLOCK_N"]]),
+    )
+    _persistent_launch(_persistent_swiglu_bwd_kernel, cfg, m, n, x.device, descriptors, x.dtype == torch.bfloat16, k)
+    return d13
+
+
 def _check_inputs(x: torch.Tensor, w13: torch.Tensor):
     assert x.dim() == 2 and w13.dim() == 2
     assert x.dtype == w13.dtype and x.dtype in (torch.float16, torch.bfloat16)
@@ -215,55 +441,63 @@ def _bwd_intermediates_impl(x: torch.Tensor, w13: torch.Tensor, dh: torch.Tensor
     return d13
 
 
+# With persistent=True, w13 has its W1 and W2 rows interleaved (interleave_rows) and the persistent kernels run.
+# Otherwise w13 = [W1; W2] and the kernels above run.
 @torch.library.custom_op("katago::fused_swiglu_fwd", mutates_args=())
-def fused_swiglu_fwd(x: torch.Tensor, w13: torch.Tensor) -> torch.Tensor:
+def fused_swiglu_fwd(x: torch.Tensor, w13: torch.Tensor, persistent: bool) -> torch.Tensor:
+    if persistent:
+        return _persistent_fwd_impl(x, w13)
     return _fwd_impl(x, w13)
 
 
 @fused_swiglu_fwd.register_fake
-def _(x, w13):
+def _(x, w13, persistent):
     return x.new_empty((x.shape[0], w13.shape[0] // 2))
 
 
 @torch.library.custom_op("katago::fused_swiglu_bwd_intermediates", mutates_args=())
-def fused_swiglu_bwd_intermediates(x: torch.Tensor, w13: torch.Tensor, dh: torch.Tensor) -> torch.Tensor:
+def fused_swiglu_bwd_intermediates(x: torch.Tensor, w13: torch.Tensor, dh: torch.Tensor, persistent: bool) -> torch.Tensor:
+    if persistent:
+        return _persistent_bwd_impl(x, w13, dh)
     return _bwd_intermediates_impl(x, w13, dh)
 
 
 @fused_swiglu_bwd_intermediates.register_fake
-def _(x, w13, dh):
+def _(x, w13, dh, persistent):
     return x.new_empty((x.shape[0], w13.shape[0]))
 
 
 def _setup_context(ctx, inputs, output):
-    x, w13 = inputs
+    x, w13, persistent = inputs
     ctx.save_for_backward(x, w13)
+    ctx.persistent = persistent
 
 
 def _backward(ctx, dh):
     x, w13 = ctx.saved_tensors
-    d13 = fused_swiglu_bwd_intermediates(x, w13, dh)
+    d13 = fused_swiglu_bwd_intermediates(x, w13, dh, ctx.persistent)
     # Ordinary GEMMs (cuBLAS) for the input and weight gradients, exactly as the
-    # unfused concatenated-weight path would do them.
+    # unfused concatenated-weight path would do them. d13's columns are ordered like w13's rows.
     dx = d13 @ w13
     dw13 = d13.t() @ x
-    return dx, dw13
+    return dx, dw13, None
 
 
 fused_swiglu_fwd.register_autograd(_backward, setup_context=_setup_context)
 
 
-def fused_swiglu(x: torch.Tensor, w1: torch.Tensor, w2: torch.Tensor) -> torch.Tensor:
+def fused_swiglu(x: torch.Tensor, w1: torch.Tensor, w2: torch.Tensor, persistent: bool = False) -> torch.Tensor:
     """h = silu(x @ w1^T) * (x @ w2^T) for x of shape (..., K), w1/w2 of shape (N, K).
 
-    Low precision only (fp16/bf16): callers must have applied the autocast dtype already.
+    Low precision only (fp16/bf16): callers must have applied the autocast dtype already. persistent selects the
+    persistent kernels, which the caller must have checked with persistent_usable.
     """
     lead_shape = x.shape[:-1]
     x2 = x.reshape(-1, x.shape[-1])
     if x2.stride(-1) != 1:
         x2 = x2.contiguous()
-    w13 = torch.cat([w1, w2], dim=0)
-    h = fused_swiglu_fwd(x2, w13)
+    w13 = interleave_rows(w1, w2) if persistent else torch.cat([w1, w2], dim=0)
+    h = fused_swiglu_fwd(x2, w13, persistent)
     return h.reshape(*lead_shape, h.shape[-1])
 
 

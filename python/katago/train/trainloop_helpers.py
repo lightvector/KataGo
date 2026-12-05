@@ -79,6 +79,20 @@ KATAGO_COMPILE_PER_BLOCK (default 1):
   as a single graph. This is a separate mechanism from DDPOptimizer's graph splitting, which
   stays at its own setting. With -no-compile none of this applies and the fused kernels simply run
   in eager mode.
+KATAGO_ATTENTION_KERNEL (default "flex"):
+  Attention kernel of the unpacked trunk: "flex" for flex attention, or "board" for the Triton kernels in
+  katago/train/board_attention.py, faster on some GPUs. Packed tokens (below) use their own kernel.
+KATAGO_FUSED_SWIGLU_PERSISTENT (default 0):
+  "1" uses the persistent variant of the fused SwiGLU kernel (katago/train/fused_swiglu.py), on GPUs of
+  compute capability 9.0 or higher where a trial launch succeeds; faster on H100/H200. Set by
+  tune_training_perf.py where it measures faster.
+KATAGO_PACKED_TOKENS (default 1):
+  Run the trunk on the on-board tokens only, all boards of the batch packed into one sequence (see
+  Model.packed_tokens). Skips the work on off-board positions, about 9% of all positions in typical
+  training data. Used when the model is on a CUDA device, the trunk is compiled per block and every
+  attention layer uses the fused RoPE kernels (Model.supports_packed_tokens). Same outputs up to
+  rounding, except the attention logit penalty, which then ignores off-board positions and always
+  takes its norms from the fused RoPE kernels (KATAGO_FUSED_ROPE_PENALTY_NORMS has no effect).
 """
 
 import logging
@@ -281,6 +295,15 @@ def configure_model_for_compile(raw_model, per_block=None):
         logging.info("Model does not support per-block compilation, compiling it as a single graph instead")
         per_block = False
     raw_model.compile_per_block_trunk = per_block
+    _configure_persistent_swiglu(raw_model)
+    raw_model.packed_tokens = False
+    if env_flag("KATAGO_PACKED_TOKENS", default=True):
+        on_cuda = next(raw_model.parameters()).device.type == "cuda"
+        if per_block and on_cuda and raw_model.supports_packed_tokens():
+            raw_model.packed_tokens = True
+            logging.info("Running the trunk on packed on-board tokens (KATAGO_PACKED_TOKENS=1)")
+        elif raw_model.supports_per_block_compile():
+            logging.info("Not packing on-board tokens: needs the per-block compiled trunk and the fused RoPE attention kernels")
     if per_block:
         # Without the attention logit penalty the block unit compiles to a few variants (first
         # block or not, train/eval). With the penalty, dynamo guards on the length of the list the
@@ -300,6 +323,28 @@ def configure_model_for_compile(raw_model, per_block=None):
                 "Disabled the fused Q/K/V projection and RoPE kernels: they are only safe under "
                 "torch.compile with the per-block compiled trunk (see configure_model_for_compile)"
             )
+
+
+def _configure_persistent_swiglu(raw_model):
+    from .model_pytorch import TransformerFFNBlock
+    from . import fused_swiglu
+    blocks = [m for m in raw_model.modules() if isinstance(m, TransformerFFNBlock) and m.fused_swiglu_kernel]
+    for m in blocks:
+        m.fused_swiglu_persistent = False
+    if not fused_swiglu.PERSISTENT or not blocks:
+        return
+    device = next(raw_model.parameters()).device
+    used = 0
+    for m in blocks:
+        if device.type == "cuda" and fused_swiglu.persistent_usable(device, m.c_main, m.ffn_dim):
+            m.fused_swiglu_persistent = True
+            used += 1
+    if used == len(blocks):
+        logging.info("Using the persistent fused SwiGLU kernels (KATAGO_FUSED_SWIGLU_PERSISTENT=1)")
+    else:
+        logging.warning(f"KATAGO_FUSED_SWIGLU_PERSISTENT=1, but the persistent fused SwiGLU kernels are usable in only {used} "
+                        f"of {len(blocks)} FFN blocks on this GPU (see the warnings above, if any). The others use the "
+                        "default fused kernel.")
 
 
 def _maybe_register_ddp_comm_hook(ddp_model):

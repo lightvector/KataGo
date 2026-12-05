@@ -515,3 +515,254 @@ def test_board_attention_in_model_matches_flex(monkeypatch):
     assert set(board) == set(ref)
     assert all(torch.isfinite(t).all() for t in board.values())
     assert _grad_rel(board, ref) <= 1.5 * _grad_rel(flex, ref) + 1e-4
+
+
+@pytest.mark.parametrize("dtype,heads,head_dim", [
+    (torch.float16, 12, 32),
+    (torch.bfloat16, 8, 32),
+    (torch.float16, 4, 64),
+    (torch.float32, 12, 32),
+])
+def test_board_attention_varlen_matches_reference(dtype, heads, head_dim):
+    """board_attention_varlen on a packed sequence of boards of mixed sizes matches fp32 attention computed
+    separately per board, in output and gradients."""
+    from katago.train.board_attention import board_attention_varlen
+
+    dev = torch.device("cuda")
+    lengths = [361, 81, 169, 361, 324, 49, 361, 323, 256, 1, 361, 130]
+    cu = torch.tensor([0] + lengths, device=dev).cumsum(0).to(torch.int32)
+    total = sum(lengths)
+    scale = head_dim ** -0.5
+    torch.manual_seed(0)
+    q0, k0, v0, g = [torch.randn(1, heads, total, head_dim, device=dev, dtype=dtype) for _ in range(4)]
+
+    q, k, v = [t.float().requires_grad_(True) for t in (q0, k0, v0)]
+    outs = []
+    for b in range(len(lengths)):
+        sl = slice(cu[b].item(), cu[b + 1].item())
+        p = torch.softmax((q[:, :, sl] @ k[:, :, sl].transpose(-1, -2)) * scale, dim=-1)
+        outs.append(p @ v[:, :, sl])
+    o = torch.cat(outs, dim=2)
+    ref = [o.detach()] + list(torch.autograd.grad(o, (q, k, v), g.float()))
+
+    q, k, v = [t.clone().requires_grad_(True) for t in (q0, k0, v0)]
+    o = board_attention_varlen(q, k, v, cu, 361, scale)
+    out = [o.detach()] + list(torch.autograd.grad(o, (q, k, v), g))
+    tol = {torch.float16: 2e-3, torch.bfloat16: 1.5e-2, torch.float32: 1e-5}[dtype]
+    for a, b in zip(out, ref):
+        assert torch.isfinite(a).all()
+        assert _rel(a.float(), b) < tol
+
+
+@pytest.mark.parametrize("qk_norm,amp_dtype", [(False, torch.float16), (True, torch.float16), (False, torch.bfloat16)])
+def test_packed_tokens_match_unpacked(qk_norm, amp_dtype):
+    """The packed-token trunk (Model.packed_tokens) gives the same outputs and gradients as the unpacked per-block
+    path: closely in fp32, and under autocast relative to their common difference from fp32. On mixed board sizes
+    without the attention logit penalty, and with the penalty on full boards (where both see the same tokens)."""
+    from torch.amp import autocast
+    from katago.train import modelconfigs
+    from katago.train.model_pytorch import Model
+    from benchmark_fresh_model import load_batch
+
+    dev = torch.device("cuda")
+    torch.manual_seed(3)
+    cfg = modelconfigs.config_of_name["b10c384h6nbttflrs-fson-silu-rsnh"].copy()
+    cfg["attention_qk_norm"] = qk_norm
+    model = Model(cfg, 19)
+    model.initialize()
+    model.to(dev)
+    model.train()
+    model.compile_per_block_trunk = True
+    assert model.supports_packed_tokens()
+    if qk_norm:
+        # Unit norm weights would make the head norms exactly equal across tokens; perturb them so the
+        # per-board penalty maxima depend on which tokens are included.
+        with torch.no_grad():
+            for m in model.modules():
+                if hasattr(m, "q_norm") and hasattr(m.q_norm, "weight"):
+                    m.q_norm.weight.add_(0.3 * torch.randn_like(m.q_norm.weight))
+                    m.k_norm.weight.add_(0.3 * torch.randn_like(m.k_norm.weight))
+    data = load_batch(os.path.join(os.path.dirname(__file__), "..", "testdata", "benchmark_data_1024.npz"), 64, 19, cfg, dev)
+    x, g = data["binaryInputNCHW"], data["globalInputNC"]
+    on_board = x[:, 0].sum(dim=(1, 2))
+    assert len(set(on_board.tolist())) > 3
+    full = on_board == 361
+
+    def run(packed, amp, xin, gin, penalty):
+        model.packed_tokens = packed
+        model.attn_logit_penalty_cap = 1e-3 if penalty else None
+        model.attn_logit_penalty_batch_frac = 0.25
+        model.zero_grad(set_to_none=True)
+        with autocast("cuda", dtype=amp_dtype, enabled=amp):
+            outs = model(xin, gin)
+        loss = sum(o.float().square().mean() for heads in outs for o in heads)
+        pen = model.attn_logit_penalty_per_sample.detach().float().clone() if penalty else None
+        if penalty:
+            loss = loss + model.attn_logit_penalty_per_sample.float().sum()
+        (loss * 1024.0).backward()
+        grads = {n: p.grad.detach().clone() / 1024.0 for n, p in model.named_parameters() if p.grad is not None}
+        flat = torch.cat([o.detach().float().flatten() for heads in outs for o in heads])
+        return flat, grads, pen
+
+    for xin, gin, penalty in ((x, g, False), (x[full][:24], g[full][:24], True)):
+        out_ref, grads_ref, pen_ref = run(False, False, xin, gin, penalty)
+        out_un, grads_un, pen_un = run(False, True, xin, gin, penalty)
+        out_pk, grads_pk, pen_pk = run(True, True, xin, gin, penalty)
+        out_pk32, grads_pk32, pen_pk32 = run(True, False, xin, gin, penalty)
+        # In fp32 the two paths differ only in summation order.
+        assert _rel(out_pk32, out_ref) < 1e-5
+        assert _grad_rel(grads_pk32, grads_ref) < 1e-4, _grad_rel(grads_pk32, grads_ref)
+        if penalty:
+            assert _rel(pen_pk32, pen_ref) < 1e-5
+        assert set(grads_pk) == set(grads_ref)
+        assert all(torch.isfinite(t).all() for t in grads_pk.values())
+        assert _rel(out_pk, out_ref) <= 1.5 * _rel(out_un, out_ref) + 1e-6
+        # The penalty's gradient reaches only the tokens with the largest query and key norm per board and head.
+        # Under fp16 those maxima can land on different near-tied tokens than in fp32, so with the penalty both
+        # variants differ from fp32 by a few percent, by varying amounts. test_rope_packed_positions_match_unpacked
+        # checks the penalty norms and their gradients exactly in fp32.
+        grad_factor = 3.0 if penalty else 1.5
+        assert _grad_rel(grads_pk, grads_ref) <= grad_factor * _grad_rel(grads_un, grads_ref) + 1e-4
+        if penalty:
+            assert pen_ref.sum() > 0
+            assert _rel(pen_pk, pen_ref) <= 1.5 * _rel(pen_un, pen_ref) + 1e-4
+
+
+@pytest.mark.parametrize("qk_norm", [False, True])
+def test_rope_packed_positions_match_unpacked(qk_norm):
+    """The fused RoPE ops with per-token positions on a packed sequence (pos argument) match the unpacked ops on the
+    same boards in fp32: rotated outputs, squared norms laid out by board position, and gradients with respect to
+    qkv, the frequencies and the norm weights, with upstream gradients that are zero at off-board positions."""
+    from katago.train.fused_rope import learnable_rope_qkv, learnable_rope_qkn
+
+    dev = torch.device("cuda")
+    torch.manual_seed(5)
+    pos_len, heads, d = 19, 4, 32
+    seq = pos_len * pos_len
+    channels = 3 * heads * d
+    sizes = [(19, 19), (9, 9), (13, 19), (19, 19), (7, 11)]
+    batch = len(sizes)
+    norm_batch = 3
+    onboard = torch.zeros(batch, pos_len, pos_len, dtype=torch.bool, device=dev)
+    for b, (h, w) in enumerate(sizes):
+        onboard[b, :h, :w] = True
+    onboard = onboard.reshape(batch, seq)
+    index = onboard.reshape(-1).nonzero().squeeze(1)
+    pos = torch.stack([index % seq, index // seq]).to(torch.int32)
+
+    qkv0 = torch.randn(batch, seq, channels, device=dev)
+    freqs0 = 0.3 * torch.randn(heads, d // 2, 2, device=dev)
+    qw0 = 1.0 + 0.3 * torch.randn(d, device=dev)
+    kw0 = 1.0 + 0.3 * torch.randn(d, device=dev)
+    on4 = onboard[:, None, :, None]
+    g_out = [torch.randn(batch, heads, seq, d, device=dev) * on4 for _ in range(3)]
+    on_norm = onboard[:norm_batch, None, :]
+    g_n2 = [torch.randn(norm_batch, heads, seq, device=dev) * on_norm for _ in range(2)]
+
+    def run(packed):
+        qkv = qkv0.clone().requires_grad_(True)
+        freqs = freqs0.clone().requires_grad_(True)
+        qw = qw0.clone().requires_grad_(True)
+        kw = kw0.clone().requires_grad_(True)
+        x = qkv.reshape(batch * seq, channels).index_select(0, index).unsqueeze(0) if packed else qkv
+        p = pos if packed else None
+        if qk_norm:
+            outs = learnable_rope_qkn(x, freqs, qw, kw, 1e-6, pos_len, heads, d, d, norm_batch=norm_batch, pos=p)
+        else:
+            outs = learnable_rope_qkv(x, freqs, pos_len, heads, d, d, norm_batch=norm_batch, pos=p)
+        q, k, v, qn2, kn2 = outs
+        if packed:
+            def unpack(t):
+                full = t.new_zeros((heads, batch * seq, d)).index_copy(1, index, t[0])
+                return full.reshape(heads, batch, seq, d).transpose(0, 1)
+            q, k, v = unpack(q), unpack(k), unpack(v)
+        loss = sum((a * g).sum() for a, g in zip((q, k, v), g_out)) + (qn2 * g_n2[0]).sum() + (kn2 * g_n2[1]).sum()
+        params = (qkv, freqs, qw, kw) if qk_norm else (qkv, freqs)
+        grads = torch.autograd.grad(loss, params)
+        return [t.detach() * on4 for t in (q, k, v)] + [qn2.detach() * on_norm, kn2.detach() * on_norm], grads
+
+    out_un, grads_un = run(False)
+    out_pk, grads_pk = run(True)
+    for a, b in zip(out_pk, out_un):
+        assert _rel(a, b) < 1e-6
+    assert _rel(grads_pk[0] * onboard[:, :, None], grads_un[0] * onboard[:, :, None]) < 1e-6
+    for a, b in zip(grads_pk[1:], grads_un[1:]):
+        assert _rel(a, b) < 1e-5
+
+
+def _persistent_swiglu_available():
+    if not torch.cuda.is_available():
+        return False
+    from katago.train.fused_swiglu import persistent_available
+    return persistent_available(torch.device("cuda"))
+
+
+@pytest.mark.skipif(not _persistent_swiglu_available(), reason="persistent SwiGLU kernels need compute capability 9.0+")
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+@pytest.mark.parametrize("m,k,n", [(80864, 384, 1152), (1000, 256, 768), (77, 384, 1152)])
+def test_persistent_swiglu_matches_reference(monkeypatch, dtype, m, k, n):
+    """The persistent SwiGLU kernels (interleaved weights) give the same output and input/weight gradients as an fp32
+    reference, as closely as the default fused kernel, including row counts that do not fill the last tile."""
+    import katago.train.fused_swiglu as fs
+
+    dev = torch.device("cuda")
+    torch.manual_seed(0)
+    x0 = torch.randn(m, k, device=dev, dtype=dtype)
+    w10 = (torch.randn(n, k, device=dev) / k**0.5).to(dtype)
+    w20 = (torch.randn(n, k, device=dev) / k**0.5).to(dtype)
+    g = torch.randn(m, n, device=dev, dtype=dtype)
+
+    xr, w1r, w2r = [t.float().requires_grad_(True) for t in (x0, w10, w20)]
+    out = fs.reference_swiglu(xr, w1r, w2r)
+    ref = [out.detach()] + list(torch.autograd.grad(out, (xr, w1r, w2r), g.float()))
+
+    if not fs.persistent_usable(dev, k, n):
+        # The default launch configs need more shared memory than some GPUs have (the tuner picks configs per GPU).
+        # This one fits all of them.
+        small = dict(BLOCK_M=128, BLOCK_N=64, BLOCK_K=64, GROUP_M=8, PROGRAMS_PER_SM=1, FLATTEN=False, WARP_SPEC=False,
+                     num_warps=4, num_stages=2)
+        monkeypatch.setattr(fs, "_PERSISTENT_FWD_CONFIG", small)
+        monkeypatch.setattr(fs, "_PERSISTENT_BWD_CONFIG", small)
+        monkeypatch.setattr(fs, "_persistent_usable", {})
+        assert fs.persistent_usable(dev, k, n)
+
+    def run(persistent):
+        x, w1, w2 = [t.clone().requires_grad_(True) for t in (x0, w10, w20)]
+        h = fs.fused_swiglu(x, w1, w2, persistent=persistent)
+        return [h.detach()] + list(torch.autograd.grad(h, (x, w1, w2), g))
+
+    base = run(False)
+    pers = run(True)
+    for a, b, r in zip(pers, base, ref):
+        assert torch.isfinite(a).all()
+        assert _rel(a.float(), r) <= 1.2 * _rel(b.float(), r) + 1e-4
+
+
+@pytest.mark.parametrize("skip_empty", [False, True])
+def test_board_attention_keys_not_at_start(monkeypatch, skip_empty):
+    """board_attention stays exact when the first key blocks of a row hold no valid key (not the case for KataGo
+    boards, which start at position 0, but the kernels should not depend on it), with and without skipping empty
+    key blocks."""
+    import katago.train.board_attention as ba
+
+    monkeypatch.setattr(ba, "_FWD_CONFIG", dict(ba._FWD_CONFIG, SKIP_EMPTY=skip_empty))
+    dev = torch.device("cuda")
+    torch.manual_seed(1)
+    batch, heads, seq, d = 4, 4, 361, 32
+    keymask = torch.zeros(batch, seq, dtype=torch.bool, device=dev)
+    keymask[0, 200:220] = True
+    keymask[1, 300:] = True
+    keymask[2, :19] = True
+    keymask[3, ::7] = True
+    scale = d ** -0.5
+    q0, k0, v0, g = [torch.randn(batch, heads, seq, d, device=dev, dtype=torch.float16) for _ in range(4)]
+    q, k, v = [t.float().requires_grad_(True) for t in (q0, k0, v0)]
+    p = torch.softmax(torch.where(keymask[:, None, None, :], (q @ k.transpose(-1, -2)) * scale, float("-inf")), dim=-1)
+    o = p @ v
+    ref = [o.detach()] + list(torch.autograd.grad(o, (q, k, v), g.float()))
+    q, k, v = [t.clone().requires_grad_(True) for t in (q0, k0, v0)]
+    o = ba.board_attention(q, k, v, keymask.to(torch.int8), scale)
+    out = [o.detach()] + list(torch.autograd.grad(o, (q, k, v), g))
+    for a, b in zip(out, ref):
+        assert torch.isfinite(a).all()
+        assert _rel(a.float(), b) < 2e-3

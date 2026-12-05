@@ -55,6 +55,7 @@ def main():
     parser.add_argument('-attn-logit-penalty-cap', help='Enable the attention logit bound penalty as in train.py, for benchmarking its overhead (trainloop mode)', type=float, default=None)
     parser.add_argument('-attn-logit-penalty-coeff', help='Coeff for -attn-logit-penalty-cap', type=float, default=1e-3)
     parser.add_argument('-attn-logit-penalty-batch-frac', help='Fraction of the batch to compute the penalty on, as in train.py', type=float, default=1.0)
+    parser.add_argument('-distinct-batches', help='trainloop mode: cycle through this many different batches (consecutive row ranges of -data) instead of reusing one, so that per-batch shape variation (such as the packed token count) is exercised', type=int, default=1)
     parser.add_argument('-wd-floor-frac', help='trainloop mode with muon or aurora: per-output-channel weight decay floors as in train.py, computed from the freshly initialized weights', type=float, default=None)
     parser.add_argument('-profile-dir', help='trainloop mode: after the timed iterations, run -profile-iters more under torch.profiler, print a kernel summary, and write a chrome trace to this directory (rank 0 only)', type=str, default=None)
     parser.add_argument('-profile-iters', help='Number of iterations to profile with -profile-dir', type=int, default=3)
@@ -443,7 +444,8 @@ def trainloop_worker(rank, world_size, args):
     use_muonlike = args["optimizer"] in ("muon", "aurora")
 
     metrics_obj = Metrics(world_size, raw_model)
-    batch = load_batch(args["data"], batch_size, pos_len, model_config, device)
+    batches = [load_batch(args["data"], batch_size, pos_len, model_config, device, offset=i * batch_size)
+               for i in range(args["distinct_batches"])]
 
     model_norms_only_at_print = trainloop_helpers.get_model_norms_only_at_print()
     training_metrics_fn = trainloop_helpers.make_training_metrics_fn(metrics_obj, no_compile, model_norms_only_at_print)
@@ -463,6 +465,7 @@ def trainloop_worker(rank, world_size, args):
     def one_batch(batch_count):
         # Matches train.py: the print-batch extras run when the post-increment batch count hits the print interval.
         is_print_batch = (batch_count + 1) % print_every == 0
+        batch = batches[batch_count % len(batches)]
 
         optimizer.zero_grad(set_to_none=True)
         if use_autocast:
@@ -630,8 +633,8 @@ def run_profile(one_batch, start_batch_count, profile_iters, profile_dir, rank, 
         print(f"  Chrome trace written to {trace_path}")
 
 
-def load_batch(data_path, batch_size, pos_len, model_config, device):
-    """Load a single batch from an npz file."""
+def load_batch(data_path, batch_size, pos_len, model_config, device, offset=0):
+    """Load a single batch from an npz file: rows offset to offset + batch_size - 1."""
     num_bin_features = modelconfigs.get_num_bin_input_features(model_config)
     num_global_features = modelconfigs.get_num_global_input_features(model_config)
     # Version 16 always predicts q values; version 17+ does so only when configured.
@@ -639,15 +642,19 @@ def load_batch(data_path, batch_size, pos_len, model_config, device):
         model_config["version"] >= 17 and bool(model_config.get("predict_q_values"))
     )
 
+    rows = slice(offset, offset + batch_size)
     with np.load(data_path) as npz:
-        binaryInputNCHWPacked = npz["binaryInputNCHWPacked"][:batch_size]
-        globalInputNC = npz["globalInputNC"][:batch_size]
-        policyTargetsNCMove = npz["policyTargetsNCMove"][:batch_size].astype(np.float32)
-        globalTargetsNC = npz["globalTargetsNC"][:batch_size]
-        scoreDistrN = npz["scoreDistrN"][:batch_size].astype(np.float32)
-        valueTargetsNCHW = npz["valueTargetsNCHW"][:batch_size].astype(np.float32)
+        num_rows = npz["globalInputNC"].shape[0]
+        if offset + batch_size > num_rows:
+            raise ValueError(f"{data_path} has {num_rows} rows, not enough for a batch of {batch_size} at row {offset}")
+        binaryInputNCHWPacked = npz["binaryInputNCHWPacked"][rows]
+        globalInputNC = npz["globalInputNC"][rows]
+        policyTargetsNCMove = npz["policyTargetsNCMove"][rows].astype(np.float32)
+        globalTargetsNC = npz["globalTargetsNC"][rows]
+        scoreDistrN = npz["scoreDistrN"][rows].astype(np.float32)
+        valueTargetsNCHW = npz["valueTargetsNCHW"][rows].astype(np.float32)
         if include_qvalues and "qValueTargetsNCMove" in npz:
-            qValueTargetsNCMove = npz["qValueTargetsNCMove"][:batch_size].astype(np.float32)
+            qValueTargetsNCMove = npz["qValueTargetsNCMove"][rows].astype(np.float32)
         else:
             qValueTargetsNCMove = None
 

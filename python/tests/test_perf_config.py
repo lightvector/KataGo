@@ -80,3 +80,10 @@ def test_inductor_settings_are_applied(config_file, monkeypatch):
     config_file({"version": 1, "settings": {"TORCHINDUCTOR_MAX_AUTOTUNE_GEMM": "1"}})
     perf_config.get_setting("KATAGO_FUSED_SWIGLU_KERNEL")
     assert inductor_config.max_autotune_gemm is True
+
+
+def test_kernel_config_merges_onto_default_and_rejects_unknown_keys(config_file):
+    config_file({"version": 1, "kernel_configs": {"rope_fwd": {"BLOCK_S": 64}, "rope_bwd": {"BLOCK_S": 64, "OLD_KEY": 1}}})
+    assert perf_config.kernel_config("rope_fwd", {"BLOCK_S": 32, "num_warps": 4}) == {"BLOCK_S": 64, "num_warps": 4}
+    with pytest.raises(ValueError, match="OLD_KEY"):
+        perf_config.kernel_config("rope_bwd", {"BLOCK_S": 32, "num_warps": 4})

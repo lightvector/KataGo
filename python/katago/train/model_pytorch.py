@@ -1381,6 +1381,32 @@ BOARD_KEYMASK = "board_keymask"
 # When present in block_shared_data (training-time attention logit penalty), each attention layer
 # appends its per-(batch,head) differentiable upper bound on pre-mask attention logit magnitude.
 ATTN_LOGIT_UB = "attn_logit_ub"
+# Present when the trunk runs on packed on-board tokens (see Model.packed_tokens): a PackedTokens.
+PACKED_TOKENS = "packed_tokens"
+
+
+@dataclass
+class PackedTokens:
+    """Layout of a packed trunk sequence: the on-board tokens of all boards in the batch, board by board, as one
+    sequence of length T (batch size 1)."""
+    pos: torch.Tensor  # (2, T) int32, each token's board position (row * pos_len + column) and board index
+    cu_seqlens: torch.Tensor  # (B + 1,) int32, board b's tokens are rows cu_seqlens[b] to cu_seqlens[b + 1] - 1
+    max_seqlen: int  # pos_len * pos_len
+
+
+@torch._dynamo.disable
+def _pack_board_tokens(mask):
+    """Packed-sequence layout for the on-board positions of mask (B, 1, H, W). Returns a PackedTokens and the (T,)
+    int64 indices of the packed tokens in the flattened (B * H * W) board layout. Synchronizes with the GPU once to
+    learn T."""
+    batch_size = mask.shape[0]
+    seq_len = mask.shape[2] * mask.shape[3]
+    onboard = mask.reshape(batch_size, seq_len) > 0.5
+    index = onboard.reshape(-1).nonzero().squeeze(1)
+    cu_seqlens = torch.zeros(batch_size + 1, dtype=torch.int32, device=mask.device)
+    cu_seqlens[1:] = torch.cumsum(onboard.sum(dim=1, dtype=torch.int32), dim=0)
+    pos = torch.stack([index % seq_len, index // seq_len]).to(torch.int32)
+    return PackedTokens(pos=pos, cu_seqlens=cu_seqlens, max_seqlen=seq_len), index
 
 
 _flex_attention_compiled = None
@@ -1454,6 +1480,9 @@ def build_flex_attention_block_mask(mask, compile_inner=False):
         return mask_bs[b, kv_idx]
 
     block_size = perf_config.kernel_config("flex_block_mask", {"BLOCK_SIZE": 128})["BLOCK_SIZE"]
+    if FLEX_KERNEL_OPTIONS and block_size < mask.shape[-1]:
+        # See FLEX_KERNEL_OPTIONS: BLOCKS_ARE_CONTIGUOUS needs blocks at least as long as a board row.
+        raise ValueError(f"flex_block_mask BLOCK_SIZE {block_size} is smaller than the board width {mask.shape[-1]}")
     return create_block_mask(mask_mod, batch_size, None, seq_len, seq_len, device=mask.device, BLOCK_SIZE=block_size,
                              _compile=compile_inner)
 
@@ -2408,15 +2437,24 @@ class TransformerAttentionBlock(torch.nn.Module):
         )
         qkv_is_bhsd = False
         qk_norm_done = False
+        packed = block_shared_data.get(PACKED_TOKENS) if block_shared_data is not None else None
+        if packed is not None:
+            assert input_was_seq and batch_size == 1 and use_fused_rope and self.n_rep == 1 and not (self.use_gab or self.use_tab) \
+                and (FUSED_QK_NORM or not self.use_qk_norm), "packed tokens need the fused RoPE kernels (see Model.supports_packed_tokens)"
         # With the attention logit penalty active, the fused RoPE kernels can also return the squared
         # Q and K row norms the penalty needs (see FUSED_ROPE_PENALTY_NORMS). Not with gab/tab, whose
-        # extra query/key channels also enter the penalty.
+        # extra query/key channels also enter the penalty, and not with query-key norm applied after the kernel
+        # (FUSED_QK_NORM off), since the penalty needs the norms of the normalized Q and K. With packed tokens
+        # the kernels always provide them (whatever FUSED_ROPE_PENALTY_NORMS says), laid out by board and board
+        # position as in the unpacked case.
         penalty_norm_batch = 0
         if (
-            use_fused_rope and FUSED_ROPE_PENALTY_NORMS and not (self.use_gab or self.use_tab)
+            use_fused_rope and (FUSED_ROPE_PENALTY_NORMS or packed is not None) and not (self.use_gab or self.use_tab)
+            and (FUSED_QK_NORM or not self.use_qk_norm)
             and block_shared_data is not None and ATTN_LOGIT_UB in block_shared_data
         ):
             penalty_norm_batch = block_shared_data[ATTN_LOGIT_UB]["num_batch_items"]
+        packed_pos = packed.pos if packed is not None else None
         penalty_norms = None
         if self.fused_qkv_proj:
             qkv_weight = torch.cat([self.q_proj.weight, self.k_proj.weight, self.v_proj.weight], dim=0)
@@ -2426,6 +2464,7 @@ class TransformerAttentionBlock(torch.nn.Module):
                 out = learnable_rope_qkn(
                     qkv, self.rope_freqs, self.q_norm.weight, self.k_norm.weight, self.q_norm.eps,
                     self.pos_len, self.num_heads, self.q_head_dim, self.v_head_dim, norm_batch=penalty_norm_batch,
+                    pos=packed_pos,
                 )  # q, k rotated and normalized and v, each (B, H, S, head dim)
                 q, k, v = out[:3]
                 if penalty_norm_batch > 0:
@@ -2436,7 +2475,7 @@ class TransformerAttentionBlock(torch.nn.Module):
                 from .fused_rope import learnable_rope_qkv
                 out = learnable_rope_qkv(
                     qkv, self.rope_freqs, self.pos_len, self.num_heads, self.q_head_dim, self.v_head_dim,
-                    norm_batch=penalty_norm_batch,
+                    norm_batch=penalty_norm_batch, pos=packed_pos,
                 )  # q, k rotated and v, each (B, H, S, head dim)
                 q, k, v = out[:3]
                 if penalty_norm_batch > 0:
@@ -2523,7 +2562,7 @@ class TransformerAttentionBlock(torch.nn.Module):
         ):
             flex_block_mask = block_shared_data[FLEX_BLOCK_MASK]
 
-        if mask is not None and flex_block_mask is None:
+        if mask is not None and flex_block_mask is None and packed is None:
             # For inline registers, mask is N11S and already includes register positions
             # (always 1.0), so seq_len already covers them. For sequence layout, mask is NS1.
             mask_flat = mask.reshape(batch_size, 1, 1, seq_len)
@@ -2566,10 +2605,12 @@ class TransformerAttentionBlock(torch.nn.Module):
         # Training-time attention logit penalty (see Model.attn_logit_penalty_cap): record the
         # differentiable per-(batch,head) upper bound on pre-mask attention logit magnitude,
         #   scale * max_i ||q_i|| * max_j ||k_j|| >= max_ij |scale * q_i . k_j|.
-        # The max deliberately includes off-board garbage positions, since inference backends
-        # compute logits at those positions too before masking, and their magnitudes are what
-        # constrain the fp16-safe additive mask bias constants. (Correct for the extra_kq/gab/tab
-        # path too: there q is pre-multiplied by the true scale and `scale` is 1.0.)
+        # Unpacked, the max includes off-board positions, whose logits inference backends also compute
+        # before masking. With packed tokens (Model.packed_tokens, the default where supported) it covers
+        # on-board positions only. Inference safety against fp16 overflow and the additive mask constants
+        # does not rest on this penalty but on the export-time weight-based bounds, which hold for every
+        # position (see compute_attn_logit_dataless_bounds). (Correct for the extra_kq/gab/tab path too:
+        # there q is pre-multiplied by the true scale and `scale` is 1.0.)
         #
         # Cost notes: computed on only the first `num_batch_items` samples
         # (see attn_logit_penalty_batch_frac) since the hinge dynamics are slow enough that subsampled
@@ -2601,8 +2642,11 @@ class TransformerAttentionBlock(torch.nn.Module):
                 scale * torch.sqrt((ub_qnorm2.amax(dim=-1) * ub_knorm2.amax(dim=-1)).clamp(min=1.0))  # (B', H)
             )
 
-        if (flex_block_mask is not None and ATTENTION_KERNEL == "board" and q.dtype in (torch.float16, torch.bfloat16)
-                and self.q_head_dim == self.v_head_dim and self.q_head_dim in (16, 32, 64, 128)):
+        if packed is not None:
+            from .board_attention import board_attention_varlen
+            attn_output = board_attention_varlen(q, k, v, packed.cu_seqlens, packed.max_seqlen, scale)
+        elif (flex_block_mask is not None and ATTENTION_KERNEL == "board" and q.dtype in (torch.float16, torch.bfloat16)
+                and self.q_head_dim == self.v_head_dim and self.q_head_dim in (16, 32, 64)):
             # Shape conditions as in katago.train.board_attention.is_supported, checked here so that triton is only
             # imported when the kernel is used.
             from .board_attention import board_attention
@@ -2692,6 +2736,9 @@ class TransformerFFNBlock(torch.nn.Module):
             # The kernel hardcodes SiLU gating.
             assert isinstance(self.ffn_act, torch.nn.SiLU)
             self.fused_swiglu_kernel = is_supported_shape(c_main, self.ffn_dim)
+        # Use the persistent variant of the fused kernel (see katago.train.fused_swiglu). Set by
+        # trainloop_helpers.configure_model_for_compile once the model is on its GPU.
+        self.fused_swiglu_persistent = False
 
         self.norm = torch.nn.RMSNorm(c_main, eps=1e-6)
 
@@ -2757,6 +2804,7 @@ class TransformerFFNBlock(torch.nn.Module):
                     xn.to(fused_kernel_dtype),
                     self.ffn_linear1.weight.to(fused_kernel_dtype),
                     self.ffn_linear_gate.weight.to(fused_kernel_dtype),
+                    persistent=self.fused_swiglu_persistent,
                 )
             else:
                 if self.fused_gate_proj:
@@ -3673,7 +3721,7 @@ class Model(torch.nn.Module):
         #     mean over heads of relu(logit_upper_bound - cap), differentiable (linear hinge),
         #     over the first B' = ceil(B * attn_logit_penalty_batch_frac) batch items.
         #   self.attn_logit_ub_batch_max: 0-dim detached max of the bound over all layers/samples/heads.
-        # See TransformerAttentionBlock for the bound definition (includes off-board positions).
+        # See TransformerAttentionBlock for the bound definition (with off-board positions unpacked, without them packed).
         # attn_logit_penalty_batch_frac < 1 computes the penalty on a fixed slice of the batch,
         # cutting its (mostly-backward) cost proportionally at the price of gradient variance,
         # which the slow hinge dynamics tolerate. The compiled/DDP graph stays static.
@@ -3689,6 +3737,16 @@ class Model(torch.nn.Module):
         # trainloop_helpers.configure_model_for_compile (KATAGO_COMPILE_PER_BLOCK). Same math as the
         # regular path.
         self.compile_per_block_trunk = False
+
+        # When True (and supports_packed_tokens()), the trunk runs on the on-board tokens only: after the input
+        # embedding they are gathered into one sequence holding every board's tokens one after another, and
+        # scattered back to the full board layout before the trunk-final norm and the heads. All trunk ops except
+        # attention and RoPE act on each token separately; those two use per-token board positions and board
+        # boundaries (see PackedTokens). Outputs equal the unpacked model's up to rounding, except that the
+        # attention logit penalty then only sees on-board queries and keys (unpacked, its bound also includes
+        # off-board rows, whose values never reach on-board outputs). Uses the per-block forward path. Set by
+        # trainloop_helpers.configure_model_for_compile (KATAGO_PACKED_TOKENS).
+        self.packed_tokens = False
 
         if self.trunk_final_rmsnorm:
             spatial = config.get("trunk_rmsnorm_spatial", False)
@@ -3936,7 +3994,7 @@ class Model(torch.nn.Module):
         # float_formatter = "{:.3f}".format
         # np.set_printoptions(formatter={'float_kind':float_formatter}, threshold=1000000, linewidth=10000)
 
-        if self.compile_per_block_trunk:
+        if self.compile_per_block_trunk or self.packed_tokens:
             assert input_meta is None and extra_outputs is None, \
                 "per-block compiled trunk does not support metadata inputs or extra outputs"
             return self._forward_per_block_units(input_spatial, input_global)
@@ -4305,6 +4363,19 @@ class Model(torch.nn.Module):
             and self.tab_module is None
         )
 
+    def supports_packed_tokens(self) -> bool:
+        if not (self.supports_per_block_compile() and self.transformer_seq_layout):
+            return False
+        from .board_attention import is_supported
+        for m in self.modules():
+            if isinstance(m, TransformerAttentionBlock):
+                if not (m.fused_qkv_proj and m.fused_rope_backward and m.learnable_rope and m.n_rep == 1
+                        and not m.inline_registers and not (m.use_gab or m.use_tab)
+                        and (FUSED_QK_NORM or not m.use_qk_norm)
+                        and is_supported(m.q_head_dim, m.v_head_dim)):
+                    return False
+        return True
+
     @torch._dynamo.disable(recursive=False)
     def _forward_per_block_units(self, input_spatial, input_global):
         assert self.supports_per_block_compile()
@@ -4312,19 +4383,37 @@ class Model(torch.nn.Module):
         batch_size, _, orig_H, orig_W = mask.shape
 
         block_shared_data = {}
-        if self.use_flex_attention:
-            block_shared_data[FLEX_BLOCK_MASK] = build_flex_attention_block_mask(mask, compile_inner=True)
-            block_shared_data[BOARD_KEYMASK] = (mask.reshape(mask.shape[0], -1) > 0.5).to(torch.int8)
         if self.attn_logit_penalty_cap is not None:
             pen_batch_items = max(1, int(math.ceil(batch_size * self.attn_logit_penalty_batch_frac)))
             block_shared_data[ATTN_LOGIT_UB] = {"num_batch_items": pen_batch_items, "ubs": []}
 
-        block_mask = mask.view(batch_size, orig_H * orig_W, 1) if self.transformer_seq_layout else mask
+        packed_index = None
+        if self.packed_tokens:
+            assert self.transformer_seq_layout
+            packed, packed_index = _pack_board_tokens(mask)
+            block_shared_data[PACKED_TOKENS] = packed
+            out = out.reshape(batch_size * orig_H * orig_W, -1).index_select(0, packed_index).unsqueeze(0)
+            block_mask = torch.ones((1, packed_index.shape[0], 1), dtype=mask.dtype, device=mask.device)
+            # The number of tokens changes from batch to batch, so compile the blocks for any length.
+            for t in (out, block_mask, packed.pos):
+                torch._dynamo.maybe_mark_dynamic(t, 1)
+        else:
+            if self.use_flex_attention:
+                block_shared_data[FLEX_BLOCK_MASK] = build_flex_attention_block_mask(mask, compile_inner=True)
+                block_shared_data[BOARD_KEYMASK] = (mask.reshape(mask.shape[0], -1) > 0.5).to(torch.int8)
+            block_mask = mask.view(batch_size, orig_H * orig_W, 1) if self.transformer_seq_layout else mask
         residual = None
         for block in self.blocks:
+            if packed_index is not None and residual is not None:
+                torch._dynamo.maybe_mark_dynamic(residual, 1)
             out, residual = self._per_block_trunk_unit(
                 block, out, residual, block_mask, mask_sum_hw, mask_sum, block_shared_data,
             )
+        if packed_index is not None:
+            out = out + residual
+            residual = None
+            out = out.new_zeros((batch_size * orig_H * orig_W, out.shape[2])).index_copy(0, packed_index, out[0])
+            out = out.view(batch_size, orig_H * orig_W, -1)
         ub_list = block_shared_data[ATTN_LOGIT_UB]["ubs"] if self.attn_logit_penalty_cap is not None else None
         return self._per_block_finish(out, residual, input_global, mask, mask_sum_hw, mask_sum, orig_H, orig_W, ub_list)
 
@@ -4348,7 +4437,8 @@ class Model(torch.nn.Module):
         return out, residual
 
     def _per_block_finish(self, out, residual, input_global, mask, mask_sum_hw, mask_sum, orig_H, orig_W, ub_list):
-        out = out + residual
+        if residual is not None:
+            out = out + residual
         if self.transformer_seq_layout:
             out = out.transpose(1, 2).reshape(out.shape[0], self.c_trunk, orig_H, orig_W)
 
