@@ -388,7 +388,6 @@ def trainloop_worker(rank, world_size, args):
         torch.set_float32_matmul_precision('high')
         rank0print("float32 matmul precision: high (TF32)")
     torch.backends.cudnn.benchmark = True
-    trainloop_helpers.maybe_enable_compiled_autograd()
 
     model_kind = args["model_kind"]
     batch_size = args["batch_size"]

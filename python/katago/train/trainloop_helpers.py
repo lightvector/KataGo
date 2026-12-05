@@ -41,8 +41,6 @@ KATAGO_MODEL_NORMS_ONLY_AT_PRINT (default 1):
 KATAGO_COMPILE_TRAINING_LOSS (default 1):
   torch.compile the loss/metrics computation separately from the model.
 KATAGO_DDP_STATIC_GRAPH (default 1): enable DDP static-graph mode.
-KATAGO_DDP_GRADIENT_AS_BUCKET_VIEW (default 1):
-  Gradients are views of DDP reduction buckets, saving a copy.
 KATAGO_DDP_BROADCAST_BUFFERS (default depends on norm kind):
   Skip DDP's per-forward buffer broadcast for plain batch norm, where training-mode
   forwards do not consume the running statistics. Batch renorm does consume
@@ -212,7 +210,6 @@ def wrap_model_for_training(raw_model, device, world_size: int, no_compile: bool
         return torch.compile(raw_model, mode=compile_mode)
 
     static_graph = env_flag("KATAGO_DDP_STATIC_GRAPH", default=True)
-    gradient_as_bucket_view = env_flag("KATAGO_DDP_GRADIENT_AS_BUCKET_VIEW", default=True)
     align_conv1x1_weight_strides = env_flag("KATAGO_DDP_ALIGN_CONV1X1_WEIGHT_STRIDES", default=True)
     aligned_conv1x1_count = (
         align_conv1x1_weight_strides_for_ddp(raw_model)
@@ -247,7 +244,6 @@ def wrap_model_for_training(raw_model, device, world_size: int, no_compile: bool
     logging.info(
         f"Training model wrapper: DDP world_size={world_size}, compile={not no_compile}, "
         f"compile_mode={compile_mode}, static_graph={static_graph}, "
-        f"gradient_as_bucket_view={gradient_as_bucket_view}, "
         f"broadcast_buffers={broadcast_buffers}, aligned_conv1x1_weights={aligned_conv1x1_count}, "
         f"dynamo_optimize_ddp={optimize_ddp if not no_compile else 'n/a'}"
     )
@@ -255,11 +251,11 @@ def wrap_model_for_training(raw_model, device, world_size: int, no_compile: bool
     ddp_kwargs = {
         "device_ids": [device],
         "broadcast_buffers": broadcast_buffers,
+        # Gradients are views of DDP's reduction buckets, saving a copy into and out of them every step.
+        "gradient_as_bucket_view": True,
     }
     if static_graph:
         ddp_kwargs["static_graph"] = True
-    if gradient_as_bucket_view:
-        ddp_kwargs["gradient_as_bucket_view"] = True
     bucket_cap_mb = perf_config.get_setting("KATAGO_DDP_BUCKET_CAP_MB")
     if bucket_cap_mb is not None:
         ddp_kwargs["bucket_cap_mb"] = float(bucket_cap_mb)
@@ -360,14 +356,6 @@ def _maybe_register_ddp_comm_hook(ddp_model):
         from torch.distributed.algorithms.ddp_comm_hooks import default_hooks
         ddp_model.register_comm_hook(state=None, hook=default_hooks.bf16_compress_hook)
         logging.info("DDP: all-reducing gradients in bf16 (KATAGO_DDP_BF16_GRAD_COMPRESSION=1)")
-
-
-def maybe_enable_compiled_autograd():
-    """Experimental: capture the backward pass (including DDP hooks) with
-    compiled autograd for additional fusion. Off by default."""
-    if env_flag("KATAGO_COMPILED_AUTOGRAD", default=False):
-        torch._dynamo.config.compiled_autograd = True
-        logging.info("Compiled autograd enabled")
 
 
 def get_model_norms_only_at_print() -> bool:

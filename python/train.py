@@ -1556,7 +1556,6 @@ def _main_impl(rank: int, world_size: int, args, multi_gpu_device_ids, readpipes
         logging.info(f"Seeded running_metrics nsamp from train_state global_step_samples: {global_step_samples_initial}")
 
     torch.backends.cudnn.benchmark = True
-    trainloop_helpers.maybe_enable_compiled_autograd()
 
     model_norms_only_at_print = trainloop_helpers.get_model_norms_only_at_print()
     logging.info(f"model_norms_only_at_print {model_norms_only_at_print}")
