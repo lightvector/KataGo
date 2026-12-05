@@ -41,6 +41,8 @@ import torch
 import triton
 import triton.language as tl
 
+from . import perf_config
+
 
 @triton.jit
 def _rope_qkv_fwd_kernel(
@@ -203,12 +205,12 @@ def _rope_qkv_bwd_kernel(
 
 # Tuned on RTX PRO 6000 Blackwell for B=224, S=361, H=12, D=32. Both kernels are memory-bound,
 # and most configs are within a few percent of each other.
-_FWD_CONFIG = dict(BLOCK_S=32, num_warps=4, num_stages=2)
-_BWD_CONFIG = dict(BLOCK_S=32, BLOCK_B=2, num_warps=4, num_stages=2)
+_FWD_CONFIG = perf_config.kernel_config("rope_fwd", dict(BLOCK_S=32, num_warps=4, num_stages=2))
+_BWD_CONFIG = perf_config.kernel_config("rope_bwd", dict(BLOCK_S=32, BLOCK_B=2, num_warps=4, num_stages=2))
 # The query-key norm backward kernel does more arithmetic per element and is compute-bound on GPUs
 # with high memory bandwidth (about 2.6x the plain backward's time on H200 with _BWD_CONFIG).
 # Processing more batch items per program is faster for it on H200, RTX PRO 6000 and A5000.
-_QKN_BWD_CONFIG = dict(BLOCK_S=32, BLOCK_B=4, num_warps=4, num_stages=2)
+_QKN_BWD_CONFIG = perf_config.kernel_config("rope_qkn_bwd", dict(BLOCK_S=32, BLOCK_B=4, num_warps=4, num_stages=2))
 
 
 def _empty_norms(qkv, norm_batch, num_heads, seq_len):

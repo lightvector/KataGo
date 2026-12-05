@@ -526,6 +526,10 @@ def _main_impl(rank: int, world_size: int, args, multi_gpu_device_ids, readpipes
         torch.cuda.set_device(my_gpu_id)
         logging.info("Using GPU device: " + torch.cuda.get_device_name())
         device = torch.device("cuda", my_gpu_id)
+        if rank == 0:
+            from katago.train import perf_config
+            logging.info(perf_config.describe())
+            perf_config.check_matches_setup(torch.cuda.get_device_name(), world_size, model_kind, batch_size)
     elif torch.backends.mps.is_available(): # Check for Apple Metal Performance Shaders
         my_gpu_id = multi_gpu_device_ids[rank]
         logging.info("Using MPS device")

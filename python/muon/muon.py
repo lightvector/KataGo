@@ -7,10 +7,13 @@ from typing import List, Sequence, Tuple
 import torch
 import torch.distributed as dist
 
+from katago.train import perf_config
+
 
 def _env_flag(name: str, default: bool) -> bool:
-    """Read a boolean environment flag, accepting only the exact values 0 and 1."""
-    value = os.environ.get(name)
+    """Read a boolean environment flag, accepting only the exact values 0 and 1. Performance toggles
+    (perf_config.SETTING_NAMES) can also come from the performance config, see katago/train/perf_config.py."""
+    value = perf_config.get_setting(name) if name in perf_config.SETTING_NAMES else os.environ.get(name)
     if value is None:
         return default
     if value == "0":
@@ -280,7 +283,7 @@ def adam_update(grad, buf1, buf2, step, betas, eps):
 # 384 x 384), and letting inductor autotune the batched matmul against its Triton templates roughly
 # halves the optimizer step on RTX PRO 6000 Blackwell. The autotuning adds some seconds of compile
 # time per distinct stacked shape. Set KATAGO_MUON_NS_COMPILE_MODE=default to skip the autotuning.
-_NS_COMPILE_MODE = os.environ.get("KATAGO_MUON_NS_COMPILE_MODE", "max-autotune-no-cudagraphs")
+_NS_COMPILE_MODE = perf_config.get_setting("KATAGO_MUON_NS_COMPILE_MODE") or "max-autotune-no-cudagraphs"
 if _NS_COMPILE_MODE not in ("default", "max-autotune-no-cudagraphs", "max-autotune"):
     raise ValueError(f"KATAGO_MUON_NS_COMPILE_MODE must be default|max-autotune-no-cudagraphs|max-autotune, got {_NS_COMPILE_MODE!r}")
 zeropower_via_newtonschulz5_compiled = torch.compile(zeropower_via_newtonschulz5, mode=_NS_COMPILE_MODE)
@@ -433,7 +436,7 @@ class _MuonWithAuxAdamBase(torch.optim.Optimizer):
         self.gather_bf16_updates_requested = _env_flag("KATAGO_MUON_GATHER_BF16_UPDATES", default=True)
         self.use_stacked_weight_decay = _env_flag("KATAGO_MUON_STACKED_WD", default=True)
         self._stacked_floor_cache = {}
-        self.muon_ns_batch_size = int(os.environ.get("KATAGO_MUON_NS_BATCH_SIZE", "32"))
+        self.muon_ns_batch_size = int(perf_config.get_setting("KATAGO_MUON_NS_BATCH_SIZE") or "32")
         if self.muon_ns_batch_size <= 0:
             raise ValueError(f"KATAGO_MUON_NS_BATCH_SIZE must be positive, got {self.muon_ns_batch_size}")
         # Parameter -> per-output-channel weight decay floor norm, see floored_weight_decay_.

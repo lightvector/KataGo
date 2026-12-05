@@ -36,7 +36,7 @@ from torch.amp import autocast
 from katago.train import modelconfigs
 from katago.train import trainloop_helpers
 from katago.train.model_pytorch import Model, TransformerAttentionBlock, TransformerFFNBlock
-from benchmark_fresh_model import load_batch, build_train_param_groups, make_optimizer
+from benchmark_fresh_model import load_batch, build_train_param_groups, make_optimizer, apply_config_overrides
 
 DEFAULT_DATA = os.path.join(os.path.dirname(os.path.abspath(__file__)), "testdata", "benchmark_data_1024.npz")
 
@@ -45,6 +45,7 @@ def main():
     parser = argparse.ArgumentParser(description="Check the compiled training paths against eager on this machine")
     parser.add_argument("-model-kind", required=True, help="Model config name, e.g. b11c768h12nbt3tflrs-fson-silu")
     parser.add_argument("-batch-size", type=int, required=True, help="Batch size per GPU, as in the training run")
+    parser.add_argument("-override-config", default=None, help='Override model config params, as in benchmark_fresh_model.py, e.g. "attention_qk_norm=true"')
     parser.add_argument("-compare-batch-size", type=int, default=32,
                         help="Batch size for the comparison against an eager fp32 reference, which needs several times the memory of a training step")
     parser.add_argument("-data", default=DEFAULT_DATA, help="npz file to take the batches from")
@@ -131,6 +132,7 @@ def worker(rank, world_size, args):
     poison = not args["no_poison"]
 
     model_config = modelconfigs.config_of_name[args["model_kind"]].copy()
+    apply_config_overrides(model_config, args["override_config"])
     torch.manual_seed(20260904)
     raw_model = Model(model_config, args["pos_len"])
     raw_model.initialize()

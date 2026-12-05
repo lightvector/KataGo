@@ -17,6 +17,7 @@ from torch.amp import autocast
 
 from ..train import modelconfigs
 from ..train.trainloop_helpers import env_flag
+from ..train import perf_config
 
 # Under AMP, cast the small cos/sin rotation tables to the input dtype before the
 # batch-sized Q/K rotation, instead of promoting the batch-sized rotation
@@ -1375,6 +1376,8 @@ GAB_TEMPLATES = "gab_templates"
 TAB_KQ = "tab_kq"
 REGISTER_STATE = "register_state"
 FLEX_BLOCK_MASK = "flex_block_mask"
+# (B, S) int8, nonzero for on-board key positions; used by katago.train.board_attention (see ATTENTION_KERNEL).
+BOARD_KEYMASK = "board_keymask"
 # When present in block_shared_data (training-time attention logit penalty), each attention layer
 # appends its per-(batch,head) differentiable upper bound on pre-mask attention logit magnitude.
 ATTN_LOGIT_UB = "attn_logit_ub"
@@ -1403,10 +1406,18 @@ def get_flex_attention_fn():
 # loading each block index. It requires that for every query block, the key blocks of each kind
 # (fully on-board, partially on-board) form one contiguous run. That holds for the masks from
 # build_flex_attention_block_mask: the board is a rectangle in the top-left corner of the
-# pos_len x pos_len grid and the block size (128) exceeds pos_len, so the blocks containing on-board
-# keys are a prefix of the sequence, and only full-width boards have fully on-board blocks, which then
-# are also a prefix. A mask with any other key pattern must not use these options.
+# pos_len x pos_len grid and the block size (128 unless a performance config chooses another) is at
+# least pos_len, so the blocks containing on-board keys are a prefix of the sequence, and only
+# full-width boards have fully on-board blocks, which then are also a prefix. A mask with any other
+# key pattern must not use these options.
 FLEX_KERNEL_OPTIONS = env_flag("KATAGO_FLEX_KERNEL_OPTIONS", default=True)
+# Which kernel computes attention where flex attention with the board key mask would be used: "flex" (default),
+# or "board" for the Triton kernels in katago/train/board_attention.py, which take the key mask directly and are
+# faster on some GPUs (selected per setup by tune_training_perf.py). "board" needs equal query and value head
+# dims, a power of two from 16 to 128, and fp16 or bf16 (under autocast); other blocks keep flex attention.
+ATTENTION_KERNEL = perf_config.get_setting("KATAGO_ATTENTION_KERNEL") or "flex"
+if ATTENTION_KERNEL not in ("flex", "board"):
+    raise ValueError(f"KATAGO_ATTENTION_KERNEL must be flex or board, got {ATTENTION_KERNEL!r}")
 _FLEX_HEAD_DIM_32_KERNEL_OPTIONS = {
     "fwd_BLOCK_M": 128, "fwd_BLOCK_N": 32, "fwd_num_stages": 3, "fwd_num_warps": 4,
     "bwd_BLOCK_M1": 32, "bwd_BLOCK_N1": 128, "bwd_BLOCK_M2": 128, "bwd_BLOCK_N2": 32,
@@ -1419,7 +1430,7 @@ def get_flex_kernel_options(q_head_dim, v_head_dim):
     """kernel_options for flex attention with a build_flex_attention_block_mask mask, or None for
     flex's defaults."""
     if FLEX_KERNEL_OPTIONS and q_head_dim == 32 and v_head_dim == 32:
-        return dict(_FLEX_HEAD_DIM_32_KERNEL_OPTIONS)
+        return perf_config.kernel_config("flex_head_dim_32", _FLEX_HEAD_DIM_32_KERNEL_OPTIONS)
     return None
 
 
@@ -1442,7 +1453,9 @@ def build_flex_attention_block_mask(mask, compile_inner=False):
     def mask_mod(b, h, q_idx, kv_idx):
         return mask_bs[b, kv_idx]
 
-    return create_block_mask(mask_mod, batch_size, None, seq_len, seq_len, device=mask.device, _compile=compile_inner)
+    block_size = perf_config.kernel_config("flex_block_mask", {"BLOCK_SIZE": 128})["BLOCK_SIZE"]
+    return create_block_mask(mask_mod, batch_size, None, seq_len, seq_len, device=mask.device, BLOCK_SIZE=block_size,
+                             _compile=compile_inner)
 
 
 @dataclass
@@ -2588,7 +2601,13 @@ class TransformerAttentionBlock(torch.nn.Module):
                 scale * torch.sqrt((ub_qnorm2.amax(dim=-1) * ub_knorm2.amax(dim=-1)).clamp(min=1.0))  # (B', H)
             )
 
-        if flex_block_mask is not None:
+        if (flex_block_mask is not None and ATTENTION_KERNEL == "board" and q.dtype in (torch.float16, torch.bfloat16)
+                and self.q_head_dim == self.v_head_dim and self.q_head_dim in (16, 32, 64, 128)):
+            # Shape conditions as in katago.train.board_attention.is_supported, checked here so that triton is only
+            # imported when the kernel is used.
+            from .board_attention import board_attention
+            attn_output = board_attention(q, k, v, block_shared_data[BOARD_KEYMASK], scale)
+        elif flex_block_mask is not None:
             attn_output = get_flex_attention_fn()(
                 q, k, v,
                 block_mask=flex_block_mask,
@@ -3955,6 +3974,7 @@ class Model(torch.nn.Module):
             block_shared_data[TAB_KQ] = TABKeyQueryData(keys=tab_keys, queries=tab_queries)
         if self.use_flex_attention:
             block_shared_data[FLEX_BLOCK_MASK] = build_flex_attention_block_mask(mask)
+            block_shared_data[BOARD_KEYMASK] = (mask.reshape(mask.shape[0], -1) > 0.5).to(torch.int8)
         if self.attn_logit_penalty_cap is not None:
             pen_batch_items = max(1, int(math.ceil(mask.shape[0] * self.attn_logit_penalty_batch_frac)))
             block_shared_data[ATTN_LOGIT_UB] = {"num_batch_items": pen_batch_items, "ubs": []}
@@ -4294,6 +4314,7 @@ class Model(torch.nn.Module):
         block_shared_data = {}
         if self.use_flex_attention:
             block_shared_data[FLEX_BLOCK_MASK] = build_flex_attention_block_mask(mask, compile_inner=True)
+            block_shared_data[BOARD_KEYMASK] = (mask.reshape(mask.shape[0], -1) > 0.5).to(torch.int8)
         if self.attn_logit_penalty_cap is not None:
             pen_batch_items = max(1, int(math.ceil(batch_size * self.attn_logit_penalty_batch_frac)))
             block_shared_data[ATTN_LOGIT_UB] = {"num_batch_items": pen_batch_items, "ubs": []}

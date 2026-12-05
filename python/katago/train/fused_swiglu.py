@@ -25,6 +25,8 @@ import torch
 import triton
 import triton.language as tl
 
+from . import perf_config
+
 
 @triton.jit
 def _dual_gemm_swiglu_fwd_kernel(
@@ -135,14 +137,14 @@ def _dual_gemm_swiglu_bwd_kernel(
 # Blackwell (sm_120) for M ~ 80k tokens, K = 384, N = 1152. Two accumulators per program
 # means BLOCK_N=64 with 4 warps has the register footprint of a normal 128x128 GEMM tile,
 # and 128x128 tiles spill and run ~2x slower. Other GPUs may prefer different tiles.
-_FWD_CONFIG = dict(BLOCK_M=128, BLOCK_N=64, BLOCK_K=32, GROUP_M=8, num_warps=4, num_stages=3)
-_BWD_CONFIG = dict(BLOCK_M=128, BLOCK_N=64, BLOCK_K=32, GROUP_M=8, num_warps=4, num_stages=4)
-# Neither kernel masks the K loop or the N tile, so K and N must be multiples of BLOCK_K and BLOCK_N.
-# _check_inputs enforces one shared constraint, so keep the two configs' BLOCK_K/BLOCK_N equal or
-# generalize it.
-assert _FWD_CONFIG["BLOCK_K"] == _BWD_CONFIG["BLOCK_K"] and _FWD_CONFIG["BLOCK_N"] == _BWD_CONFIG["BLOCK_N"]
-REQUIRED_K_MULTIPLE = _FWD_CONFIG["BLOCK_K"]
-REQUIRED_N_MULTIPLE = _FWD_CONFIG["BLOCK_N"]
+_FWD_CONFIG = perf_config.kernel_config(
+    "swiglu_fwd", dict(BLOCK_M=128, BLOCK_N=64, BLOCK_K=32, GROUP_M=8, num_warps=4, num_stages=3))
+_BWD_CONFIG = perf_config.kernel_config(
+    "swiglu_bwd", dict(BLOCK_M=128, BLOCK_N=64, BLOCK_K=32, GROUP_M=8, num_warps=4, num_stages=4))
+# Neither kernel masks the K loop or the N tile, so K and N must be multiples of both configs' BLOCK_K
+# and BLOCK_N. The block sizes are powers of two, so the larger of the two is the common multiple.
+REQUIRED_K_MULTIPLE = max(_FWD_CONFIG["BLOCK_K"], _BWD_CONFIG["BLOCK_K"])
+REQUIRED_N_MULTIPLE = max(_FWD_CONFIG["BLOCK_N"], _BWD_CONFIG["BLOCK_N"])
 
 
 def is_supported_shape(in_channels: int, ffn_channels: int) -> bool:
@@ -163,8 +165,8 @@ def _check_inputs(x: torch.Tensor, w13: torch.Tensor):
     # The kernels compute element offsets in int32 for whole tiles, so the row count is rounded up
     # to the tile height. The largest indexed tensors are x (through its strides) and the
     # contiguous (M, 2N) backward buffer.
-    assert _FWD_CONFIG["BLOCK_M"] == _BWD_CONFIG["BLOCK_M"]
-    padded_m = -(-x.shape[0] // _FWD_CONFIG["BLOCK_M"]) * _FWD_CONFIG["BLOCK_M"]
+    block_m = max(_FWD_CONFIG["BLOCK_M"], _BWD_CONFIG["BLOCK_M"])
+    padded_m = -(-x.shape[0] // block_m) * block_m
     assert (padded_m - 1) * x.stride(0) + k < 2**31 and padded_m * 2 * n < 2**31, \
         f"M={x.shape[0]}, K={k}, N={n} too large for int32 kernel indexing"
 

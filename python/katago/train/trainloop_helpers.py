@@ -4,7 +4,9 @@ training step, so that throughput benchmarks measure the same code that real
 training runs.
 
 Optimization toggles are controlled by environment variables.
-Set to "0" to disable an optimization.
+Set to "0" to disable an optimization. The toggles whose best value depends on the hardware and setup can also
+come from a performance config written by tune_training_perf.py, selected with KATAGO_PERF_CONFIG=<path>; see
+katago/train/perf_config.py. An environment variable takes precedence over the config.
 
 Model-side flags (read in katago/train/model_pytorch.py):
 KATAGO_FUSED_QKV_PROJ (default 1):
@@ -56,6 +58,10 @@ KATAGO_DDP_BF16_GRAD_COMPRESSION (default 0):
   Under DDP, all-reduce gradients in bf16 (PyTorch's bf16_compress_hook) instead of fp32,
   halving gradient communication. This rounds each gradient to bf16 before averaging, a
   numerics change, so it is opt-in.
+KATAGO_DDP_BUCKET_CAP_MB (default: PyTorch's DDP default, 25):
+  Size of DDP's gradient all-reduce buckets in MB.
+KATAGO_PREFERRED_BLAS (default: PyTorch's choice):
+  "cublas" or "cublaslt", the library PyTorch uses for matmuls (torch.backends.cuda.preferred_blas_library).
 KATAGO_COMPILE_PER_BLOCK (default 1):
   Under torch.compile, compile the model as one graph per trunk block (plus an embedding graph and
   a heads graph) instead of one graph for the whole model. See Model.compile_per_block_trunk.
@@ -84,10 +90,13 @@ import torch
 import torch._dynamo
 from torch.nn.parallel import DistributedDataParallel
 
+from . import perf_config
+
 
 def env_flag(name: str, default: bool) -> bool:
-    """Read a boolean environment flag, accepting only the exact values 0 and 1."""
-    value = os.environ.get(name)
+    """Read a boolean environment flag, accepting only the exact values 0 and 1. Performance toggles
+    (perf_config.SETTING_NAMES) can also come from the performance config, see katago/train/perf_config.py."""
+    value = perf_config.get_setting(name) if name in perf_config.SETTING_NAMES else os.environ.get(name)
     if value is None:
         return default
     if value == "0":
@@ -105,7 +114,7 @@ _ALLOWED_COMPILE_MODES = (
 
 
 def get_compile_mode() -> str:
-    mode = os.environ.get("KATAGO_COMPILE_MODE", "default")
+    mode = perf_config.get_setting("KATAGO_COMPILE_MODE") or "default"
     if mode in _ALLOWED_COMPILE_MODES:
         return mode
     allowed = "|".join(_ALLOWED_COMPILE_MODES)
@@ -158,11 +167,23 @@ def align_conv1x1_weight_strides_for_ddp(raw_model) -> int:
     return aligned_count
 
 
+def apply_preferred_blas():
+    """Apply KATAGO_PREFERRED_BLAS ("cublas" or "cublaslt"), the library torch uses for matmuls. Unset leaves
+    torch's own choice."""
+    blas = perf_config.get_setting("KATAGO_PREFERRED_BLAS")
+    if blas is None:
+        return
+    if blas not in ("cublas", "cublaslt"):
+        raise ValueError(f"KATAGO_PREFERRED_BLAS must be cublas or cublaslt, got {blas!r}")
+    torch.backends.cuda.preferred_blas_library(blas)
+
+
 def wrap_model_for_training(raw_model, device, world_size: int, no_compile: bool):
     """Apply torch.compile and DDP without changing ownership of raw_model.
 
     Must be called before the optimizer is constructed because 1x1 conv stride alignment can replace Parameter objects.
     """
+    apply_preferred_blas()
     compile_mode = None if no_compile else get_compile_mode()
     if not no_compile:
         configure_model_for_compile(raw_model)
@@ -224,6 +245,9 @@ def wrap_model_for_training(raw_model, device, world_size: int, no_compile: bool
         ddp_kwargs["static_graph"] = True
     if gradient_as_bucket_view:
         ddp_kwargs["gradient_as_bucket_view"] = True
+    bucket_cap_mb = perf_config.get_setting("KATAGO_DDP_BUCKET_CAP_MB")
+    if bucket_cap_mb is not None:
+        ddp_kwargs["bucket_cap_mb"] = float(bucket_cap_mb)
 
     if no_compile:
         ddp_model = DistributedDataParallel(raw_model, **ddp_kwargs)

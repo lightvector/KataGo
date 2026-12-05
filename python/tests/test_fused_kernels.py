@@ -437,3 +437,81 @@ def test_compiled_model_matches_eager(model_kind, batch, per_block, monkeypatch)
     err_compiled = _grad_rel(grads_compiled, grads_fp32)
     err_eager = _grad_rel(grads_eager, grads_fp32)
     assert err_compiled <= 1.5 * err_eager + 1e-4, (err_compiled, err_eager)
+
+
+@pytest.mark.parametrize("dtype,heads,head_dim", [
+    (torch.float16, 12, 32),
+    (torch.float16, 6, 32),
+    (torch.bfloat16, 8, 32),
+    (torch.float16, 4, 64),
+])
+def test_board_attention_matches_reference(dtype, heads, head_dim):
+    """katago.train.board_attention matches an fp32 masked-softmax reference in output and gradients on real
+    mixed-board masks, as closely as flex attention does."""
+    from katago.train import modelconfigs
+    from katago.train.board_attention import board_attention
+    from benchmark_fresh_model import load_batch
+
+    dev = torch.device("cuda")
+    batch, seq = 64, 361
+    cfg = modelconfigs.config_of_name["b11c768h12nbt3tflrs-fson-silu"]
+    data = load_batch(os.path.join(os.path.dirname(__file__), "..", "testdata", "benchmark_data_1024.npz"), 1024, 19, cfg, dev)
+    board = data["binaryInputNCHW"][:, 0].reshape(1024, seq) > 0.5
+    # One sample of each distinct on-board count, so every board size in the data is covered.
+    first_of_count = {}
+    for i, c in enumerate(board.sum(1).tolist()):
+        first_of_count.setdefault(c, i)
+    idx = (list(first_of_count.values()) * batch)[:batch]
+    keymask = board[idx]
+    scale = head_dim ** -0.5
+    torch.manual_seed(0)
+    q0, k0, v0, g = [torch.randn(batch, heads, seq, head_dim, device=dev, dtype=dtype) for _ in range(4)]
+
+    q, k, v = [t.float().requires_grad_(True) for t in (q0, k0, v0)]
+    p = torch.softmax(torch.where(keymask[:, None, None, :], (q @ k.transpose(-1, -2)) * scale, float("-inf")), dim=-1)
+    o = p @ v
+    ref = [o.detach()] + list(torch.autograd.grad(o, (q, k, v), g.float()))
+
+    q, k, v = [t.clone().requires_grad_(True) for t in (q0, k0, v0)]
+    o = board_attention(q, k, v, keymask.to(torch.int8), scale)
+    out = [o.detach()] + list(torch.autograd.grad(o, (q, k, v), g))
+    onboard = keymask[:, None, :, None]
+    tol = {torch.float16: 2e-3, torch.bfloat16: 1.5e-2}[dtype]
+    for a, b in zip(out, ref):
+        assert torch.isfinite(a).all()
+        assert _rel(torch.where(onboard, a.float(), 0.0), torch.where(onboard, b, 0.0)) < tol
+
+
+def test_board_attention_in_model_matches_flex(monkeypatch):
+    """A transformer model gives the same outputs and gradients with KATAGO_ATTENTION_KERNEL=board as with flex
+    attention, under fp16 autocast, relative to their common difference from fp32."""
+    from torch.amp import autocast
+    from katago.train import modelconfigs
+    import katago.train.model_pytorch as mp
+    from katago.train.model_pytorch import Model
+    from benchmark_fresh_model import load_batch
+
+    dev = torch.device("cuda")
+    torch.manual_seed(3)
+    cfg = modelconfigs.config_of_name["b10c384h6nbttflrs-fson-silu-rsnh"].copy()
+    model = Model(cfg, 19)
+    model.initialize()
+    model.to(dev)
+    model.train()
+    data = load_batch(os.path.join(os.path.dirname(__file__), "..", "testdata", "benchmark_data_1024.npz"), 48, 19, cfg, dev)
+
+    def run(kernel, amp):
+        monkeypatch.setattr(mp, "ATTENTION_KERNEL", kernel)
+        model.zero_grad(set_to_none=True)
+        with autocast("cuda", dtype=torch.float16, enabled=amp):
+            outs = model(data["binaryInputNCHW"], data["globalInputNC"])
+        loss = sum(o.float().square().mean() for heads in outs for o in heads)
+        (loss * 1024.0).backward()
+        return {n: p.grad.detach().clone() / 1024.0 for n, p in model.named_parameters() if p.grad is not None}
+
+    ref = run("flex", amp=False)
+    flex = run("flex", amp=True)
+    board = run("board", amp=True)
+    assert set(board) == set(ref)
+    assert all(torch.isfinite(t).all() for t in board.values())
+    assert _grad_rel(board, ref) <= 1.5 * _grad_rel(flex, ref) + 1e-4
