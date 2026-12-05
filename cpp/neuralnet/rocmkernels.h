@@ -45,6 +45,8 @@ bool rocmDot2AttentionSupportsShape(int numHeads, int numKVHeads, int qHeadDim, 
 // key-pair-interleaved V rows), and the per-batch-element position permutation.
 size_t rocmDot2AttentionKVBytes(int batchSize, int seqLen, int numKVHeads, int headDim);
 size_t rocmDot2AttentionPermBytes(int batchSize, int seqLen);
+// The factor the prep kernel folds into K: softmax scale and the log2(e) of computing exp as exp2.
+float rocmDot2AttentionKScale(int headDim);
 
 // Prep: applies RoPE to Q in place (on-board positions only, the only ones attention reads),
 // writes RoPE'd K rows compacted over on-board positions into kc and the V rows compacted and
@@ -67,5 +69,14 @@ void rocmDot2Attention(
   int batchSize, int seqLen, int numHeads, int numKVHeads, int headDim, int qStride,
   int numMultiprocessors, int waveSize, hipStream_t stream
 );
+
+//==============================================================================================
+// RMSNorm statistics
+//==============================================================================================
+
+// The sums of squares of each row of in ([tokens][channels], channels % 32 == 0, 16-byte aligned)
+// over each 32 consecutive channels, into out ([tokens][channels / 32], FP32): what
+// RocmCkGemmEpilogueParams::rmsRowSumSq (rocmckgemm.h) needs when no GEMM epilogue produced it.
+void rocmRowSumSq(const half* in, float* out, int tokens, int channels, hipStream_t stream);
 
 #endif  // NEURALNET_ROCMKERNELS_H_
