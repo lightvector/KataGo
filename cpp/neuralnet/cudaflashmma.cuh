@@ -489,7 +489,8 @@ flashAttentionMmaKernel(
   }
 
   // Normalize and write output. Masked query rows (and rows whose keys were all masked,
-  // via rowSum == 0) write zeros, matching the scalar kernel.
+  // via rowSum == 0) write zeros, matching the scalar kernel. The zeros are stored directly rather than
+  // multiplied in, so that a nonfinite value in a masked row cannot survive as NaN.
   {
     const float inv0 = (rowSum[0] > 0.0f) ? (1.0f / rowSum[0]) : 0.0f;
     const float inv1 = (rowSum[1] > 0.0f) ? (1.0f / rowSum[1]) : 0.0f;
@@ -497,22 +498,22 @@ flashAttentionMmaKernel(
     const int r1 = r0 + 8;
     if(r0 < seqLen) {
       float qm = (mask != NULL) ? (float)mask[(size_t)n * seqLen + r0] : 1.0f;
-      float f = (qm != 0.0f) ? inv0 : 0.0f;
+      const bool live = qm != 0.0f && rowSum[0] > 0.0f;
       half* o = out + ((size_t)n * seqLen + r0) * oTotalDim + h * D;
       #pragma unroll
       for(int nt = 0; nt < NT_O; nt++) {
         int d0 = nt * 8 + q4 * 2;
-        *reinterpret_cast<uint32_t*>(o + d0) = fmmaPackHalf2(oFrag[nt][0] * f, oFrag[nt][1] * f);
+        *reinterpret_cast<uint32_t*>(o + d0) = live ? fmmaPackHalf2(oFrag[nt][0] * inv0, oFrag[nt][1] * inv0) : 0u;
       }
     }
     if(r1 < seqLen) {
       float qm = (mask != NULL) ? (float)mask[(size_t)n * seqLen + r1] : 1.0f;
-      float f = (qm != 0.0f) ? inv1 : 0.0f;
+      const bool live = qm != 0.0f && rowSum[1] > 0.0f;
       half* o = out + ((size_t)n * seqLen + r1) * oTotalDim + h * D;
       #pragma unroll
       for(int nt = 0; nt < NT_O; nt++) {
         int d0 = nt * 8 + q4 * 2;
-        *reinterpret_cast<uint32_t*>(o + d0) = fmmaPackHalf2(oFrag[nt][2] * f, oFrag[nt][3] * f);
+        *reinterpret_cast<uint32_t*>(o + d0) = live ? fmmaPackHalf2(oFrag[nt][2] * inv1, oFrag[nt][3] * inv1) : 0u;
       }
     }
   }

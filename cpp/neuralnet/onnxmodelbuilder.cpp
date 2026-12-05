@@ -642,6 +642,14 @@ struct Builder {
     int rmsStart = graph->node_size();
 
     bool spatial = desc.spatial;
+    // The spatial RMS divides every position by one per-board RMS, so an off-board value far larger than the
+    // on-board ones would square or divide to inf in FP16, and the mask multiply would then turn it into NaN,
+    // which the whole-board mean would spread to every position. Masking the input first keeps off-board
+    // positions at exactly zero throughout. (Per-position RMS divides each position by its own RMS, so it
+    // cannot overflow this way.)
+    string normInput = input;
+    if(spatial && !requireExactNNLen)
+      normInput = addNode("Mul", {input, maskName}, uniq(desc.name + "/inmask"), desc.name + "/inmask");
     string meanSq;
     if(!spatial) {
       // Per-position mean of squares over channels (axis 1) -> [N,1,H,W]
@@ -661,14 +669,11 @@ struct Builder {
       // ReduceMean (the running mean stays O(1) and never overflows, independent of whether the pin is
       // honored) rather than ReduceSum-then-divide.
       //   exact:  meanSq = ReduceMean_{C,H,W}(x^2)                          (whole buffer is on-board)
-      //   masked: meanSq = ReduceMean_{C,H,W}(x^2 * mask) / maskMean        (recover the on-board mean;
+      //   masked: meanSq = ReduceMean_{C,H,W}((x * mask)^2) / maskMean      (recover the on-board mean;
       //           maskMean = on-board fraction of the buffer, so dividing by it cancels the off-board
       //           zeros that ReduceMean averaged over). maskMean is itself FP32-pinned.
-      string sq = addNode("Mul", {input, input}, uniq(desc.name + "/sq"), desc.name + "/sq");
-      string reduceInput = sq;
-      if(!requireExactNNLen)
-        reduceInput = addNode("Mul", {sq, maskName}, uniq(desc.name + "/sqmask"), desc.name + "/sqmask");
-      string meanFull = addNode("ReduceMean", {reduceInput, addInt64Initializer(uniq(desc.name + "/axCHW"), {1, 2, 3})},
+      string sq = addNode("Mul", {normInput, normInput}, uniq(desc.name + "/sq"), desc.name + "/sq");
+      string meanFull = addNode("ReduceMean", {sq, addInt64Initializer(uniq(desc.name + "/axCHW"), {1, 2, 3})},
                                 uniq(desc.name + "/meansqfull"), desc.name + "/meansqfull");
       { onnx::NodeProto* n = lastNode(); onnx::AttributeProto* a = addAttr(n, "keepdims"); a->set_type(onnx::AttributeProto::INT); a->set_i(1); }
       if(requireExactNNLen)
@@ -683,7 +688,7 @@ struct Builder {
     // Only the square->reduce->sqrt above is precision-sensitive; record just that for FP32-forcing
     // and leave the elementwise normalize/affine/activation/mask below in the working precision.
     recordNodesSince(rmsStart, rmsNormNodeNames);
-    string normed = addNode("Div", {input, rms}, uniq(desc.name + "/normed"), desc.name + "/normed");
+    string normed = addNode("Div", {normInput, rms}, uniq(desc.name + "/normed"), desc.name + "/normed");
     string gName = addInitializer(desc.name + ".gamma", {1, C, 1, 1}, desc.gamma.data(), C);
     string bName = addInitializer(desc.name + ".beta", {1, C, 1, 1}, desc.beta.data(), C);
     string scaled = addNode("Mul", {normed, gName}, uniq(desc.name + "/scaled"), desc.name + "/scaled");
