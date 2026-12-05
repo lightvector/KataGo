@@ -5505,4 +5505,45 @@ koPOSITIONALscoreAREAtaxALLsui1komi23
     expect(name,out,expected);
   }
 
+  {
+    //Komi in rules strings is validated the same way in both the json and the legacy formats
+    Rules parsed;
+    testAssert(Rules::tryParseRules("koPOSITIONALscoreAREAtaxNONEsui1komi7.5",parsed) && parsed.komi == 7.5f);
+    testAssert(Rules::tryParseRules("koPOSITIONALscoreAREAtaxNONEsui1komi-400",parsed) && parsed.komi == -400.0f);
+    testAssert(!Rules::tryParseRules("koPOSITIONALscoreAREAtaxNONEsui1komi7.3",parsed));
+    testAssert(!Rules::tryParseRules("koPOSITIONALscoreAREAtaxNONEsui1komi400.5",parsed));
+    testAssert(!Rules::tryParseRules("koPOSITIONALscoreAREAtaxNONEsui1komi9999",parsed));
+    testAssert(!Rules::tryParseRules("koPOSITIONALscoreAREAtaxNONEsui1komiinf",parsed));
+    testAssert(!Rules::tryParseRules("koPOSITIONALscoreAREAtaxNONEsui1kominan",parsed));
+    testAssert(!Rules::tryParseRules("{\"komi\":7.3}",parsed));
+  }
+
+  {
+    //Reusing a history that was in a cleanup phase for a new game with a button must give it the button
+    Board board(9,9);
+    BoardHistory hist(board,P_BLACK,Rules::parseRules("japanese"),2,BoardHistoryModes(false,false));
+    testAssert(hist.encorePhase == 2);
+    Rules buttonRules = Rules::parseRules("aga-button");
+    hist.clear(board,P_BLACK,buttonRules,0);
+    BoardHistory fresh(board,P_BLACK,buttonRules,0,BoardHistoryModes(false,false));
+    testAssert(hist.hasButton);
+    testAssert(hist.hasButton == fresh.hasButton);
+    testAssert(
+      BoardHistory::getSituationRulesAndKoHash(board,hist,P_BLACK,0.5) ==
+      BoardHistory::getSituationRulesAndKoHash(board,fresh,P_BLACK,0.5)
+    );
+  }
+
+  {
+    //Tolerant moves still require the mover to be black or white
+    Board board(9,9);
+    BoardHistory hist(board,P_BLACK,Rules::parseRules("japanese"),0,BoardHistoryModes(false,false));
+    Loc loc = Location::getLoc(2,2,9);
+    testAssert(!hist.makeBoardMoveTolerant(board,loc,C_EMPTY));
+    testAssert(!hist.makeBoardMoveTolerant(board,loc,C_EMPTY,false));
+    testAssert(hist.moveHistory.size() == 0);
+    testAssert(hist.makeBoardMoveTolerant(board,loc,P_WHITE,false));
+    testAssert(hist.moveHistory.size() == 1);
+  }
+
 }

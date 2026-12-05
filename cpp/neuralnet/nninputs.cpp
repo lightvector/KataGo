@@ -891,11 +891,11 @@ Hash128 NNInputs::getHash(
     //the game end effect of a pass during search, hash this in.
     if(hist.shouldSuppressEndGameFromFriendlyPass(board,nextPlayer))
       hash ^= MiscNNInputParams::ZOBRIST_FRIENDLY_PASS;
-
-    //Passing hacks can also affect things at game or phase end.
-    if(nnInputParams.enablePassingHacks)
-      hash ^= MiscNNInputParams::ZOBRIST_PASSING_HACKS;
   }
+  //Passing hacks affect the input features at game or phase end, and also cap the pass policy in every position.
+  if(nnInputParams.enablePassingHacks)
+    hash ^= MiscNNInputParams::ZOBRIST_PASSING_HACKS;
+
   //Fold in whether the game is over or not, since this affects how we compute input features
   //but is not a function necessarily of previous hashed values.
   //If the history is in a weird prolonged state, also treat it similarly.
@@ -1040,7 +1040,7 @@ void NNInputs::fillRowV3(
     }
   }
   else {
-    //Feature 6,7,8 - in the encore, no-second-ko-capture locations, encore ko prohibitions where we have to pass for ko
+    //Features 6,7 - in the encore, no-second-ko-capture locations, and encore ko prohibitions where we have to pass for ko. Feature 8 is unused.
     for(int y = 0; y<ySize; y++) {
       for(int x = 0; x<xSize; x++) {
         Loc loc = Location::getLoc(x,y,xSize);
@@ -1390,7 +1390,7 @@ void NNInputs::fillRowV4(
     }
   }
   else {
-    //Feature 6,7,8 - in the encore, no-second-ko-capture locations, encore ko prohibitions where we have to pass for ko
+    //Features 6,7 - in the encore, no-second-ko-capture locations, and encore ko prohibitions where we have to pass for ko. Feature 8 is unused.
     for(int y = 0; y<ySize; y++) {
       for(int x = 0; x<xSize; x++) {
         Loc loc = Location::getLoc(x,y,xSize);
@@ -1722,7 +1722,7 @@ void NNInputs::fillRowV5(
     }
   }
   else {
-    //Feature 3,4,5 - in the encore, no-second-ko-capture locations, encore ko prohibitions where we have to pass for ko
+    //Features 3,4 - in the encore, no-second-ko-capture locations, and encore ko prohibitions where we have to pass for ko. Feature 5 is unused.
     for(int y = 0; y<ySize; y++) {
       for(int x = 0; x<xSize; x++) {
         Loc loc = Location::getLoc(x,y,xSize);
@@ -1932,7 +1932,7 @@ void NNInputs::fillRowV6(
     }
   }
   else {
-    //Feature 6,7,8 - in the encore, no-second-ko-capture locations, encore ko prohibitions where we have to pass for ko
+    //Features 6,7 - in the encore, no-second-ko-capture locations, and encore ko prohibitions where we have to pass for ko. Feature 8 is unused.
     for(int y = 0; y<ySize; y++) {
       for(int x = 0; x<xSize; x++) {
         Loc loc = Location::getLoc(x,y,xSize);
@@ -2370,7 +2370,7 @@ void NNInputs::fillRowV7(
     }
   }
   else {
-    //Feature 6,7,8 - in the encore, no-second-ko-capture locations, encore ko prohibitions where we have to pass for ko
+    //Features 6,7 - in the encore, no-second-ko-capture locations, and encore ko prohibitions where we have to pass for ko. Feature 8 is unused.
     for(int y = 0; y<ySize; y++) {
       for(int x = 0; x<xSize; x++) {
         Loc loc = Location::getLoc(x,y,xSize);
@@ -2504,9 +2504,10 @@ void NNInputs::fillRowV7(
     const vector<Move>& moveHistory = hist.moveHistory;
     size_t moveHistoryLen = moveHistory.size();
     assert(moveHistoryLen >= hist.numApproxValidTurnsThisPhase);
+    assert(moveHistoryLen >= hist.numConsecValidTurnsThisGame);
 
-    //Effectively wipe history as we change phase by also capping it
-    int amountOfHistoryToTryToUse = std::min(maxTurnsOfHistoryToInclude, hist.numApproxValidTurnsThisPhase);
+    //Effectively wipe history as we change phase by also capping it, and also on any historical rules violations
+    int amountOfHistoryToTryToUse = std::min(maxTurnsOfHistoryToInclude, std::min(hist.numApproxValidTurnsThisPhase,hist.numConsecValidTurnsThisGame));
 
     if(amountOfHistoryToTryToUse >= 1 && moveHistory[moveHistoryLen-1].pla == opp) {
       Loc prev1Loc = moveHistory[moveHistoryLen-1].loc;

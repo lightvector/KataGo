@@ -22,9 +22,10 @@ struct BoardHistoryModes {
   //Actual move legality is NOT affected.
   bool alwaysComputePassAliveUnderSuicideRules;
 
-  //If true, under territory scoring with TaxRule NONE, empty points adjacent to any chain in atari
-  //(e.g. unfilled ko mouths in seki) do not count as territory, per rules version 3, avoiding pass
-  //fights over kos in seki. If false, such points count as under rules version 2. Also applies to
+  //If true, under territory scoring with TaxRule NONE, empty points adjacent to a chain of the territory
+  //owner's own color in atari (e.g. unfilled ko mouths in seki) do not count as territory, per rules
+  //version 3, avoiding pass fights over kos in seki. Dead opposing stones in atari within pass-alive
+  //territory do not block it. If false, such points count as under rules version 2. Also applies to
   //nn featurization of the territory. No effect under any other scoring/tax rules combination.
   bool excludeTerritoryAdjacentToAtari;
 
@@ -62,7 +63,8 @@ struct BoardHistory {
   int64_t initialTurnNumber;
   //How we count handicap at the start of the game. Set manually by some close-to-user-level apps or subcommands
   bool assumeMultipleStartingBlackMovesAreHandicap;
-  bool whiteHasMoved;
+  //True once enough moves have been made that further moves cannot change the handicap count.
+  bool handicapBonusIsFinal;
   int overrideNumHandicapStones;
 
   //Modes controlling how derived computations are performed (see BoardHistoryModes).

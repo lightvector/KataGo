@@ -15673,19 +15673,19 @@ rules koPOSITIONALscoreAREAtaxNONEsui1komi7.5
 enablePassingHacks 1 conservativePassAndIsRoot 0
 VERSION 6
 encorephase 0 finished 0 numTurnsThisPhase 0 numApproxValidTurnsThisPhase 0
-3368838144F812C6E8C96E018EB0F193
+15E4197E3D3E5FC674409AFCB25558BF
 History that net sees null null null null null
 Move 0 F4
 encorephase 0 finished 0 numTurnsThisPhase 1 numApproxValidTurnsThisPhase 1
-976AC1976F689AA26CB770868ED255EB
+B1E65B6816AED7A2F03E847BB237FCC7
 History that net sees F4 null null null null
 Move 1 E5
 encorephase 0 finished 0 numTurnsThisPhase 2 numApproxValidTurnsThisPhase 2
-BD50B761A383F835F8A4FBAF6F16532C
+9BDC2D9EDA45B535642D0F5253F3FA00
 History that net sees E5 F4 null null null
 Move 2 D6
 encorephase 0 finished 0 numTurnsThisPhase 3 numApproxValidTurnsThisPhase 3
-D0F821301625DCF82731D2E428DD59C9
+F674BBCF6FE391F8BBB826191438F0E5
 History that net sees D6 E5 F4 null null
 Move 3 pass
 encorephase 0 finished 0 numTurnsThisPhase 4 numApproxValidTurnsThisPhase 4
@@ -15701,11 +15701,11 @@ encorephase 0 finished 1 numTurnsThisPhase 6 numApproxValidTurnsThisPhase 2
 History that net sees null null null null null
 Move 6 C7
 encorephase 0 finished 0 numTurnsThisPhase 7 numApproxValidTurnsThisPhase 2
-C764794E70977A4B4E86F7BB27879E02
+E1E8E3B10951374BD20F03461B62372E
 History that net sees C7 pass null null null
 Move 7 B8
 encorephase 0 finished 0 numTurnsThisPhase 8 numApproxValidTurnsThisPhase 3
-3D4E55D19ACA27E433F4D74B8FB26DB7
+1BC2CF2EE30C6AE4AF7D23B6B357C49B
 History that net sees B8 C7 pass null null
 Move 8 pass
 encorephase 0 finished 0 numTurnsThisPhase 9 numApproxValidTurnsThisPhase 4
@@ -15720,19 +15720,19 @@ rules koPOSITIONALscoreAREAtaxNONEsui1komi7.5
 enablePassingHacks 1 conservativePassAndIsRoot 0
 VERSION 7
 encorephase 0 finished 0 numTurnsThisPhase 0 numApproxValidTurnsThisPhase 0
-3368838144F812C6E8C96E018EB0F193
+15E4197E3D3E5FC674409AFCB25558BF
 History that net sees null null null null null
 Move 0 F4
 encorephase 0 finished 0 numTurnsThisPhase 1 numApproxValidTurnsThisPhase 1
-976AC1976F689AA26CB770868ED255EB
+B1E65B6816AED7A2F03E847BB237FCC7
 History that net sees F4 null null null null
 Move 1 E5
 encorephase 0 finished 0 numTurnsThisPhase 2 numApproxValidTurnsThisPhase 2
-BD50B761A383F835F8A4FBAF6F16532C
+9BDC2D9EDA45B535642D0F5253F3FA00
 History that net sees E5 F4 null null null
 Move 2 D6
 encorephase 0 finished 0 numTurnsThisPhase 3 numApproxValidTurnsThisPhase 3
-D0F821301625DCF82731D2E428DD59C9
+F674BBCF6FE391F8BBB826191438F0E5
 History that net sees D6 E5 F4 null null
 Move 3 pass
 encorephase 0 finished 0 numTurnsThisPhase 4 numApproxValidTurnsThisPhase 4
@@ -15748,11 +15748,11 @@ encorephase 0 finished 1 numTurnsThisPhase 6 numApproxValidTurnsThisPhase 2
 History that net sees null null null null null
 Move 6 C7
 encorephase 0 finished 0 numTurnsThisPhase 7 numApproxValidTurnsThisPhase 2
-C764794E70977A4B4E86F7BB27879E02
+E1E8E3B10951374BD20F03461B62372E
 History that net sees C7 pass null null null
 Move 7 B8
 encorephase 0 finished 0 numTurnsThisPhase 8 numApproxValidTurnsThisPhase 3
-3D4E55D19ACA27E433F4D74B8FB26DB7
+1BC2CF2EE30C6AE4AF7D23B6B357C49B
 History that net sees B8 C7 pass null null
 Move 8 pass
 encorephase 0 finished 0 numTurnsThisPhase 9 numApproxValidTurnsThisPhase 4
@@ -15767,19 +15767,19 @@ rules koPOSITIONALscoreAREAtaxNONEsui1komi7.5
 enablePassingHacks 1 conservativePassAndIsRoot 1
 VERSION 6
 encorephase 0 finished 0 numTurnsThisPhase 0 numApproxValidTurnsThisPhase 0
-3368838144F812C6E8C96E018EB0F193
+15E4197E3D3E5FC674409AFCB25558BF
 History that net sees null null null null null
 Move 0 F4
 encorephase 0 finished 0 numTurnsThisPhase 1 numApproxValidTurnsThisPhase 1
-976AC1976F689AA26CB770868ED255EB
+B1E65B6816AED7A2F03E847BB237FCC7
 History that net sees F4 null null null null
 Move 1 E5
 encorephase 0 finished 0 numTurnsThisPhase 2 numApproxValidTurnsThisPhase 2
-BD50B761A383F835F8A4FBAF6F16532C
+9BDC2D9EDA45B535642D0F5253F3FA00
 History that net sees E5 F4 null null null
 Move 2 D6
 encorephase 0 finished 0 numTurnsThisPhase 3 numApproxValidTurnsThisPhase 3
-D0F821301625DCF82731D2E428DD59C9
+F674BBCF6FE391F8BBB826191438F0E5
 History that net sees D6 E5 F4 null null
 Move 3 pass
 encorephase 0 finished 0 numTurnsThisPhase 4 numApproxValidTurnsThisPhase 4
@@ -15795,11 +15795,11 @@ encorephase 0 finished 1 numTurnsThisPhase 6 numApproxValidTurnsThisPhase 2
 History that net sees null null null null null
 Move 6 C7
 encorephase 0 finished 0 numTurnsThisPhase 7 numApproxValidTurnsThisPhase 2
-C764794E70977A4B4E86F7BB27879E02
+E1E8E3B10951374BD20F03461B62372E
 History that net sees C7 pass null null null
 Move 7 B8
 encorephase 0 finished 0 numTurnsThisPhase 8 numApproxValidTurnsThisPhase 3
-3D4E55D19ACA27E433F4D74B8FB26DB7
+1BC2CF2EE30C6AE4AF7D23B6B357C49B
 History that net sees B8 C7 pass null null
 Move 8 pass
 encorephase 0 finished 0 numTurnsThisPhase 9 numApproxValidTurnsThisPhase 4
@@ -15814,19 +15814,19 @@ rules koPOSITIONALscoreAREAtaxNONEsui1komi7.5
 enablePassingHacks 1 conservativePassAndIsRoot 1
 VERSION 7
 encorephase 0 finished 0 numTurnsThisPhase 0 numApproxValidTurnsThisPhase 0
-3368838144F812C6E8C96E018EB0F193
+15E4197E3D3E5FC674409AFCB25558BF
 History that net sees null null null null null
 Move 0 F4
 encorephase 0 finished 0 numTurnsThisPhase 1 numApproxValidTurnsThisPhase 1
-976AC1976F689AA26CB770868ED255EB
+B1E65B6816AED7A2F03E847BB237FCC7
 History that net sees F4 null null null null
 Move 1 E5
 encorephase 0 finished 0 numTurnsThisPhase 2 numApproxValidTurnsThisPhase 2
-BD50B761A383F835F8A4FBAF6F16532C
+9BDC2D9EDA45B535642D0F5253F3FA00
 History that net sees E5 F4 null null null
 Move 2 D6
 encorephase 0 finished 0 numTurnsThisPhase 3 numApproxValidTurnsThisPhase 3
-D0F821301625DCF82731D2E428DD59C9
+F674BBCF6FE391F8BBB826191438F0E5
 History that net sees D6 E5 F4 null null
 Move 3 pass
 encorephase 0 finished 0 numTurnsThisPhase 4 numApproxValidTurnsThisPhase 4
@@ -15842,11 +15842,11 @@ encorephase 0 finished 1 numTurnsThisPhase 6 numApproxValidTurnsThisPhase 2
 History that net sees null null null null null
 Move 6 C7
 encorephase 0 finished 0 numTurnsThisPhase 7 numApproxValidTurnsThisPhase 2
-C764794E70977A4B4E86F7BB27879E02
+E1E8E3B10951374BD20F03461B62372E
 History that net sees C7 pass null null null
 Move 7 B8
 encorephase 0 finished 0 numTurnsThisPhase 8 numApproxValidTurnsThisPhase 3
-3D4E55D19ACA27E433F4D74B8FB26DB7
+1BC2CF2EE30C6AE4AF7D23B6B357C49B
 History that net sees B8 C7 pass null null
 Move 8 pass
 encorephase 0 finished 0 numTurnsThisPhase 9 numApproxValidTurnsThisPhase 4
@@ -15956,19 +15956,19 @@ rules koPOSITIONALscoreAREAtaxNONEsui1komi7.5
 enablePassingHacks 1 conservativePassAndIsRoot 0
 VERSION 6
 encorephase 0 finished 0 numTurnsThisPhase 0 numApproxValidTurnsThisPhase 0
-EB329DDC6A3797B25D5FC605CCFA71CF
+CDBE072313F1DAB2C1D632F8F01FD8E3
 History that net sees null null null null null
 Move 0 F4
 encorephase 0 finished 0 numTurnsThisPhase 1 numApproxValidTurnsThisPhase 1
-4F30DFCA41A71FD6D921D882CC98D5B7
+69BC4535386152D645A82C7FF07D7C9B
 History that net sees F4 null null null null
 Move 1 E5
 encorephase 0 finished 0 numTurnsThisPhase 2 numApproxValidTurnsThisPhase 2
-650AA93C8D4C7D414D3253AB2D5CD370
+438633C3F48A3041D1BBA75611B97A5C
 History that net sees E5 F4 null null null
 Move 2 D6
 encorephase 0 finished 0 numTurnsThisPhase 3 numApproxValidTurnsThisPhase 3
-08A23F6D38EA598C92A77AE06A97D995
+2E2EA592412C148C0E2E8E1D567270B9
 History that net sees D6 E5 F4 null null
 Move 3 pass
 encorephase 0 finished 0 numTurnsThisPhase 4 numApproxValidTurnsThisPhase 4
@@ -15984,11 +15984,11 @@ BD5FEEE4832A9E76746A779A72C9FB40
 History that net sees pass null null null null
 Move 6 C7
 encorephase 0 finished 0 numTurnsThisPhase 7 numApproxValidTurnsThisPhase 2
-1F3E67135E58FF3FFB105FBF65CD1E5E
+39B2FDEC279EB23F6799AB425928B772
 History that net sees C7 pass null null null
 Move 7 B8
 encorephase 0 finished 0 numTurnsThisPhase 8 numApproxValidTurnsThisPhase 3
-E5144B8CB405A29086627F4FCDF8EDEB
+C398D173CDC3EF901AEB8BB2F11D44C7
 History that net sees B8 C7 pass null null
 Move 8 pass
 encorephase 0 finished 0 numTurnsThisPhase 9 numApproxValidTurnsThisPhase 4
@@ -16003,19 +16003,19 @@ rules koPOSITIONALscoreAREAtaxNONEsui1komi7.5
 enablePassingHacks 1 conservativePassAndIsRoot 0
 VERSION 7
 encorephase 0 finished 0 numTurnsThisPhase 0 numApproxValidTurnsThisPhase 0
-EB329DDC6A3797B25D5FC605CCFA71CF
+CDBE072313F1DAB2C1D632F8F01FD8E3
 History that net sees null null null null null
 Move 0 F4
 encorephase 0 finished 0 numTurnsThisPhase 1 numApproxValidTurnsThisPhase 1
-4F30DFCA41A71FD6D921D882CC98D5B7
+69BC4535386152D645A82C7FF07D7C9B
 History that net sees F4 null null null null
 Move 1 E5
 encorephase 0 finished 0 numTurnsThisPhase 2 numApproxValidTurnsThisPhase 2
-650AA93C8D4C7D414D3253AB2D5CD370
+438633C3F48A3041D1BBA75611B97A5C
 History that net sees E5 F4 null null null
 Move 2 D6
 encorephase 0 finished 0 numTurnsThisPhase 3 numApproxValidTurnsThisPhase 3
-08A23F6D38EA598C92A77AE06A97D995
+2E2EA592412C148C0E2E8E1D567270B9
 History that net sees D6 E5 F4 null null
 Move 3 pass
 encorephase 0 finished 0 numTurnsThisPhase 4 numApproxValidTurnsThisPhase 4
@@ -16031,11 +16031,11 @@ BD5FEEE4832A9E76746A779A72C9FB40
 History that net sees pass null null null null
 Move 6 C7
 encorephase 0 finished 0 numTurnsThisPhase 7 numApproxValidTurnsThisPhase 2
-1F3E67135E58FF3FFB105FBF65CD1E5E
+39B2FDEC279EB23F6799AB425928B772
 History that net sees C7 pass null null null
 Move 7 B8
 encorephase 0 finished 0 numTurnsThisPhase 8 numApproxValidTurnsThisPhase 3
-E5144B8CB405A29086627F4FCDF8EDEB
+C398D173CDC3EF901AEB8BB2F11D44C7
 History that net sees B8 C7 pass null null
 Move 8 pass
 encorephase 0 finished 0 numTurnsThisPhase 9 numApproxValidTurnsThisPhase 4
@@ -16050,19 +16050,19 @@ rules koPOSITIONALscoreAREAtaxNONEsui1komi7.5
 enablePassingHacks 1 conservativePassAndIsRoot 1
 VERSION 6
 encorephase 0 finished 0 numTurnsThisPhase 0 numApproxValidTurnsThisPhase 0
-EB329DDC6A3797B25D5FC605CCFA71CF
+CDBE072313F1DAB2C1D632F8F01FD8E3
 History that net sees null null null null null
 Move 0 F4
 encorephase 0 finished 0 numTurnsThisPhase 1 numApproxValidTurnsThisPhase 1
-4F30DFCA41A71FD6D921D882CC98D5B7
+69BC4535386152D645A82C7FF07D7C9B
 History that net sees F4 null null null null
 Move 1 E5
 encorephase 0 finished 0 numTurnsThisPhase 2 numApproxValidTurnsThisPhase 2
-650AA93C8D4C7D414D3253AB2D5CD370
+438633C3F48A3041D1BBA75611B97A5C
 History that net sees E5 F4 null null null
 Move 2 D6
 encorephase 0 finished 0 numTurnsThisPhase 3 numApproxValidTurnsThisPhase 3
-08A23F6D38EA598C92A77AE06A97D995
+2E2EA592412C148C0E2E8E1D567270B9
 History that net sees D6 E5 F4 null null
 Move 3 pass
 encorephase 0 finished 0 numTurnsThisPhase 4 numApproxValidTurnsThisPhase 4
@@ -16078,11 +16078,11 @@ E74B30068BD45E9B7841E16ECA67D6E9
 History that net sees null null null null null
 Move 6 C7
 encorephase 0 finished 0 numTurnsThisPhase 7 numApproxValidTurnsThisPhase 2
-1F3E67135E58FF3FFB105FBF65CD1E5E
+39B2FDEC279EB23F6799AB425928B772
 History that net sees C7 pass null null null
 Move 7 B8
 encorephase 0 finished 0 numTurnsThisPhase 8 numApproxValidTurnsThisPhase 3
-E5144B8CB405A29086627F4FCDF8EDEB
+C398D173CDC3EF901AEB8BB2F11D44C7
 History that net sees B8 C7 pass null null
 Move 8 pass
 encorephase 0 finished 0 numTurnsThisPhase 9 numApproxValidTurnsThisPhase 4
@@ -16097,19 +16097,19 @@ rules koPOSITIONALscoreAREAtaxNONEsui1komi7.5
 enablePassingHacks 1 conservativePassAndIsRoot 1
 VERSION 7
 encorephase 0 finished 0 numTurnsThisPhase 0 numApproxValidTurnsThisPhase 0
-EB329DDC6A3797B25D5FC605CCFA71CF
+CDBE072313F1DAB2C1D632F8F01FD8E3
 History that net sees null null null null null
 Move 0 F4
 encorephase 0 finished 0 numTurnsThisPhase 1 numApproxValidTurnsThisPhase 1
-4F30DFCA41A71FD6D921D882CC98D5B7
+69BC4535386152D645A82C7FF07D7C9B
 History that net sees F4 null null null null
 Move 1 E5
 encorephase 0 finished 0 numTurnsThisPhase 2 numApproxValidTurnsThisPhase 2
-650AA93C8D4C7D414D3253AB2D5CD370
+438633C3F48A3041D1BBA75611B97A5C
 History that net sees E5 F4 null null null
 Move 2 D6
 encorephase 0 finished 0 numTurnsThisPhase 3 numApproxValidTurnsThisPhase 3
-08A23F6D38EA598C92A77AE06A97D995
+2E2EA592412C148C0E2E8E1D567270B9
 History that net sees D6 E5 F4 null null
 Move 3 pass
 encorephase 0 finished 0 numTurnsThisPhase 4 numApproxValidTurnsThisPhase 4
@@ -16125,11 +16125,11 @@ E74B30068BD45E9B7841E16ECA67D6E9
 History that net sees null null null null null
 Move 6 C7
 encorephase 0 finished 0 numTurnsThisPhase 7 numApproxValidTurnsThisPhase 2
-1F3E67135E58FF3FFB105FBF65CD1E5E
+39B2FDEC279EB23F6799AB425928B772
 History that net sees C7 pass null null null
 Move 7 B8
 encorephase 0 finished 0 numTurnsThisPhase 8 numApproxValidTurnsThisPhase 3
-E5144B8CB405A29086627F4FCDF8EDEB
+C398D173CDC3EF901AEB8BB2F11D44C7
 History that net sees B8 C7 pass null null
 Move 8 pass
 encorephase 0 finished 0 numTurnsThisPhase 9 numApproxValidTurnsThisPhase 4
@@ -16239,19 +16239,19 @@ rules koSIMPLEscoreTERRITORYtaxSEKIsui0komi6.5
 enablePassingHacks 1 conservativePassAndIsRoot 0
 VERSION 6
 encorephase 0 finished 0 numTurnsThisPhase 0 numApproxValidTurnsThisPhase 0
-E75AE294773F0AF1528F9C5C7A4D070E
+C1D6786B0EF947F1CE0668A146A8AE22
 History that net sees null null null null null
 Move 0 F4
 encorephase 0 finished 0 numTurnsThisPhase 1 numApproxValidTurnsThisPhase 1
-90A32C36110132C24329034A1CB9958B
+B62FB6C968C77FC2DFA0F7B7205C3CA7
 History that net sees F4 null null null null
 Move 1 E5
 encorephase 0 finished 0 numTurnsThisPhase 2 numApproxValidTurnsThisPhase 2
-6962D6749044E00242E209F29BEBA5B1
+4FEE4C8BE982AD02DE6BFD0FA70E0C9D
 History that net sees E5 F4 null null null
 Move 2 D6
 encorephase 0 finished 0 numTurnsThisPhase 3 numApproxValidTurnsThisPhase 3
-D731CC91684C749808AFA128BAB699A9
+F1BD566E118A3998942655D586533085
 History that net sees D6 E5 F4 null null
 Move 3 pass
 encorephase 0 finished 0 numTurnsThisPhase 4 numApproxValidTurnsThisPhase 4
@@ -16267,11 +16267,11 @@ encorephase 0 finished 0 numTurnsThisPhase 6 numApproxValidTurnsThisPhase 1
 History that net sees pass null null null null
 Move 6 C7
 encorephase 0 finished 0 numTurnsThisPhase 7 numApproxValidTurnsThisPhase 2
-2DB214A74127B412BB09601ED883E63D
+0B3E8E5838E1F912278094E3E4664F11
 History that net sees C7 pass null null null
 Move 7 B8
 encorephase 0 finished 0 numTurnsThisPhase 8 numApproxValidTurnsThisPhase 3
-1174EC0185891DF0B5155523ED4D948B
+37F876FEFC4F50F0299CA1DED1A83DA7
 History that net sees B8 C7 pass null null
 Move 8 pass
 encorephase 0 finished 0 numTurnsThisPhase 9 numApproxValidTurnsThisPhase 4
@@ -16286,19 +16286,19 @@ rules koSIMPLEscoreTERRITORYtaxSEKIsui0komi6.5
 enablePassingHacks 1 conservativePassAndIsRoot 0
 VERSION 7
 encorephase 0 finished 0 numTurnsThisPhase 0 numApproxValidTurnsThisPhase 0
-E75AE294773F0AF1528F9C5C7A4D070E
+C1D6786B0EF947F1CE0668A146A8AE22
 History that net sees null null null null null
 Move 0 F4
 encorephase 0 finished 0 numTurnsThisPhase 1 numApproxValidTurnsThisPhase 1
-90A32C36110132C24329034A1CB9958B
+B62FB6C968C77FC2DFA0F7B7205C3CA7
 History that net sees F4 null null null null
 Move 1 E5
 encorephase 0 finished 0 numTurnsThisPhase 2 numApproxValidTurnsThisPhase 2
-6962D6749044E00242E209F29BEBA5B1
+4FEE4C8BE982AD02DE6BFD0FA70E0C9D
 History that net sees E5 F4 null null null
 Move 2 D6
 encorephase 0 finished 0 numTurnsThisPhase 3 numApproxValidTurnsThisPhase 3
-D731CC91684C749808AFA128BAB699A9
+F1BD566E118A3998942655D586533085
 History that net sees D6 E5 F4 null null
 Move 3 pass
 encorephase 0 finished 0 numTurnsThisPhase 4 numApproxValidTurnsThisPhase 4
@@ -16314,11 +16314,11 @@ encorephase 0 finished 0 numTurnsThisPhase 6 numApproxValidTurnsThisPhase 1
 History that net sees pass null null null null
 Move 6 C7
 encorephase 0 finished 0 numTurnsThisPhase 7 numApproxValidTurnsThisPhase 2
-2DB214A74127B412BB09601ED883E63D
+0B3E8E5838E1F912278094E3E4664F11
 History that net sees C7 pass null null null
 Move 7 B8
 encorephase 0 finished 0 numTurnsThisPhase 8 numApproxValidTurnsThisPhase 3
-1174EC0185891DF0B5155523ED4D948B
+37F876FEFC4F50F0299CA1DED1A83DA7
 History that net sees B8 C7 pass null null
 Move 8 pass
 encorephase 0 finished 0 numTurnsThisPhase 9 numApproxValidTurnsThisPhase 4
@@ -16333,19 +16333,19 @@ rules koSIMPLEscoreTERRITORYtaxSEKIsui0komi6.5
 enablePassingHacks 1 conservativePassAndIsRoot 1
 VERSION 6
 encorephase 0 finished 0 numTurnsThisPhase 0 numApproxValidTurnsThisPhase 0
-E75AE294773F0AF1528F9C5C7A4D070E
+C1D6786B0EF947F1CE0668A146A8AE22
 History that net sees null null null null null
 Move 0 F4
 encorephase 0 finished 0 numTurnsThisPhase 1 numApproxValidTurnsThisPhase 1
-90A32C36110132C24329034A1CB9958B
+B62FB6C968C77FC2DFA0F7B7205C3CA7
 History that net sees F4 null null null null
 Move 1 E5
 encorephase 0 finished 0 numTurnsThisPhase 2 numApproxValidTurnsThisPhase 2
-6962D6749044E00242E209F29BEBA5B1
+4FEE4C8BE982AD02DE6BFD0FA70E0C9D
 History that net sees E5 F4 null null null
 Move 2 D6
 encorephase 0 finished 0 numTurnsThisPhase 3 numApproxValidTurnsThisPhase 3
-D731CC91684C749808AFA128BAB699A9
+F1BD566E118A3998942655D586533085
 History that net sees D6 E5 F4 null null
 Move 3 pass
 encorephase 0 finished 0 numTurnsThisPhase 4 numApproxValidTurnsThisPhase 4
@@ -16361,11 +16361,11 @@ encorephase 0 finished 0 numTurnsThisPhase 6 numApproxValidTurnsThisPhase 1
 History that net sees pass null null null null
 Move 6 C7
 encorephase 0 finished 0 numTurnsThisPhase 7 numApproxValidTurnsThisPhase 2
-2DB214A74127B412BB09601ED883E63D
+0B3E8E5838E1F912278094E3E4664F11
 History that net sees C7 pass null null null
 Move 7 B8
 encorephase 0 finished 0 numTurnsThisPhase 8 numApproxValidTurnsThisPhase 3
-1174EC0185891DF0B5155523ED4D948B
+37F876FEFC4F50F0299CA1DED1A83DA7
 History that net sees B8 C7 pass null null
 Move 8 pass
 encorephase 0 finished 0 numTurnsThisPhase 9 numApproxValidTurnsThisPhase 4
@@ -16380,19 +16380,19 @@ rules koSIMPLEscoreTERRITORYtaxSEKIsui0komi6.5
 enablePassingHacks 1 conservativePassAndIsRoot 1
 VERSION 7
 encorephase 0 finished 0 numTurnsThisPhase 0 numApproxValidTurnsThisPhase 0
-E75AE294773F0AF1528F9C5C7A4D070E
+C1D6786B0EF947F1CE0668A146A8AE22
 History that net sees null null null null null
 Move 0 F4
 encorephase 0 finished 0 numTurnsThisPhase 1 numApproxValidTurnsThisPhase 1
-90A32C36110132C24329034A1CB9958B
+B62FB6C968C77FC2DFA0F7B7205C3CA7
 History that net sees F4 null null null null
 Move 1 E5
 encorephase 0 finished 0 numTurnsThisPhase 2 numApproxValidTurnsThisPhase 2
-6962D6749044E00242E209F29BEBA5B1
+4FEE4C8BE982AD02DE6BFD0FA70E0C9D
 History that net sees E5 F4 null null null
 Move 2 D6
 encorephase 0 finished 0 numTurnsThisPhase 3 numApproxValidTurnsThisPhase 3
-D731CC91684C749808AFA128BAB699A9
+F1BD566E118A3998942655D586533085
 History that net sees D6 E5 F4 null null
 Move 3 pass
 encorephase 0 finished 0 numTurnsThisPhase 4 numApproxValidTurnsThisPhase 4
@@ -16408,11 +16408,11 @@ encorephase 0 finished 0 numTurnsThisPhase 6 numApproxValidTurnsThisPhase 1
 History that net sees pass null null null null
 Move 6 C7
 encorephase 0 finished 0 numTurnsThisPhase 7 numApproxValidTurnsThisPhase 2
-2DB214A74127B412BB09601ED883E63D
+0B3E8E5838E1F912278094E3E4664F11
 History that net sees C7 pass null null null
 Move 7 B8
 encorephase 0 finished 0 numTurnsThisPhase 8 numApproxValidTurnsThisPhase 3
-1174EC0185891DF0B5155523ED4D948B
+37F876FEFC4F50F0299CA1DED1A83DA7
 History that net sees B8 C7 pass null null
 Move 8 pass
 encorephase 0 finished 0 numTurnsThisPhase 9 numApproxValidTurnsThisPhase 4
@@ -16522,19 +16522,19 @@ rules koSIMPLEscoreTERRITORYtaxSEKIsui0komi6.5
 enablePassingHacks 1 conservativePassAndIsRoot 0
 VERSION 6
 encorephase 0 finished 0 numTurnsThisPhase 0 numApproxValidTurnsThisPhase 0
-3F00FCC959F08F85E719345838078752
+198C66362036C2857B90C0A504E22E7E
 History that net sees null null null null null
 Move 0 F4
 encorephase 0 finished 0 numTurnsThisPhase 1 numApproxValidTurnsThisPhase 1
-5ED65AFA627702E2DEE75BD75D261F2B
+785AC0051BB14FE2426EAF2A61C3B607
 History that net sees F4 null null null null
 Move 1 E5
 encorephase 0 finished 0 numTurnsThisPhase 2 numApproxValidTurnsThisPhase 2
-B138C829BE8B6576F774A1F6D9A125ED
+97B452D6C74D28766BFD550BE5448CC1
 History that net sees E5 F4 null null null
 Move 2 D6
 encorephase 0 finished 0 numTurnsThisPhase 3 numApproxValidTurnsThisPhase 3
-1944BA5D1B3A44B89561F9B5FB291309
+3FC820A262FC09B809E80D48C7CCBA25
 History that net sees D6 E5 F4 null null
 Move 3 pass
 encorephase 0 finished 0 numTurnsThisPhase 4 numApproxValidTurnsThisPhase 4
@@ -16550,11 +16550,11 @@ encorephase 0 finished 0 numTurnsThisPhase 6 numApproxValidTurnsThisPhase 1
 History that net sees pass null null null null
 Move 6 C7
 encorephase 0 finished 0 numTurnsThisPhase 7 numApproxValidTurnsThisPhase 2
-1E2F3FD6CEDA97D6EE7E60582B545609
+38A3A529B71CDAD672F794A517B1FF25
 History that net sees C7 pass null null null
 Move 7 B8
 encorephase 0 finished 0 numTurnsThisPhase 8 numApproxValidTurnsThisPhase 3
-4ABE23F751AF955F04D6E626E16BF8AE
+6C32B9082869D85F985F12DBDD8E5182
 History that net sees B8 C7 pass null null
 Move 8 pass
 encorephase 0 finished 0 numTurnsThisPhase 9 numApproxValidTurnsThisPhase 4
@@ -16569,19 +16569,19 @@ rules koSIMPLEscoreTERRITORYtaxSEKIsui0komi6.5
 enablePassingHacks 1 conservativePassAndIsRoot 0
 VERSION 7
 encorephase 0 finished 0 numTurnsThisPhase 0 numApproxValidTurnsThisPhase 0
-3F00FCC959F08F85E719345838078752
+198C66362036C2857B90C0A504E22E7E
 History that net sees null null null null null
 Move 0 F4
 encorephase 0 finished 0 numTurnsThisPhase 1 numApproxValidTurnsThisPhase 1
-5ED65AFA627702E2DEE75BD75D261F2B
+785AC0051BB14FE2426EAF2A61C3B607
 History that net sees F4 null null null null
 Move 1 E5
 encorephase 0 finished 0 numTurnsThisPhase 2 numApproxValidTurnsThisPhase 2
-B138C829BE8B6576F774A1F6D9A125ED
+97B452D6C74D28766BFD550BE5448CC1
 History that net sees E5 F4 null null null
 Move 2 D6
 encorephase 0 finished 0 numTurnsThisPhase 3 numApproxValidTurnsThisPhase 3
-1944BA5D1B3A44B89561F9B5FB291309
+3FC820A262FC09B809E80D48C7CCBA25
 History that net sees D6 E5 F4 null null
 Move 3 pass
 encorephase 0 finished 0 numTurnsThisPhase 4 numApproxValidTurnsThisPhase 4
@@ -16597,11 +16597,11 @@ encorephase 0 finished 0 numTurnsThisPhase 6 numApproxValidTurnsThisPhase 1
 History that net sees pass null null null null
 Move 6 C7
 encorephase 0 finished 0 numTurnsThisPhase 7 numApproxValidTurnsThisPhase 2
-1E2F3FD6CEDA97D6EE7E60582B545609
+38A3A529B71CDAD672F794A517B1FF25
 History that net sees C7 pass null null null
 Move 7 B8
 encorephase 0 finished 0 numTurnsThisPhase 8 numApproxValidTurnsThisPhase 3
-4ABE23F751AF955F04D6E626E16BF8AE
+6C32B9082869D85F985F12DBDD8E5182
 History that net sees B8 C7 pass null null
 Move 8 pass
 encorephase 0 finished 0 numTurnsThisPhase 9 numApproxValidTurnsThisPhase 4
@@ -16616,19 +16616,19 @@ rules koSIMPLEscoreTERRITORYtaxSEKIsui0komi6.5
 enablePassingHacks 1 conservativePassAndIsRoot 1
 VERSION 6
 encorephase 0 finished 0 numTurnsThisPhase 0 numApproxValidTurnsThisPhase 0
-3F00FCC959F08F85E719345838078752
+198C66362036C2857B90C0A504E22E7E
 History that net sees null null null null null
 Move 0 F4
 encorephase 0 finished 0 numTurnsThisPhase 1 numApproxValidTurnsThisPhase 1
-5ED65AFA627702E2DEE75BD75D261F2B
+785AC0051BB14FE2426EAF2A61C3B607
 History that net sees F4 null null null null
 Move 1 E5
 encorephase 0 finished 0 numTurnsThisPhase 2 numApproxValidTurnsThisPhase 2
-B138C829BE8B6576F774A1F6D9A125ED
+97B452D6C74D28766BFD550BE5448CC1
 History that net sees E5 F4 null null null
 Move 2 D6
 encorephase 0 finished 0 numTurnsThisPhase 3 numApproxValidTurnsThisPhase 3
-1944BA5D1B3A44B89561F9B5FB291309
+3FC820A262FC09B809E80D48C7CCBA25
 History that net sees D6 E5 F4 null null
 Move 3 pass
 encorephase 0 finished 0 numTurnsThisPhase 4 numApproxValidTurnsThisPhase 4
@@ -16644,11 +16644,11 @@ encorephase 0 finished 0 numTurnsThisPhase 6 numApproxValidTurnsThisPhase 1
 History that net sees pass null null null null
 Move 6 C7
 encorephase 0 finished 0 numTurnsThisPhase 7 numApproxValidTurnsThisPhase 2
-1E2F3FD6CEDA97D6EE7E60582B545609
+38A3A529B71CDAD672F794A517B1FF25
 History that net sees C7 pass null null null
 Move 7 B8
 encorephase 0 finished 0 numTurnsThisPhase 8 numApproxValidTurnsThisPhase 3
-4ABE23F751AF955F04D6E626E16BF8AE
+6C32B9082869D85F985F12DBDD8E5182
 History that net sees B8 C7 pass null null
 Move 8 pass
 encorephase 0 finished 0 numTurnsThisPhase 9 numApproxValidTurnsThisPhase 4
@@ -16663,19 +16663,19 @@ rules koSIMPLEscoreTERRITORYtaxSEKIsui0komi6.5
 enablePassingHacks 1 conservativePassAndIsRoot 1
 VERSION 7
 encorephase 0 finished 0 numTurnsThisPhase 0 numApproxValidTurnsThisPhase 0
-3F00FCC959F08F85E719345838078752
+198C66362036C2857B90C0A504E22E7E
 History that net sees null null null null null
 Move 0 F4
 encorephase 0 finished 0 numTurnsThisPhase 1 numApproxValidTurnsThisPhase 1
-5ED65AFA627702E2DEE75BD75D261F2B
+785AC0051BB14FE2426EAF2A61C3B607
 History that net sees F4 null null null null
 Move 1 E5
 encorephase 0 finished 0 numTurnsThisPhase 2 numApproxValidTurnsThisPhase 2
-B138C829BE8B6576F774A1F6D9A125ED
+97B452D6C74D28766BFD550BE5448CC1
 History that net sees E5 F4 null null null
 Move 2 D6
 encorephase 0 finished 0 numTurnsThisPhase 3 numApproxValidTurnsThisPhase 3
-1944BA5D1B3A44B89561F9B5FB291309
+3FC820A262FC09B809E80D48C7CCBA25
 History that net sees D6 E5 F4 null null
 Move 3 pass
 encorephase 0 finished 0 numTurnsThisPhase 4 numApproxValidTurnsThisPhase 4
@@ -16691,11 +16691,11 @@ encorephase 0 finished 0 numTurnsThisPhase 6 numApproxValidTurnsThisPhase 1
 History that net sees pass null null null null
 Move 6 C7
 encorephase 0 finished 0 numTurnsThisPhase 7 numApproxValidTurnsThisPhase 2
-1E2F3FD6CEDA97D6EE7E60582B545609
+38A3A529B71CDAD672F794A517B1FF25
 History that net sees C7 pass null null null
 Move 7 B8
 encorephase 0 finished 0 numTurnsThisPhase 8 numApproxValidTurnsThisPhase 3
-4ABE23F751AF955F04D6E626E16BF8AE
+6C32B9082869D85F985F12DBDD8E5182
 History that net sees B8 C7 pass null null
 Move 8 pass
 encorephase 0 finished 0 numTurnsThisPhase 9 numApproxValidTurnsThisPhase 4
@@ -16805,23 +16805,23 @@ rules koPOSITIONALscoreAREAtaxNONEsui1button1komi7.5
 enablePassingHacks 1 conservativePassAndIsRoot 0
 VERSION 6
 encorephase 0 finished 0 numTurnsThisPhase 0 numApproxValidTurnsThisPhase 0
-0E1D1F5CAF1A8ED250707AC8ADFE3F17
+289185A3D6DCC3D2CCF98E35911B963B
 History that net sees null null null null null
 Move 0 F4
 encorephase 0 finished 0 numTurnsThisPhase 1 numApproxValidTurnsThisPhase 1
-AA1F5D4A848A06B6D40E644FAD9C9B6F
+8C93C7B5FD4C4BB6488790B291793243
 History that net sees F4 null null null null
 Move 1 E5
 encorephase 0 finished 0 numTurnsThisPhase 2 numApproxValidTurnsThisPhase 2
-80252BBC48616421401DEF664C589DA8
+A6A9B14331A72921DC941B9B70BD3484
 History that net sees E5 F4 null null null
 Move 2 D6
 encorephase 0 finished 0 numTurnsThisPhase 3 numApproxValidTurnsThisPhase 3
-ED8DBDEDFDC740EC9F88C62D0B93974D
+CB01271284010DEC030132D037763E61
 History that net sees D6 E5 F4 null null
 Move 3 pass
 encorephase 0 finished 0 numTurnsThisPhase 4 numApproxValidTurnsThisPhase 4
-B01BB57ABC49327962E603547D163688
+96972F85C58F7F79FE6FF7A941F39FA4
 History that net sees pass D6 E5 F4 null
 Move 4 pass
 encorephase 0 finished 0 numTurnsThisPhase 5 numApproxValidTurnsThisPhase 5
@@ -16833,11 +16833,11 @@ encorephase 0 finished 1 numTurnsThisPhase 6 numApproxValidTurnsThisPhase 6
 History that net sees null null null null null
 Move 6 C7
 encorephase 0 finished 0 numTurnsThisPhase 7 numApproxValidTurnsThisPhase 2
-C5607CBCBBA47D2264F38055AE35FAA1
+E3ECE643C2623022F87A74A892D0538D
 History that net sees C7 pass null null null
 Move 7 B8
 encorephase 0 finished 0 numTurnsThisPhase 8 numApproxValidTurnsThisPhase 3
-DC1C34DB0C102BCC3FA01265802641AF
+FA90AE2475D666CCA329E698BCC3E883
 History that net sees B8 C7 pass null null
 Move 8 pass
 encorephase 0 finished 0 numTurnsThisPhase 9 numApproxValidTurnsThisPhase 4
@@ -16852,23 +16852,23 @@ rules koPOSITIONALscoreAREAtaxNONEsui1button1komi7.5
 enablePassingHacks 1 conservativePassAndIsRoot 0
 VERSION 7
 encorephase 0 finished 0 numTurnsThisPhase 0 numApproxValidTurnsThisPhase 0
-0E1D1F5CAF1A8ED250707AC8ADFE3F17
+289185A3D6DCC3D2CCF98E35911B963B
 History that net sees null null null null null
 Move 0 F4
 encorephase 0 finished 0 numTurnsThisPhase 1 numApproxValidTurnsThisPhase 1
-AA1F5D4A848A06B6D40E644FAD9C9B6F
+8C93C7B5FD4C4BB6488790B291793243
 History that net sees F4 null null null null
 Move 1 E5
 encorephase 0 finished 0 numTurnsThisPhase 2 numApproxValidTurnsThisPhase 2
-80252BBC48616421401DEF664C589DA8
+A6A9B14331A72921DC941B9B70BD3484
 History that net sees E5 F4 null null null
 Move 2 D6
 encorephase 0 finished 0 numTurnsThisPhase 3 numApproxValidTurnsThisPhase 3
-ED8DBDEDFDC740EC9F88C62D0B93974D
+CB01271284010DEC030132D037763E61
 History that net sees D6 E5 F4 null null
 Move 3 pass
 encorephase 0 finished 0 numTurnsThisPhase 4 numApproxValidTurnsThisPhase 4
-B01BB57ABC49327962E603547D163688
+96972F85C58F7F79FE6FF7A941F39FA4
 History that net sees pass D6 E5 F4 null
 Move 4 pass
 encorephase 0 finished 0 numTurnsThisPhase 5 numApproxValidTurnsThisPhase 5
@@ -16880,11 +16880,11 @@ encorephase 0 finished 1 numTurnsThisPhase 6 numApproxValidTurnsThisPhase 6
 History that net sees null null null null null
 Move 6 C7
 encorephase 0 finished 0 numTurnsThisPhase 7 numApproxValidTurnsThisPhase 2
-C5607CBCBBA47D2264F38055AE35FAA1
+E3ECE643C2623022F87A74A892D0538D
 History that net sees C7 pass null null null
 Move 7 B8
 encorephase 0 finished 0 numTurnsThisPhase 8 numApproxValidTurnsThisPhase 3
-DC1C34DB0C102BCC3FA01265802641AF
+FA90AE2475D666CCA329E698BCC3E883
 History that net sees B8 C7 pass null null
 Move 8 pass
 encorephase 0 finished 0 numTurnsThisPhase 9 numApproxValidTurnsThisPhase 4
@@ -16899,23 +16899,23 @@ rules koPOSITIONALscoreAREAtaxNONEsui1button1komi7.5
 enablePassingHacks 1 conservativePassAndIsRoot 1
 VERSION 6
 encorephase 0 finished 0 numTurnsThisPhase 0 numApproxValidTurnsThisPhase 0
-0E1D1F5CAF1A8ED250707AC8ADFE3F17
+289185A3D6DCC3D2CCF98E35911B963B
 History that net sees null null null null null
 Move 0 F4
 encorephase 0 finished 0 numTurnsThisPhase 1 numApproxValidTurnsThisPhase 1
-AA1F5D4A848A06B6D40E644FAD9C9B6F
+8C93C7B5FD4C4BB6488790B291793243
 History that net sees F4 null null null null
 Move 1 E5
 encorephase 0 finished 0 numTurnsThisPhase 2 numApproxValidTurnsThisPhase 2
-80252BBC48616421401DEF664C589DA8
+A6A9B14331A72921DC941B9B70BD3484
 History that net sees E5 F4 null null null
 Move 2 D6
 encorephase 0 finished 0 numTurnsThisPhase 3 numApproxValidTurnsThisPhase 3
-ED8DBDEDFDC740EC9F88C62D0B93974D
+CB01271284010DEC030132D037763E61
 History that net sees D6 E5 F4 null null
 Move 3 pass
 encorephase 0 finished 0 numTurnsThisPhase 4 numApproxValidTurnsThisPhase 4
-B01BB57ABC49327962E603547D163688
+96972F85C58F7F79FE6FF7A941F39FA4
 History that net sees pass D6 E5 F4 null
 Move 4 pass
 encorephase 0 finished 0 numTurnsThisPhase 5 numApproxValidTurnsThisPhase 5
@@ -16927,11 +16927,11 @@ DE434F5133C1D7C7C1838C4487B97AAD
 History that net sees null null null null null
 Move 6 C7
 encorephase 0 finished 0 numTurnsThisPhase 7 numApproxValidTurnsThisPhase 2
-C5607CBCBBA47D2264F38055AE35FAA1
+E3ECE643C2623022F87A74A892D0538D
 History that net sees C7 pass null null null
 Move 7 B8
 encorephase 0 finished 0 numTurnsThisPhase 8 numApproxValidTurnsThisPhase 3
-DC1C34DB0C102BCC3FA01265802641AF
+FA90AE2475D666CCA329E698BCC3E883
 History that net sees B8 C7 pass null null
 Move 8 pass
 encorephase 0 finished 0 numTurnsThisPhase 9 numApproxValidTurnsThisPhase 4
@@ -16946,23 +16946,23 @@ rules koPOSITIONALscoreAREAtaxNONEsui1button1komi7.5
 enablePassingHacks 1 conservativePassAndIsRoot 1
 VERSION 7
 encorephase 0 finished 0 numTurnsThisPhase 0 numApproxValidTurnsThisPhase 0
-0E1D1F5CAF1A8ED250707AC8ADFE3F17
+289185A3D6DCC3D2CCF98E35911B963B
 History that net sees null null null null null
 Move 0 F4
 encorephase 0 finished 0 numTurnsThisPhase 1 numApproxValidTurnsThisPhase 1
-AA1F5D4A848A06B6D40E644FAD9C9B6F
+8C93C7B5FD4C4BB6488790B291793243
 History that net sees F4 null null null null
 Move 1 E5
 encorephase 0 finished 0 numTurnsThisPhase 2 numApproxValidTurnsThisPhase 2
-80252BBC48616421401DEF664C589DA8
+A6A9B14331A72921DC941B9B70BD3484
 History that net sees E5 F4 null null null
 Move 2 D6
 encorephase 0 finished 0 numTurnsThisPhase 3 numApproxValidTurnsThisPhase 3
-ED8DBDEDFDC740EC9F88C62D0B93974D
+CB01271284010DEC030132D037763E61
 History that net sees D6 E5 F4 null null
 Move 3 pass
 encorephase 0 finished 0 numTurnsThisPhase 4 numApproxValidTurnsThisPhase 4
-B01BB57ABC49327962E603547D163688
+96972F85C58F7F79FE6FF7A941F39FA4
 History that net sees pass D6 E5 F4 null
 Move 4 pass
 encorephase 0 finished 0 numTurnsThisPhase 5 numApproxValidTurnsThisPhase 5
@@ -16974,11 +16974,11 @@ DE434F5133C1D7C7C1838C4487B97AAD
 History that net sees null null null null null
 Move 6 C7
 encorephase 0 finished 0 numTurnsThisPhase 7 numApproxValidTurnsThisPhase 2
-C5607CBCBBA47D2264F38055AE35FAA1
+E3ECE643C2623022F87A74A892D0538D
 History that net sees C7 pass null null null
 Move 7 B8
 encorephase 0 finished 0 numTurnsThisPhase 8 numApproxValidTurnsThisPhase 3
-DC1C34DB0C102BCC3FA01265802641AF
+FA90AE2475D666CCA329E698BCC3E883
 History that net sees B8 C7 pass null null
 Move 8 pass
 encorephase 0 finished 0 numTurnsThisPhase 9 numApproxValidTurnsThisPhase 4
@@ -17088,23 +17088,23 @@ rules koPOSITIONALscoreAREAtaxNONEsui1button1komi7.5
 enablePassingHacks 1 conservativePassAndIsRoot 0
 VERSION 6
 encorephase 0 finished 0 numTurnsThisPhase 0 numApproxValidTurnsThisPhase 0
-D647010181D50BA6E5E6D2CCEFB4BF4B
+F0CB9BFEF81346A6796F2631D3511667
 History that net sees null null null null null
 Move 0 F4
 encorephase 0 finished 0 numTurnsThisPhase 1 numApproxValidTurnsThisPhase 1
-72454317AA4583C26198CC4BEFD61B33
+54C9D9E8D383CEC2FD1138B6D333B21F
 History that net sees F4 null null null null
 Move 1 E5
 encorephase 0 finished 0 numTurnsThisPhase 2 numApproxValidTurnsThisPhase 2
-587F35E166AEE155F58B47620E121DF4
+7EF3AF1E1F68AC556902B39F32F7B4D8
 History that net sees E5 F4 null null null
 Move 2 D6
 encorephase 0 finished 0 numTurnsThisPhase 3 numApproxValidTurnsThisPhase 3
-35D7A3B0D308C5982A1E6E2949D91711
+135B394FAACE8898B6979AD4753CBE3D
 History that net sees D6 E5 F4 null null
 Move 3 pass
 encorephase 0 finished 0 numTurnsThisPhase 4 numApproxValidTurnsThisPhase 4
-BB5B3B6F8A80820BD534E0FCCF42C4AE
+9DD7A190F346CF0B49BD1401F3A76D82
 History that net sees pass D6 E5 F4 null
 Move 4 pass
 encorephase 0 finished 0 numTurnsThisPhase 5 numApproxValidTurnsThisPhase 5
@@ -17116,11 +17116,11 @@ encorephase 0 finished 1 numTurnsThisPhase 6 numApproxValidTurnsThisPhase 6
 History that net sees pass null null null null
 Move 6 C7
 encorephase 0 finished 0 numTurnsThisPhase 7 numApproxValidTurnsThisPhase 2
-658535CED992052A1B9EA6D32B0F5159
+4309AF31A054482A8717522E17EAF875
 History that net sees C7 pass null null null
 Move 7 B8
 encorephase 0 finished 0 numTurnsThisPhase 8 numApproxValidTurnsThisPhase 3
-D75CBACE3AD99BBE8872F1CD3272B389
+F1D02031431FD6BE14FB05300E971AA5
 History that net sees B8 C7 pass null null
 Move 8 pass
 encorephase 0 finished 0 numTurnsThisPhase 9 numApproxValidTurnsThisPhase 4
@@ -17135,23 +17135,23 @@ rules koPOSITIONALscoreAREAtaxNONEsui1button1komi7.5
 enablePassingHacks 1 conservativePassAndIsRoot 0
 VERSION 7
 encorephase 0 finished 0 numTurnsThisPhase 0 numApproxValidTurnsThisPhase 0
-D647010181D50BA6E5E6D2CCEFB4BF4B
+F0CB9BFEF81346A6796F2631D3511667
 History that net sees null null null null null
 Move 0 F4
 encorephase 0 finished 0 numTurnsThisPhase 1 numApproxValidTurnsThisPhase 1
-72454317AA4583C26198CC4BEFD61B33
+54C9D9E8D383CEC2FD1138B6D333B21F
 History that net sees F4 null null null null
 Move 1 E5
 encorephase 0 finished 0 numTurnsThisPhase 2 numApproxValidTurnsThisPhase 2
-587F35E166AEE155F58B47620E121DF4
+7EF3AF1E1F68AC556902B39F32F7B4D8
 History that net sees E5 F4 null null null
 Move 2 D6
 encorephase 0 finished 0 numTurnsThisPhase 3 numApproxValidTurnsThisPhase 3
-35D7A3B0D308C5982A1E6E2949D91711
+135B394FAACE8898B6979AD4753CBE3D
 History that net sees D6 E5 F4 null null
 Move 3 pass
 encorephase 0 finished 0 numTurnsThisPhase 4 numApproxValidTurnsThisPhase 4
-BB5B3B6F8A80820BD534E0FCCF42C4AE
+9DD7A190F346CF0B49BD1401F3A76D82
 History that net sees pass D6 E5 F4 null
 Move 4 pass
 encorephase 0 finished 0 numTurnsThisPhase 5 numApproxValidTurnsThisPhase 5
@@ -17163,11 +17163,11 @@ encorephase 0 finished 1 numTurnsThisPhase 6 numApproxValidTurnsThisPhase 6
 History that net sees pass null null null null
 Move 6 C7
 encorephase 0 finished 0 numTurnsThisPhase 7 numApproxValidTurnsThisPhase 2
-658535CED992052A1B9EA6D32B0F5159
+4309AF31A054482A8717522E17EAF875
 History that net sees C7 pass null null null
 Move 7 B8
 encorephase 0 finished 0 numTurnsThisPhase 8 numApproxValidTurnsThisPhase 3
-D75CBACE3AD99BBE8872F1CD3272B389
+F1D02031431FD6BE14FB05300E971AA5
 History that net sees B8 C7 pass null null
 Move 8 pass
 encorephase 0 finished 0 numTurnsThisPhase 9 numApproxValidTurnsThisPhase 4
@@ -17182,23 +17182,23 @@ rules koPOSITIONALscoreAREAtaxNONEsui1button1komi7.5
 enablePassingHacks 1 conservativePassAndIsRoot 1
 VERSION 6
 encorephase 0 finished 0 numTurnsThisPhase 0 numApproxValidTurnsThisPhase 0
-D647010181D50BA6E5E6D2CCEFB4BF4B
+F0CB9BFEF81346A6796F2631D3511667
 History that net sees null null null null null
 Move 0 F4
 encorephase 0 finished 0 numTurnsThisPhase 1 numApproxValidTurnsThisPhase 1
-72454317AA4583C26198CC4BEFD61B33
+54C9D9E8D383CEC2FD1138B6D333B21F
 History that net sees F4 null null null null
 Move 1 E5
 encorephase 0 finished 0 numTurnsThisPhase 2 numApproxValidTurnsThisPhase 2
-587F35E166AEE155F58B47620E121DF4
+7EF3AF1E1F68AC556902B39F32F7B4D8
 History that net sees E5 F4 null null null
 Move 2 D6
 encorephase 0 finished 0 numTurnsThisPhase 3 numApproxValidTurnsThisPhase 3
-35D7A3B0D308C5982A1E6E2949D91711
+135B394FAACE8898B6979AD4753CBE3D
 History that net sees D6 E5 F4 null null
 Move 3 pass
 encorephase 0 finished 0 numTurnsThisPhase 4 numApproxValidTurnsThisPhase 4
-BB5B3B6F8A80820BD534E0FCCF42C4AE
+9DD7A190F346CF0B49BD1401F3A76D82
 History that net sees pass D6 E5 F4 null
 Move 4 pass
 encorephase 0 finished 0 numTurnsThisPhase 5 numApproxValidTurnsThisPhase 5
@@ -17210,11 +17210,11 @@ D503C144050867B576516FEC35ED888B
 History that net sees null null null null null
 Move 6 C7
 encorephase 0 finished 0 numTurnsThisPhase 7 numApproxValidTurnsThisPhase 2
-658535CED992052A1B9EA6D32B0F5159
+4309AF31A054482A8717522E17EAF875
 History that net sees C7 pass null null null
 Move 7 B8
 encorephase 0 finished 0 numTurnsThisPhase 8 numApproxValidTurnsThisPhase 3
-D75CBACE3AD99BBE8872F1CD3272B389
+F1D02031431FD6BE14FB05300E971AA5
 History that net sees B8 C7 pass null null
 Move 8 pass
 encorephase 0 finished 0 numTurnsThisPhase 9 numApproxValidTurnsThisPhase 4
@@ -17229,23 +17229,23 @@ rules koPOSITIONALscoreAREAtaxNONEsui1button1komi7.5
 enablePassingHacks 1 conservativePassAndIsRoot 1
 VERSION 7
 encorephase 0 finished 0 numTurnsThisPhase 0 numApproxValidTurnsThisPhase 0
-D647010181D50BA6E5E6D2CCEFB4BF4B
+F0CB9BFEF81346A6796F2631D3511667
 History that net sees null null null null null
 Move 0 F4
 encorephase 0 finished 0 numTurnsThisPhase 1 numApproxValidTurnsThisPhase 1
-72454317AA4583C26198CC4BEFD61B33
+54C9D9E8D383CEC2FD1138B6D333B21F
 History that net sees F4 null null null null
 Move 1 E5
 encorephase 0 finished 0 numTurnsThisPhase 2 numApproxValidTurnsThisPhase 2
-587F35E166AEE155F58B47620E121DF4
+7EF3AF1E1F68AC556902B39F32F7B4D8
 History that net sees E5 F4 null null null
 Move 2 D6
 encorephase 0 finished 0 numTurnsThisPhase 3 numApproxValidTurnsThisPhase 3
-35D7A3B0D308C5982A1E6E2949D91711
+135B394FAACE8898B6979AD4753CBE3D
 History that net sees D6 E5 F4 null null
 Move 3 pass
 encorephase 0 finished 0 numTurnsThisPhase 4 numApproxValidTurnsThisPhase 4
-BB5B3B6F8A80820BD534E0FCCF42C4AE
+9DD7A190F346CF0B49BD1401F3A76D82
 History that net sees pass D6 E5 F4 null
 Move 4 pass
 encorephase 0 finished 0 numTurnsThisPhase 5 numApproxValidTurnsThisPhase 5
@@ -17257,11 +17257,11 @@ D503C144050867B576516FEC35ED888B
 History that net sees null null null null null
 Move 6 C7
 encorephase 0 finished 0 numTurnsThisPhase 7 numApproxValidTurnsThisPhase 2
-658535CED992052A1B9EA6D32B0F5159
+4309AF31A054482A8717522E17EAF875
 History that net sees C7 pass null null null
 Move 7 B8
 encorephase 0 finished 0 numTurnsThisPhase 8 numApproxValidTurnsThisPhase 3
-D75CBACE3AD99BBE8872F1CD3272B389
+F1D02031431FD6BE14FB05300E971AA5
 History that net sees B8 C7 pass null null
 Move 8 pass
 encorephase 0 finished 0 numTurnsThisPhase 9 numApproxValidTurnsThisPhase 4
@@ -17371,19 +17371,19 @@ rules koPOSITIONALscoreAREAtaxNONEsui1fpok1komi7.5
 enablePassingHacks 1 conservativePassAndIsRoot 0
 VERSION 6
 encorephase 0 finished 0 numTurnsThisPhase 0 numApproxValidTurnsThisPhase 0
-AAA153CF896E5AB2E9DA0B58165FFBB6
+8C2DC930F0A817B27553FFA52ABA529A
 History that net sees null null null null null
 Move 0 F4
 encorephase 0 finished 0 numTurnsThisPhase 1 numApproxValidTurnsThisPhase 1
-0EA311D9A2FED2D66DA415DF163D5FCE
+282F8B26DB389FD6F12DE1222AD8F6E2
 History that net sees F4 null null null null
 Move 1 E5
 encorephase 0 finished 0 numTurnsThisPhase 2 numApproxValidTurnsThisPhase 2
-2499672F6E15B041F9B79EF6F7F95909
+0215FDD017D3FD41653E6A0BCB1CF025
 History that net sees E5 F4 null null null
 Move 2 D6
 encorephase 0 finished 0 numTurnsThisPhase 3 numApproxValidTurnsThisPhase 3
-4931F17EDBB3948C2622B7BDB03253EC
+6FBD6B81A275D98CBAAB43408CD7FAC0
 History that net sees D6 E5 F4 null null
 Move 3 pass
 encorephase 0 finished 0 numTurnsThisPhase 4 numApproxValidTurnsThisPhase 4
@@ -17399,11 +17399,11 @@ FCCC20F760735376C0EFBAC7A86C7139
 History that net sees null null null null null
 Move 6 C7
 encorephase 0 finished 0 numTurnsThisPhase 7 numApproxValidTurnsThisPhase 2
-5EADA900BD01323F4F9592E2BF689427
+782133FFC4C77F3FD31C661F838D3D0B
 History that net sees C7 pass null null null
 Move 7 B8
 encorephase 0 finished 0 numTurnsThisPhase 8 numApproxValidTurnsThisPhase 3
-A487859F575C6F9032E7B212175D6792
+820B1F602E9A2290AE6E46EF2BB8CEBE
 History that net sees B8 C7 pass null null
 Move 8 pass
 encorephase 0 finished 0 numTurnsThisPhase 9 numApproxValidTurnsThisPhase 4
@@ -17418,19 +17418,19 @@ rules koPOSITIONALscoreAREAtaxNONEsui1fpok1komi7.5
 enablePassingHacks 1 conservativePassAndIsRoot 0
 VERSION 7
 encorephase 0 finished 0 numTurnsThisPhase 0 numApproxValidTurnsThisPhase 0
-AAA153CF896E5AB2E9DA0B58165FFBB6
+8C2DC930F0A817B27553FFA52ABA529A
 History that net sees null null null null null
 Move 0 F4
 encorephase 0 finished 0 numTurnsThisPhase 1 numApproxValidTurnsThisPhase 1
-0EA311D9A2FED2D66DA415DF163D5FCE
+282F8B26DB389FD6F12DE1222AD8F6E2
 History that net sees F4 null null null null
 Move 1 E5
 encorephase 0 finished 0 numTurnsThisPhase 2 numApproxValidTurnsThisPhase 2
-2499672F6E15B041F9B79EF6F7F95909
+0215FDD017D3FD41653E6A0BCB1CF025
 History that net sees E5 F4 null null null
 Move 2 D6
 encorephase 0 finished 0 numTurnsThisPhase 3 numApproxValidTurnsThisPhase 3
-4931F17EDBB3948C2622B7BDB03253EC
+6FBD6B81A275D98CBAAB43408CD7FAC0
 History that net sees D6 E5 F4 null null
 Move 3 pass
 encorephase 0 finished 0 numTurnsThisPhase 4 numApproxValidTurnsThisPhase 4
@@ -17446,11 +17446,11 @@ FCCC20F760735376C0EFBAC7A86C7139
 History that net sees null null null null null
 Move 6 C7
 encorephase 0 finished 0 numTurnsThisPhase 7 numApproxValidTurnsThisPhase 2
-5EADA900BD01323F4F9592E2BF689427
+782133FFC4C77F3FD31C661F838D3D0B
 History that net sees C7 pass null null null
 Move 7 B8
 encorephase 0 finished 0 numTurnsThisPhase 8 numApproxValidTurnsThisPhase 3
-A487859F575C6F9032E7B212175D6792
+820B1F602E9A2290AE6E46EF2BB8CEBE
 History that net sees B8 C7 pass null null
 Move 8 pass
 encorephase 0 finished 0 numTurnsThisPhase 9 numApproxValidTurnsThisPhase 4
@@ -17465,19 +17465,19 @@ rules koPOSITIONALscoreAREAtaxNONEsui1fpok1komi7.5
 enablePassingHacks 1 conservativePassAndIsRoot 1
 VERSION 6
 encorephase 0 finished 0 numTurnsThisPhase 0 numApproxValidTurnsThisPhase 0
-AAA153CF896E5AB2E9DA0B58165FFBB6
+8C2DC930F0A817B27553FFA52ABA529A
 History that net sees null null null null null
 Move 0 F4
 encorephase 0 finished 0 numTurnsThisPhase 1 numApproxValidTurnsThisPhase 1
-0EA311D9A2FED2D66DA415DF163D5FCE
+282F8B26DB389FD6F12DE1222AD8F6E2
 History that net sees F4 null null null null
 Move 1 E5
 encorephase 0 finished 0 numTurnsThisPhase 2 numApproxValidTurnsThisPhase 2
-2499672F6E15B041F9B79EF6F7F95909
+0215FDD017D3FD41653E6A0BCB1CF025
 History that net sees E5 F4 null null null
 Move 2 D6
 encorephase 0 finished 0 numTurnsThisPhase 3 numApproxValidTurnsThisPhase 3
-4931F17EDBB3948C2622B7BDB03253EC
+6FBD6B81A275D98CBAAB43408CD7FAC0
 History that net sees D6 E5 F4 null null
 Move 3 pass
 encorephase 0 finished 0 numTurnsThisPhase 4 numApproxValidTurnsThisPhase 4
@@ -17493,11 +17493,11 @@ A6D8FE15688D939BCCC42C3310C25C90
 History that net sees null null null null null
 Move 6 C7
 encorephase 0 finished 0 numTurnsThisPhase 7 numApproxValidTurnsThisPhase 2
-5EADA900BD01323F4F9592E2BF689427
+782133FFC4C77F3FD31C661F838D3D0B
 History that net sees C7 pass null null null
 Move 7 B8
 encorephase 0 finished 0 numTurnsThisPhase 8 numApproxValidTurnsThisPhase 3
-A487859F575C6F9032E7B212175D6792
+820B1F602E9A2290AE6E46EF2BB8CEBE
 History that net sees B8 C7 pass null null
 Move 8 pass
 encorephase 0 finished 0 numTurnsThisPhase 9 numApproxValidTurnsThisPhase 4
@@ -17512,19 +17512,19 @@ rules koPOSITIONALscoreAREAtaxNONEsui1fpok1komi7.5
 enablePassingHacks 1 conservativePassAndIsRoot 1
 VERSION 7
 encorephase 0 finished 0 numTurnsThisPhase 0 numApproxValidTurnsThisPhase 0
-AAA153CF896E5AB2E9DA0B58165FFBB6
+8C2DC930F0A817B27553FFA52ABA529A
 History that net sees null null null null null
 Move 0 F4
 encorephase 0 finished 0 numTurnsThisPhase 1 numApproxValidTurnsThisPhase 1
-0EA311D9A2FED2D66DA415DF163D5FCE
+282F8B26DB389FD6F12DE1222AD8F6E2
 History that net sees F4 null null null null
 Move 1 E5
 encorephase 0 finished 0 numTurnsThisPhase 2 numApproxValidTurnsThisPhase 2
-2499672F6E15B041F9B79EF6F7F95909
+0215FDD017D3FD41653E6A0BCB1CF025
 History that net sees E5 F4 null null null
 Move 2 D6
 encorephase 0 finished 0 numTurnsThisPhase 3 numApproxValidTurnsThisPhase 3
-4931F17EDBB3948C2622B7BDB03253EC
+6FBD6B81A275D98CBAAB43408CD7FAC0
 History that net sees D6 E5 F4 null null
 Move 3 pass
 encorephase 0 finished 0 numTurnsThisPhase 4 numApproxValidTurnsThisPhase 4
@@ -17540,11 +17540,11 @@ A6D8FE15688D939BCCC42C3310C25C90
 History that net sees null null null null null
 Move 6 C7
 encorephase 0 finished 0 numTurnsThisPhase 7 numApproxValidTurnsThisPhase 2
-5EADA900BD01323F4F9592E2BF689427
+782133FFC4C77F3FD31C661F838D3D0B
 History that net sees C7 pass null null null
 Move 7 B8
 encorephase 0 finished 0 numTurnsThisPhase 8 numApproxValidTurnsThisPhase 3
-A487859F575C6F9032E7B212175D6792
+820B1F602E9A2290AE6E46EF2BB8CEBE
 History that net sees B8 C7 pass null null
 Move 8 pass
 encorephase 0 finished 0 numTurnsThisPhase 9 numApproxValidTurnsThisPhase 4
@@ -17654,19 +17654,19 @@ rules koPOSITIONALscoreAREAtaxNONEsui1fpok1komi7.5
 enablePassingHacks 1 conservativePassAndIsRoot 0
 VERSION 6
 encorephase 0 finished 0 numTurnsThisPhase 0 numApproxValidTurnsThisPhase 0
-72FB4D92A7A1DFC65C4CA35C54157BEA
+5477D76DDE6792C6C0C557A168F0D2C6
 History that net sees null null null null null
 Move 0 F4
 encorephase 0 finished 0 numTurnsThisPhase 1 numApproxValidTurnsThisPhase 1
-D6F90F848C3157A2D832BDDB5477DF92
+F075957BF5F71AA244BB4926689276BE
 History that net sees F4 null null null null
 Move 1 E5
 encorephase 0 finished 0 numTurnsThisPhase 2 numApproxValidTurnsThisPhase 2
-FCC3797240DA35354C2136F2B5B3D955
+DA4FE38D391C7835D0A8C20F89567079
 History that net sees E5 F4 null null null
 Move 2 D6
 encorephase 0 finished 0 numTurnsThisPhase 3 numApproxValidTurnsThisPhase 3
-916BEF23F57C11F893B41FB9F278D3B0
+B7E775DC8CBA5CF80F3DEB44CE9D7A9C
 History that net sees D6 E5 F4 null null
 Move 3 pass
 encorephase 0 finished 0 numTurnsThisPhase 4 numApproxValidTurnsThisPhase 4
@@ -17682,11 +17682,11 @@ encorephase 0 finished 1 numTurnsThisPhase 6 numApproxValidTurnsThisPhase 2
 History that net sees pass null null null null
 Move 6 C7
 encorephase 0 finished 0 numTurnsThisPhase 7 numApproxValidTurnsThisPhase 2
-86F7B75D93CEB74BFA033AE6FD22147B
+A07B2DA2EA08FA4B668ACE1BC1C7BD57
 History that net sees C7 pass null null null
 Move 7 B8
 encorephase 0 finished 0 numTurnsThisPhase 8 numApproxValidTurnsThisPhase 3
-7CDD9BC27993EAE487711A165517E7CE
+5A51013D0055A7E41BF8EEEB69F24EE2
 History that net sees B8 C7 pass null null
 Move 8 pass
 encorephase 0 finished 0 numTurnsThisPhase 9 numApproxValidTurnsThisPhase 4
@@ -17701,19 +17701,19 @@ rules koPOSITIONALscoreAREAtaxNONEsui1fpok1komi7.5
 enablePassingHacks 1 conservativePassAndIsRoot 0
 VERSION 7
 encorephase 0 finished 0 numTurnsThisPhase 0 numApproxValidTurnsThisPhase 0
-72FB4D92A7A1DFC65C4CA35C54157BEA
+5477D76DDE6792C6C0C557A168F0D2C6
 History that net sees null null null null null
 Move 0 F4
 encorephase 0 finished 0 numTurnsThisPhase 1 numApproxValidTurnsThisPhase 1
-D6F90F848C3157A2D832BDDB5477DF92
+F075957BF5F71AA244BB4926689276BE
 History that net sees F4 null null null null
 Move 1 E5
 encorephase 0 finished 0 numTurnsThisPhase 2 numApproxValidTurnsThisPhase 2
-FCC3797240DA35354C2136F2B5B3D955
+DA4FE38D391C7835D0A8C20F89567079
 History that net sees E5 F4 null null null
 Move 2 D6
 encorephase 0 finished 0 numTurnsThisPhase 3 numApproxValidTurnsThisPhase 3
-916BEF23F57C11F893B41FB9F278D3B0
+B7E775DC8CBA5CF80F3DEB44CE9D7A9C
 History that net sees D6 E5 F4 null null
 Move 3 pass
 encorephase 0 finished 0 numTurnsThisPhase 4 numApproxValidTurnsThisPhase 4
@@ -17729,11 +17729,11 @@ encorephase 0 finished 1 numTurnsThisPhase 6 numApproxValidTurnsThisPhase 2
 History that net sees pass null null null null
 Move 6 C7
 encorephase 0 finished 0 numTurnsThisPhase 7 numApproxValidTurnsThisPhase 2
-86F7B75D93CEB74BFA033AE6FD22147B
+A07B2DA2EA08FA4B668ACE1BC1C7BD57
 History that net sees C7 pass null null null
 Move 7 B8
 encorephase 0 finished 0 numTurnsThisPhase 8 numApproxValidTurnsThisPhase 3
-7CDD9BC27993EAE487711A165517E7CE
+5A51013D0055A7E41BF8EEEB69F24EE2
 History that net sees B8 C7 pass null null
 Move 8 pass
 encorephase 0 finished 0 numTurnsThisPhase 9 numApproxValidTurnsThisPhase 4
@@ -17748,19 +17748,19 @@ rules koPOSITIONALscoreAREAtaxNONEsui1fpok1komi7.5
 enablePassingHacks 1 conservativePassAndIsRoot 1
 VERSION 6
 encorephase 0 finished 0 numTurnsThisPhase 0 numApproxValidTurnsThisPhase 0
-72FB4D92A7A1DFC65C4CA35C54157BEA
+5477D76DDE6792C6C0C557A168F0D2C6
 History that net sees null null null null null
 Move 0 F4
 encorephase 0 finished 0 numTurnsThisPhase 1 numApproxValidTurnsThisPhase 1
-D6F90F848C3157A2D832BDDB5477DF92
+F075957BF5F71AA244BB4926689276BE
 History that net sees F4 null null null null
 Move 1 E5
 encorephase 0 finished 0 numTurnsThisPhase 2 numApproxValidTurnsThisPhase 2
-FCC3797240DA35354C2136F2B5B3D955
+DA4FE38D391C7835D0A8C20F89567079
 History that net sees E5 F4 null null null
 Move 2 D6
 encorephase 0 finished 0 numTurnsThisPhase 3 numApproxValidTurnsThisPhase 3
-916BEF23F57C11F893B41FB9F278D3B0
+B7E775DC8CBA5CF80F3DEB44CE9D7A9C
 History that net sees D6 E5 F4 null null
 Move 3 pass
 encorephase 0 finished 0 numTurnsThisPhase 4 numApproxValidTurnsThisPhase 4
@@ -17776,11 +17776,11 @@ encorephase 0 finished 1 numTurnsThisPhase 6 numApproxValidTurnsThisPhase 2
 History that net sees null null null null null
 Move 6 C7
 encorephase 0 finished 0 numTurnsThisPhase 7 numApproxValidTurnsThisPhase 2
-86F7B75D93CEB74BFA033AE6FD22147B
+A07B2DA2EA08FA4B668ACE1BC1C7BD57
 History that net sees C7 pass null null null
 Move 7 B8
 encorephase 0 finished 0 numTurnsThisPhase 8 numApproxValidTurnsThisPhase 3
-7CDD9BC27993EAE487711A165517E7CE
+5A51013D0055A7E41BF8EEEB69F24EE2
 History that net sees B8 C7 pass null null
 Move 8 pass
 encorephase 0 finished 0 numTurnsThisPhase 9 numApproxValidTurnsThisPhase 4
@@ -17795,19 +17795,19 @@ rules koPOSITIONALscoreAREAtaxNONEsui1fpok1komi7.5
 enablePassingHacks 1 conservativePassAndIsRoot 1
 VERSION 7
 encorephase 0 finished 0 numTurnsThisPhase 0 numApproxValidTurnsThisPhase 0
-72FB4D92A7A1DFC65C4CA35C54157BEA
+5477D76DDE6792C6C0C557A168F0D2C6
 History that net sees null null null null null
 Move 0 F4
 encorephase 0 finished 0 numTurnsThisPhase 1 numApproxValidTurnsThisPhase 1
-D6F90F848C3157A2D832BDDB5477DF92
+F075957BF5F71AA244BB4926689276BE
 History that net sees F4 null null null null
 Move 1 E5
 encorephase 0 finished 0 numTurnsThisPhase 2 numApproxValidTurnsThisPhase 2
-FCC3797240DA35354C2136F2B5B3D955
+DA4FE38D391C7835D0A8C20F89567079
 History that net sees E5 F4 null null null
 Move 2 D6
 encorephase 0 finished 0 numTurnsThisPhase 3 numApproxValidTurnsThisPhase 3
-916BEF23F57C11F893B41FB9F278D3B0
+B7E775DC8CBA5CF80F3DEB44CE9D7A9C
 History that net sees D6 E5 F4 null null
 Move 3 pass
 encorephase 0 finished 0 numTurnsThisPhase 4 numApproxValidTurnsThisPhase 4
@@ -17823,11 +17823,11 @@ encorephase 0 finished 1 numTurnsThisPhase 6 numApproxValidTurnsThisPhase 2
 History that net sees null null null null null
 Move 6 C7
 encorephase 0 finished 0 numTurnsThisPhase 7 numApproxValidTurnsThisPhase 2
-86F7B75D93CEB74BFA033AE6FD22147B
+A07B2DA2EA08FA4B668ACE1BC1C7BD57
 History that net sees C7 pass null null null
 Move 7 B8
 encorephase 0 finished 0 numTurnsThisPhase 8 numApproxValidTurnsThisPhase 3
-7CDD9BC27993EAE487711A165517E7CE
+5A51013D0055A7E41BF8EEEB69F24EE2
 History that net sees B8 C7 pass null null
 Move 8 pass
 encorephase 0 finished 0 numTurnsThisPhase 9 numApproxValidTurnsThisPhase 4

@@ -54,7 +54,7 @@ BoardHistory::BoardHistory()
    initialEncorePhase(0),
    initialTurnNumber(0),
    assumeMultipleStartingBlackMovesAreHandicap(false),
-   whiteHasMoved(false),
+   handicapBonusIsFinal(false),
    overrideNumHandicapStones(-1),
    modes(),
    recentBoards(),
@@ -95,7 +95,7 @@ BoardHistory::BoardHistory(const Board& board, Player pla, const Rules& r, int e
    initialEncorePhase(0),
    initialTurnNumber(0),
    assumeMultipleStartingBlackMovesAreHandicap(false),
-   whiteHasMoved(false),
+   handicapBonusIsFinal(false),
    overrideNumHandicapStones(-1),
    modes(modes_),
    recentBoards(),
@@ -135,7 +135,7 @@ BoardHistory::BoardHistory(const BoardHistory& other)
    initialEncorePhase(other.initialEncorePhase),
    initialTurnNumber(other.initialTurnNumber),
    assumeMultipleStartingBlackMovesAreHandicap(other.assumeMultipleStartingBlackMovesAreHandicap),
-   whiteHasMoved(other.whiteHasMoved),
+   handicapBonusIsFinal(other.handicapBonusIsFinal),
    overrideNumHandicapStones(other.overrideNumHandicapStones),
    modes(other.modes),
    recentBoards(),
@@ -178,7 +178,7 @@ BoardHistory& BoardHistory::operator=(const BoardHistory& other)
   initialEncorePhase = other.initialEncorePhase;
   initialTurnNumber = other.initialTurnNumber;
   assumeMultipleStartingBlackMovesAreHandicap = other.assumeMultipleStartingBlackMovesAreHandicap;
-  whiteHasMoved = other.whiteHasMoved;
+  handicapBonusIsFinal = other.handicapBonusIsFinal;
   overrideNumHandicapStones = other.overrideNumHandicapStones;
   modes = other.modes;
   std::copy(other.recentBoards, other.recentBoards+NUM_RECENT_BOARDS, recentBoards);
@@ -222,7 +222,7 @@ BoardHistory::BoardHistory(BoardHistory&& other) noexcept
   initialEncorePhase(other.initialEncorePhase),
   initialTurnNumber(other.initialTurnNumber),
   assumeMultipleStartingBlackMovesAreHandicap(other.assumeMultipleStartingBlackMovesAreHandicap),
-  whiteHasMoved(other.whiteHasMoved),
+  handicapBonusIsFinal(other.handicapBonusIsFinal),
   overrideNumHandicapStones(other.overrideNumHandicapStones),
   modes(other.modes),
   recentBoards(),
@@ -262,7 +262,7 @@ BoardHistory& BoardHistory::operator=(BoardHistory&& other) noexcept
   initialEncorePhase = other.initialEncorePhase;
   initialTurnNumber = other.initialTurnNumber;
   assumeMultipleStartingBlackMovesAreHandicap = other.assumeMultipleStartingBlackMovesAreHandicap;
-  whiteHasMoved = other.whiteHasMoved;
+  handicapBonusIsFinal = other.handicapBonusIsFinal;
   overrideNumHandicapStones = other.overrideNumHandicapStones;
   modes = other.modes;
   std::copy(other.recentBoards, other.recentBoards+NUM_RECENT_BOARDS, recentBoards);
@@ -307,7 +307,7 @@ void BoardHistory::clear(const Board& board, Player pla, const Rules& r, int ePh
   initialEncorePhase = ePhase;
   initialTurnNumber = 0;
   assumeMultipleStartingBlackMovesAreHandicap = false;
-  whiteHasMoved = false;
+  handicapBonusIsFinal = false;
   overrideNumHandicapStones = -1;
   //Deliberately does NOT reset modes - see boardhistory.h.
 
@@ -338,7 +338,7 @@ void BoardHistory::clear(const Board& board, Player pla, const Rules& r, int ePh
   koCapturesInEncore.clear();
   whiteBonusScore = 0.0f;
   whiteHandicapBonusScore = 0.0f;
-  hasButton = rules.hasButton && encorePhase == 0;
+  hasButton = rules.hasButton && ePhase == 0;
   isPastNormalPhaseEnd = false;
   isGameFinished = false;
   winner = C_EMPTY;
@@ -940,7 +940,7 @@ bool BoardHistory::makeBoardMoveTolerant(Board& board, Loc moveLoc, Player moveP
 }
 bool BoardHistory::makeBoardMoveTolerant(Board& board, Loc moveLoc, Player movePla, bool preventEncore) {
   // Allow either side to move during tolerant play, but still check that a player is specified
-  if(movePla != P_BLACK && movePla == presumedNextMovePla && movePla != P_WHITE)
+  if(movePla != P_BLACK && movePla != P_WHITE)
     return false;
   bool multiStoneSuicideLegal = true; // Tolerate suicide regardless of rules
   if(!isPassForKo(board, moveLoc, movePla) && !board.isLegalIgnoringKo(moveLoc,movePla,multiStoneSuicideLegal))
@@ -1123,10 +1123,15 @@ void BoardHistory::makeBoardMoveAssumeLegal(Board& board, Loc moveLoc, Player mo
   }
 
   //Handicap bonus score
-  if(movePla == P_WHITE && moveLoc != Board::PASS_LOC)
-    whiteHasMoved = true;
-  if(assumeMultipleStartingBlackMovesAreHandicap && !whiteHasMoved && movePla == P_BLACK && rules.whiteHandicapBonusRule != Rules::WHB_ZERO) {
+  //computeNumHandicapStones looks at moves up to and including the one right after white's first non-pass move
+  //(two white moves in a row mean it is not a handicap game), so keep recomputing through that move.
+  if(assumeMultipleStartingBlackMovesAreHandicap && !handicapBonusIsFinal && rules.whiteHandicapBonusRule != Rules::WHB_ZERO) {
     whiteHandicapBonusScore = (float)computeWhiteHandicapBonus();
+  }
+  if(moveHistory.size() >= 2) {
+    const Move& prevMove = moveHistory[moveHistory.size()-2];
+    if(prevMove.pla == P_WHITE && prevMove.loc != Board::PASS_LOC)
+      handicapBonusIsFinal = true;
   }
 
   //Phase transitions and game end

@@ -1481,6 +1481,78 @@ ooxooxo
       }
     }
   }
+
+  //V7 move history is cut at any move that violated the rules (e.g. a ko recapture accepted by tolerant play)
+  {
+    Board board = Board::parseBoard(9,9,R"%%(
+.xo......
+xo.o.....
+.xo......
+.........
+.........
+.........
+.........
+.........
+.........
+)%%");
+    Rules rules = Rules::parseRules("chinese");
+    BoardHistory hist(board,P_BLACK,rules,0,BoardHistoryModes(false,false));
+    const int nnXLen = 9;
+    const int nnYLen = 9;
+    const bool inputsUseNHWC = false;
+    float* rowBin = new float[NNInputs::NUM_FEATURES_SPATIAL_V7 * nnXLen * nnYLen];
+    float* rowGlobal = new float[NNInputs::NUM_FEATURES_GLOBAL_V7];
+    MiscNNInputParams nnInputParams;
+    nnInputParams.drawEquivalentWinsForWhite = 0.5;
+
+    auto historyChannelSum = [&](int channel) {
+      float sum = 0.0f;
+      for(int i = 0; i<nnXLen*nnYLen; i++)
+        sum += rowBin[channel * nnXLen * nnYLen + i];
+      return sum;
+    };
+    auto historyAt = [&](int channel, int x, int y) {
+      return rowBin[channel * nnXLen * nnYLen + y * nnXLen + x];
+    };
+
+    testAssert(hist.makeBoardMoveTolerant(board,Location::getLoc(6,6,9),P_BLACK));
+    testAssert(hist.makeBoardMoveTolerant(board,Location::getLoc(6,7,9),P_WHITE));
+    //Black captures the ko
+    testAssert(hist.isLegal(board,Location::getLoc(2,1,9),P_BLACK));
+    testAssert(hist.makeBoardMoveTolerant(board,Location::getLoc(2,1,9),P_BLACK));
+    //White immediately recaptures, which is illegal but accepted by tolerant play
+    testAssert(!hist.isLegal(board,Location::getLoc(1,1,9),P_WHITE));
+    testAssert(hist.makeBoardMoveTolerant(board,Location::getLoc(1,1,9),P_WHITE));
+
+    NNInputs::fillRowV7(board,hist,P_BLACK,nnInputParams,nnXLen,nnYLen,inputsUseNHWC,rowBin,rowGlobal);
+    for(int c = 9; c<=13; c++)
+      testAssert(historyChannelSum(c) == 0.0f);
+
+    testAssert(hist.makeBoardMoveTolerant(board,Location::getLoc(6,5,9),P_BLACK));
+    testAssert(hist.makeBoardMoveTolerant(board,Location::getLoc(5,6,9),P_WHITE));
+    NNInputs::fillRowV7(board,hist,P_BLACK,nnInputParams,nnXLen,nnYLen,inputsUseNHWC,rowBin,rowGlobal);
+    testAssert(historyAt(9,5,6) == 1.0f && historyChannelSum(9) == 1.0f);
+    testAssert(historyAt(10,6,5) == 1.0f && historyChannelSum(10) == 1.0f);
+    for(int c = 11; c<=13; c++)
+      testAssert(historyChannelSum(c) == 0.0f);
+
+    delete[] rowBin;
+    delete[] rowGlobal;
+  }
+
+  //Passing hacks cap the pass policy in every position, so they must change the nn cache hash even when
+  //a pass would not end the phase.
+  {
+    Board board(9,9);
+    Rules rules = Rules::parseRules("chinese");
+    BoardHistory hist(board,P_BLACK,rules,0,BoardHistoryModes(false,false));
+    hist.makeBoardMoveAssumeLegal(board,Location::getLoc(2,2,9),P_BLACK,NULL);
+    testAssert(!hist.passWouldEndPhase(board,P_WHITE));
+    MiscNNInputParams paramsOff;
+    MiscNNInputParams paramsOn;
+    paramsOn.enablePassingHacks = true;
+    testAssert(NNInputs::getHash(board,hist,P_WHITE,paramsOff) != NNInputs::getHash(board,hist,P_WHITE,paramsOn));
+  }
 }
 
 //==================================================================================================================

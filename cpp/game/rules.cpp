@@ -468,8 +468,8 @@ static Rules parseRulesHelper(const string& sOrig, bool allowKomi) {
         bool suc = Global::tryStringToFloat(s.substr(0,endIdx),komi);
         if(!suc)
           throw IOError("Could not parse rules: " + sOrig);
-        if(!std::isfinite(komi) || komi > 1e5 || komi < -1e5)
-          throw IOError("Could not parse rules: " + sOrig);
+        if(komi < Rules::MIN_USER_KOMI || komi > Rules::MAX_USER_KOMI || !Rules::komiIsIntOrHalfInt(komi))
+          throw IOError("Komi value is not a half-integer or is too extreme in rules: " + sOrig);
         rules.komi = komi;
         komiSpecified = true;
         s = s.substr(endIdx);

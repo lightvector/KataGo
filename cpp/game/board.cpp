@@ -1671,18 +1671,21 @@ bool Board::searchIsLadderCaptured(Loc loc, bool defenderFirst, vector<Loc>& buf
       return returnValue;
     }
 
-    //If we hit the stack limit, just consider it a failed ladder.
-    if(stackIdx >= stackSize-1) {
-      returnValue = true; returnedFromDeeper = true; stackIdx--; continue;
-    }
     //If we hit a total node count limit, then just assume it doesn't work.
+    //This must be checked before anything else that can return up a level, so that it triggers right after
+    //the move that used up the budget, when no move has been made yet at the current level.
     if(searchNodeCount >= MAX_LADDER_SEARCH_NODE_BUDGET) {
       stackIdx -= 1;
       while(stackIdx >= 0) {
         undo(records[stackIdx]);
         stackIdx -= 1;
       }
+      ko_loc = ko_loc_saved;
       return false;
+    }
+    //If we hit the stack limit, just consider it a failed ladder.
+    if(stackIdx >= stackSize-1) {
+      returnValue = true; returnedFromDeeper = true; stackIdx--; continue;
     }
 
     bool isDefender = (defenderFirst && (stackIdx % 2) == 0) || (!defenderFirst && (stackIdx % 2) == 1);
@@ -2608,6 +2611,8 @@ bool Location::tryOfString(const string& str, int x_size, int y_size, Loc& resul
     bool sucX = Global::tryStringToInt(pieces[0],x);
     bool sucY = Global::tryStringToInt(pieces[1],y);
     if(!sucX || !sucY)
+      return false;
+    if(x < 0 || y < 0 || x >= x_size || y >= y_size)
       return false;
     result = Location::getLoc(x,y,x_size);
     return true;
