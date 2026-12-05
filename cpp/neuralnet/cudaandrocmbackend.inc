@@ -1435,29 +1435,6 @@ struct ConvLayer {
     return workspaceBytes;
   }
 
-  // Whether applyAddNormAct runs: the 1x1 GEMM path in FP16 with the CK weights.
-  bool canApplyAddNormAct() const {
-    return use1x1Matmul && usingFP16 && matmulWeightOutMajorBuf.buf != nullptr;
-  }
-  // out += conv1x1(in), and normOut = act(out * scale + bias) * mask of the updated out, see
-  // rocmTokenGemmAddNormAct.
-  void applyAddNormAct(
-    CudaHandles* cudaHandles,
-    int batchSize,
-    const void* inputBuf,
-    void* outputBuf,
-    const void* maskBuf,
-    const void* scale,
-    const void* bias,
-    int activation,
-    void* normOutBuf
-  ) const {
-    testAssert(canApplyAddNormAct());
-    rocmTokenGemmAddNormAct(
-      cudaHandles, name, matmulWeightOutMajorBuf.buf, matmulWeightBuf.buf, outChannels, inChannels, inputBuf, outputBuf,
-      batchSize, matmulSpatialSize, maskBuf, scale, bias, activation, normOutBuf);
-  }
-
   void apply(
     CudaHandles* cudaHandles,
     ScratchBuffers* scratch,
@@ -4080,10 +4057,10 @@ struct TransformerFFNBlock {
       const bool foldGain = foldsPreLNGain(cudaHandles, desc, useFP16);
       if(foldGain) {
         // Each of the two [numChannels][ffnChannels] halves: input channel i scales by the gain.
-        for(size_t half = 0; half < 2; half++)
+        for(size_t part = 0; part < 2; part++)
           for(int i = 0; i < numChannels; i++)
             for(int o = 0; o < ffnChannels; o++)
-              packed[(half * numChannels + i) * ffnChannels + o] *= desc->preLN.weight[i];
+              packed[(part * numChannels + i) * ffnChannels + o] *= desc->preLN.weight[i];
       }
       ffnPackedWeights = mallocAndCopyToDeviceMaybeShared(
         name + ":ffnPacked",
