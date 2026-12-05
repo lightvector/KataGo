@@ -3142,12 +3142,13 @@ struct TransformerAttentionBlock {
 #endif
   }
 
-  // ROCm: with the combined QKV layout, preLN's gain is folded into the QKV weights, and preLN, where
-  // it still runs, normalizes with a unit gain: on exact boards the CK GEMM normalizes its input rows
-  // itself (RocmCkGemmEpilogueParams::rmsNormInput), replacing the RMSNorm kernel.
+  // ROCm with the CK GEMM kernels and the combined QKV layout: preLN's gain is folded into the QKV
+  // weights, and preLN, where it still runs, normalizes with a unit gain. Then on exact boards the CK
+  // GEMM can normalize its input rows itself (RocmCkGemmEpilogueParams::rmsRowSumSq), replacing the
+  // RMSNorm kernel. Without the CK kernels the fold would gain nothing, so the weights stay as they are.
   static bool foldsPreLNGain(CudaHandles* cudaHandles, const TransformerAttentionDesc* desc, bool useFP16) {
 #ifdef KATAGO_GPU_HIP
-    return shouldCombineQKV(cudaHandles, desc, useFP16);
+    return cudaHandles->ckGemmEnabled && shouldCombineQKV(cudaHandles, desc, useFP16);
 #else
     (void)cudaHandles; (void)desc; (void)useFP16;
     return false;
@@ -3969,7 +3970,7 @@ struct TransformerFFNBlock {
 
   // ROCm: whether ffnSwiGLUWeights exist. Then preLN's gain is folded into the linear1 and gate
   // weights, and preLN, where it still runs, normalizes with a unit gain: on exact boards the CK
-  // GEMM normalizes its input rows itself (RocmCkGemmEpilogueParams::rmsNormInput), replacing the
+  // GEMM normalizes its input rows itself (RocmCkGemmEpilogueParams::rmsRowSumSq), replacing the
   // RMSNorm kernel.
   static bool foldsPreLNGain(CudaHandles* cudaHandles, const TransformerFFNDesc* desc, bool useFP16) {
 #if defined(KATAGO_GPU_HIP) && !defined(DEBUG_INTERMEDIATE_VALUES)
