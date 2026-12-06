@@ -42,7 +42,7 @@ As also mentioned in the instructions below but repeated here for visibility, if
       * `git clone https://github.com/lightvector/KataGo.git`
    * Compile using CMake and make in the cpp directory:
       * `cd KataGo/cpp`
-      * `cmake . -DUSE_BACKEND=OPENCL` or `cmake . -DUSE_BACKEND=CUDA` or `cmake . -DUSE_BACKEND=TENSORRT` or `cmake . -DUSE_BACKEND=EIGEN` or `cmake . -DUSE_BACKEND=ROCM` depending on which backend you want.
+      * `cmake . -DUSE_BACKEND=OPENCL` or `cmake . -DUSE_BACKEND=CUDA` or `cmake . -DUSE_BACKEND=TENSORRT` or `cmake . -DUSE_BACKEND=EIGEN` or `cmake . -DUSE_BACKEND=ROCM` or `cmake . -DUSE_BACKEND=PJRT` depending on which backend you want.
          * Specify also `-DUSE_TCMALLOC=1` if using TCMalloc.
          * Compiling will also call git commands to embed the git hash into the compiled executable, specify also `-DNO_GIT_REVISION=1` to disable it if this is causing issues for you.
          * Specify `-DUSE_AVX2=1` to also compile Eigen with AVX2 and FMA support, which will make it incompatible with old CPUs but much faster. (If you want to go further, you can also add `-DCMAKE_CXX_FLAGS='-march=native'` which will specialize to precisely your machine's CPU, but the exe might not run on other machines at all).
@@ -295,3 +295,27 @@ Set `onnxProvider` in your config to choose the execution provider:
 
 ### Working with .onnx files
 This backend and the TensorRT backend can also write out the ONNX graph they build (`katago dumponnx`) and load a `.onnx` file as a model in place of the `.bin.gz`, including one produced by other tooling. See **[ONNX_Model_Files.md](docs/ONNX_Model_Files.md)** for the commands and the model file format.
+
+## PJRT backend (Linux, TPU / XLA)
+The `PJRT` backend translates KataGo models directly into StableHLO MLIR in C++ and executes them through a dynamically loaded [OpenXLA PJRT](https://openxla.org/xla/pjrt_integration) C API plugin (primarily `libtpu.so` on Google Cloud TPUs such as TPU v5e / v6e). No XLA, JAX, or Python build-time dependencies are required.
+
+### Requirements
+   * Linux with CMake >= 3.18.2, a C++17 compiler, zlib (`zlib1g-dev`), libzip (`libzip-dev`), and Protobuf (`libprotobuf-dev`, `protobuf-compiler`).
+   * At runtime, a PJRT C API plugin shared library such as `libtpu.so` (preinstalled on Google Colab TPU runtimes and Cloud TPU VMs, or installed via `pip install libtpu`).
+   * For distributed training (`-DBUILD_DISTRIBUTED=1`), OpenSSL (`libssl-dev`) is also required.
+
+### Compile
+   ```
+   cd KataGo/cpp
+   mkdir build && cd build
+   cmake .. -DUSE_BACKEND=PJRT -DCMAKE_BUILD_TYPE=Release
+   make -j$(nproc)
+   ```
+   Protobuf is linked statically and hidden (`-Wl,--exclude-libs,libprotobuf.a`) by default so it cannot conflict with symbols inside `libtpu.so`.
+
+### Runtime & Tuning Notes
+   * KataGo auto-discovers `libtpu.so` from `pjrtPluginPath`, `KATAGO_PJRT_PLUGIN` / `PJRT_PLUGIN_PATH`, active virtual/conda environments, `~/.local/lib`, and `/usr/local/lib/python3.*/dist-packages/libtpu/`.
+   * Compiled XLA executables are cached on disk under `<homeDataDir>/pjrtcache` (override with `pjrtCacheDir` or `KATAGO_PJRT_CACHE_DIR`, or set to `none` to disable).
+   * PJRT uses a fixed compiled batch size (`FixedShape`). Choose `nnMaxBatchSize` as a multiple of 8 (e.g. `128` for batched analysis or deep search; `8` with `pjrtCollapseMatMul2D = true` for low-latency single-game GTP). When running `katago benchmark`, pass explicit `-t` values such as `-t 16` or `-t 256` to avoid recompiling every intermediate batch size.
+   * Default precision (`pjrtUseFP16 = auto`) uses native TPU BF16 mixed precision with FP32 reductions, softmax, masks, and attention scores. Set `pjrtUseFP16 = false` (or `useFP16 = false`) for full FP32 (`HIGHEST`) reference verification (e.g., `./runnnreferencetest.sh 2 "useFP16=false"`).
+   * Like TensorRT and ONNX, this backend supports `katago dumponnx` and loading `.onnx` / `.onnx.gz` model files (see **[ONNX_Model_Files.md](docs/ONNX_Model_Files.md)**).

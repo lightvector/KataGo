@@ -44,6 +44,7 @@ std::vector<std::string> Setup::getBackendPrefixes() {
   prefixes.push_back("rocm");
   prefixes.push_back("eigen");
   prefixes.push_back("onnx");
+  prefixes.push_back("pjrt");
   prefixes.push_back("dummybackend");
   return prefixes;
 }
@@ -119,6 +120,8 @@ vector<NNEvaluator*> Setup::initializeNNEvaluators(
   string backendPrefix = "eigen";
   #elif defined(USE_ONNX_BACKEND)
   string backendPrefix = "onnx";
+  #elif defined(USE_PJRT_BACKEND)
+  string backendPrefix = "pjrt";
   #else
   string backendPrefix = "dummybackend";
   #endif
@@ -186,7 +189,7 @@ vector<NNEvaluator*> Setup::initializeNNEvaluators(
     //ROCm defaults to NHWC inputs like CUDA: its compute layout is NHWC in the default FP16 path
     //(transformers always, convnets on the archs where NHWC is faster), and unlike cuDNN, MIOpen
     //cannot consume mismatched input/compute layouts for free - it costs a device transpose.
-    bool inputsUseNHWC = backendPrefix == "opencl" || backendPrefix == "trt" || backendPrefix == "metal" || backendPrefix == "onnx" ? false : true;
+    bool inputsUseNHWC = backendPrefix == "opencl" || backendPrefix == "trt" || backendPrefix == "metal" || backendPrefix == "onnx" || backendPrefix == "pjrt" ? false : true;
     if(cfg.contains(backendPrefix+"InputsUseNHWC"+idxStr))
       inputsUseNHWC = cfg.getBool(backendPrefix+"InputsUseNHWC"+idxStr);
     else if(cfg.contains("inputsUseNHWC"+idxStr))

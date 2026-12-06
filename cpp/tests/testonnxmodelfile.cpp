@@ -4,7 +4,7 @@
 // in builds with a backend that consumes ONNX graphs. See docs/ONNX_Model_Files.md for the file
 // format these tests exercise.
 
-#if defined(USE_TENSORRT_BACKEND) || defined(USE_ONNX_BACKEND)
+#if defined(USE_TENSORRT_BACKEND) || defined(USE_ONNX_BACKEND) || defined(USE_PJRT_BACKEND)
 
 #include <fstream>
 #include <functional>
