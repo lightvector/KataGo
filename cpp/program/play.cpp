@@ -1821,7 +1821,10 @@ FinishedGameData* Play::runGame(
       //of the second encore phase if we're going into the second.
       int encorePhase = gameRand.nextInt(1,2);
       board.clearSimpleKoLoc();
+      //Keep counting turns from the moves played so far, which clear() would otherwise reset.
+      int64_t turnNumberBeforeClear = hist.getCurrentTurnNumber();
       hist.clear(board,pla,hist.rules,encorePhase);
+      hist.setInitialTurnNumber(turnNumberBeforeClear);
 
       gameData->mode = FinishedGameData::MODE_CLEANUP_TRAINING;
       gameData->beganInEncorePhase = encorePhase;
@@ -2465,6 +2468,8 @@ static void replayGameUpToMove(const FinishedGameData* finishedGameData, int mov
     hist.clear(board,pla,rules,0);
   else
     hist.clear(board,pla,rules,finishedGameData->startHist.initialEncorePhase);
+  //clear() resets the turn number, but the replay continues the original game, which may have started mid-game.
+  hist.setInitialTurnNumber(finishedGameData->startHist.initialTurnNumber);
 
   //Make sure it's prior to the last move
   if(finishedGameData->endHist.moveHistory.size() <= 0)

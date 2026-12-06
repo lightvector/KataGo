@@ -550,7 +550,7 @@ After the first cleanup phase ends, the second cleanup phase begins immediately 
 After the second cleanup phase ends, the game ends and is scored as follows:
 <ul>
 
-<li class="selfPlayOpts selfPlayOptsEnabled"><span class="condition">(if SelfPlayOpts is Enabled)</span>: Before scoring, for each color, empty all points of that color within pass-alive-territory of the opposing color. Points emptied this way also add to the total number of captures of that point's color.</li>
+<li class="selfPlayOpts selfPlayOptsEnabled"><span class="condition">(if SelfPlayOpts is Enabled)</span>: Before scoring, for each color, empty all points of that color within pass-alive-territory of the opposing color. Points emptied this way also add to the total number of captures of that point's color.<span class="taxRule taxSeki taxAll"><a href="#note13" id="ref13">[13]</a></span></li>
 
 <li class="taxRule taxNone"><span class="condition">(if TaxRule is None)</span>: A player's score is the sum of:
 <ul>
@@ -727,6 +727,14 @@ The condition excluding empty points adjacent to regions in atari handles sekis 
 <br/><br/>
 Note that within an empty region bordered by only one color, any region in atari adjacent to a point of it is necessarily a region of that same color, so this condition never disqualifies territory due to dead opposing stones in atari (such as throw-ins). <span class="selfPlayOpts selfPlayOptsEnabled">Under SelfPlayOpts, territory containing or bordering dead opposing stones can additionally count via the pass-alive-territory condition, without requiring those stones to be captured, since pass-alive territory is unconditionally safe - this matches how KataGo's implementation scores such positions as-is.</span>
 (<a href="#ref12">Back</a>)</span></span></span>
+
+<span class="scoringTerritory"><span class="selfPlayOpts selfPlayOptsEnabled"><span class="note taxSeki taxAll">
+<span><hr></span>
+<span id="note13">[13]
+Due to an old but benign bug, KataGo's implementation with TaxRule Seki or All differs slightly from this step. It determines the independent-life-regions as if all such points were empty, but then only empties those such points that are within an independent-life-region of the opposing color. The other such points, such as dead stones within a pass-alive-territory whose region still touches a dame, remain points of their color and count for that color.
+<br/><br/>
+This does not change the result under correct cleanup play. Such stones can essentially always be captured by the player whose pass-alive-territory contains them, barring exotic repetition cycles inside the territory, or the dame can be generally filled by connecting them to the pass-alive group, and moves during the second cleanup phase cost nothing. The effect is that KataGo may need to spend some extra moves during the second cleanup phase capturing them or filling dame.
+(<a href="#ref13">Back</a>)</span></span></span></span>
 
 </div>
 
