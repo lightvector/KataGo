@@ -216,6 +216,19 @@ bool SelfplayManager::hasModel(const std::string& modelName) const {
   return false;
 }
 
+bool SelfplayManager::makeLatestIfLoaded(const std::string& modelName) {
+  std::lock_guard<std::mutex> lock(managerMutex);
+  for(size_t i = 0; i<modelDatas.size(); i++) {
+    if(modelDatas[i]->modelName == modelName) {
+      ModelData* foundData = modelDatas[i];
+      modelDatas.erase(modelDatas.begin()+i);
+      modelDatas.push_back(foundData);
+      maybeAutoCleanupAlreadyLocked();
+      return true;
+    }
+  }
+  return false;
+}
 
 NNEvaluator* SelfplayManager::acquireModelAlreadyLocked(ModelData* foundData) {
   foundData->acquireCount += 1;

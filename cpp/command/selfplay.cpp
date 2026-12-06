@@ -158,6 +158,13 @@ int MainCmds::selfplay(const vector<string>& args) {
       return false;
     }
 
+    //An older model can become the newest file again, such as when the newest model is removed. If it is still
+    //loaded because games are still using it, switch back to it rather than loading it a second time.
+    if(manager->makeLatestIfLoaded(modelName)) {
+      logger.write("Switching back to already-loaded neural net " + modelName);
+      return true;
+    }
+
     logger.write("Found new neural net " + modelName);
 
     const int expectedConcurrentEvals = cfg.getInt("numSearchThreads") * numGameThreads;
