@@ -1816,6 +1816,85 @@ MoveNum: 1 HASH: 6D3FECD79FBE0D23D46B38EFCF8EAB6D
     cout << "Sgf tolerateIllegalMoves tests passed" << endl;
   }
 
+  {
+    //Passes marked with a single triangle and "Pass for ko" in the comment record the marked location, case-insensitively.
+    //Other marks on passes are ignored.
+    std::unique_ptr<CompactSgf> sgf = CompactSgf::parse(
+      "(;FF[4]GM[1]SZ[9];B[cc];W[]TR[dd]C[Pass for ko 0.50 0.50 0.00 0.0 v=100];B[]TR[ee]C[some PASS FOR KO text]"
+      ";W[]TR[dd]C[just a comment];B[]TR[dd][ee]C[Pass for ko];W[]TR[dd];B[]C[Pass for ko];W[]TR[zz]C[Pass for ko])"
+    );
+    testAssert(sgf->moves.size() == 8 && sgf->passForKoLocs.size() == 8);
+    testAssert(sgf->moves[0].loc == Location::getLoc(2,2,9) && sgf->passForKoLocs[0] == Board::NULL_LOC);
+    testAssert(sgf->moves[1].loc == Board::PASS_LOC && sgf->passForKoLocs[1] == Location::getLoc(3,3,9));
+    testAssert(sgf->moves[2].loc == Board::PASS_LOC && sgf->passForKoLocs[2] == Location::getLoc(4,4,9));
+    for(int i = 3; i<8; i++)
+      testAssert(sgf->moves[i].loc == Board::PASS_LOC && sgf->passForKoLocs[i] == Board::NULL_LOC);
+
+    //A marked location that is not a legal pass for ko in the replayed position is replayed as a pass, not as a stone.
+    sgf = CompactSgf::parse("(;FF[4]GM[1]SZ[9]RU[Japanese]KM[6.5];B[cc];W[]TR[ee]C[Pass for ko];B[dd])");
+    Board board;
+    Player nextPla;
+    BoardHistory hist;
+    sgf->setupBoardAndHistTolerant(sgf->getRulesOrFail(),board,nextPla,hist,sgf->moves.size(),false,BoardHistoryModes());
+    testAssert(hist.moveHistory.size() == 3);
+    testAssert(hist.moveHistory[1].loc == Board::PASS_LOC);
+    testAssert(board.colors[Location::getLoc(4,4,9)] == C_EMPTY);
+  }
+
+  {
+    //A real pass for ko in the cleanup phase round-trips through writing and reading an SGF.
+    Board board = Board::parseBoard(5,5,R"%%(
+.xo..
+xo.o.
+.xo..
+.....
+.....
+)%%");
+    Rules rules = Rules::parseRules("japanese");
+    BoardHistory hist(board,P_BLACK,rules,0,BoardHistoryModes());
+    Loc koCapture = Location::getLoc(2,1,5);
+    Loc koRecapture = Location::getLoc(1,1,5);
+    hist.makeBoardMoveAssumeLegal(board,Board::PASS_LOC,P_BLACK,NULL);
+    hist.makeBoardMoveAssumeLegal(board,Board::PASS_LOC,P_WHITE,NULL);
+    testAssert(hist.encorePhase == 1);
+    testAssert(hist.isLegal(board,koCapture,P_BLACK));
+    hist.makeBoardMoveAssumeLegal(board,koCapture,P_BLACK,NULL);
+    testAssert(hist.isPassForKo(board,koRecapture,P_WHITE));
+    hist.makeBoardMoveAssumeLegal(board,koRecapture,P_WHITE,NULL);
+    hist.makeBoardMoveAssumeLegal(board,Board::PASS_LOC,P_BLACK,NULL);
+
+    ostringstream sgfOut;
+    WriteSgf::writeSgf(sgfOut,"foo","bar",hist,NULL,false,false);
+    std::unique_ptr<CompactSgf> sgf = CompactSgf::parse(sgfOut.str());
+    testAssert(sgf->moves.size() == 5);
+    testAssert(sgf->moves[3].loc == Board::PASS_LOC && sgf->passForKoLocs[3] == koRecapture);
+
+    Board board2;
+    Player nextPla2;
+    BoardHistory hist2;
+    sgf->setupBoardAndHistTolerant(sgf->getRulesOrFail(),board2,nextPla2,hist2,sgf->moves.size(),false,BoardHistoryModes());
+    testAssert(hist2.moveHistory.size() == hist.moveHistory.size());
+    for(size_t i = 0; i<hist.moveHistory.size(); i++)
+      testAssert(hist2.moveHistory[i].loc == hist.moveHistory[i].loc && hist2.moveHistory[i].pla == hist.moveHistory[i].pla);
+    testAssert(board2.pos_hash == board.pos_hash);
+    testAssert(hist2.encorePhase == hist.encorePhase);
+  }
+
+  {
+    //A game that self-play started directly in a cleanup phase replays starting in that phase.
+    std::unique_ptr<CompactSgf> sgf = CompactSgf::parse(
+      "(;FF[4]GM[1]SZ[5]RU[Japanese]KM[0.5]AB[ba][ab][bc]AW[ca][bb][db][cc]C[startTurnIdx=0,gtype=cleanuptraining,beganInEncorePhase=2];B[cb])"
+    );
+    Board board;
+    Player nextPla;
+    BoardHistory hist;
+    sgf->setupInitialBoardAndHist(sgf->getRulesOrFail(),board,nextPla,hist,BoardHistoryModes());
+    testAssert(hist.encorePhase == 2 && hist.initialEncorePhase == 2);
+    sgf->setupInitialBoardAndHist(Rules::parseRules("chinese"),board,nextPla,hist,BoardHistoryModes());
+    testAssert(hist.encorePhase == 0);
+    cout << "Sgf pass for ko and cleanup phase tests passed" << endl;
+  }
+
 }
 
 

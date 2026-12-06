@@ -36,7 +36,9 @@ struct SgfNode {
 
   bool hasPlacements() const;
   void accumPlacements(std::vector<Move>& moves, int xSize, int ySize) const;
-  void accumMoves(std::vector<Move>& moves, int xSize, int ySize) const;
+  //If passForKoLocs is provided, it is extended in parallel with moves: the location marked on a pass written the way
+  //KataGo writes a pass for ko in the cleanup phases, or Board::NULL_LOC for every other move.
+  void accumMoves(std::vector<Move>& moves, int xSize, int ySize, std::vector<Loc>* passForKoLocs = nullptr) const;
 
   Color getPLSpecifiedColor() const;
   Rules getRulesFromRUTagOrFail() const;
@@ -89,7 +91,7 @@ struct Sgf {
   void addRootProperty(const std::string& key, const std::string& value);
 
   void getPlacements(std::vector<Move>& moves, int xSize, int ySize) const;
-  void getMoves(std::vector<Move>& moves, int xSize, int ySize) const;
+  void getMoves(std::vector<Move>& moves, int xSize, int ySize, std::vector<Loc>* passForKoLocs = nullptr) const;
 
   template<typename T>
   T traverse(
@@ -209,7 +211,7 @@ struct Sgf {
   static std::set<Hash128> readExcludes(const std::vector<std::string>& files);
 
   private:
-  void getMovesHelper(std::vector<Move>& moves, int xSize, int ySize) const;
+  void getMovesHelper(std::vector<Move>& moves, int xSize, int ySize, std::vector<Loc>* passForKoLocs) const;
 
 
   void iterAllPositionsHelper(
@@ -248,6 +250,10 @@ struct CompactSgf {
   SgfNode rootNode;
   std::vector<Move> placements;
   std::vector<Move> moves;
+  //Parallel to moves. For a pass marked as a pass for ko, the marked location, else Board::NULL_LOC.
+  //The setup and playMoves functions below replay such a pass as a move at that location, which is how BoardHistory
+  //represents a pass for ko, but only if it is a legal pass for ko in the replayed position.
+  std::vector<Loc> passForKoLocs;
   int xSize;
   int ySize;
   int64_t depth;
@@ -270,7 +276,12 @@ struct CompactSgf {
   Rules getRulesOrFailAllowUnspecified(const Rules& defaultRules) const;
   Rules getRulesOrWarn(const Rules& defaultRules, const std::function<void(const std::string& msg)>& f) const;
 
+  //Starts in the cleanup phase recorded by "beganInEncorePhase" in the root comment, if any and if the rules use territory
+  //scoring. Prisoners captured before the recorded start position are not in the SGF, so territory scores of games
+  //that start mid-game can differ from the original game's result.
   void setupInitialBoardAndHist(const Rules& initialRules, Board& board, Player& nextPla, BoardHistory& hist, const BoardHistoryModes& modes) const;
+  //Returns the location to play for moves[turnIdx] in the given position, resolving marked passes for ko.
+  Loc getReplayLoc(const Board& board, const BoardHistory& hist, int64_t turnIdx) const;
   void playMovesAssumeLegal(Board& board, Player& nextPla, BoardHistory& hist, int64_t turnIdx) const;
   void setupBoardAndHistAssumeLegal(const Rules& initialRules, Board& board, Player& nextPla, BoardHistory& hist, int64_t turnIdx, const BoardHistoryModes& modes) const;
   //These throw a StringError upon illegal move.
