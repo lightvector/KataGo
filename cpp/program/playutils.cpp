@@ -505,7 +505,7 @@ static double getNaiveEvenKomiHelper(
     lastShift = shift;
 
     //If the score and winrate would like to move in opposite directions, quit immediately.
-    if((shift > 0 && winLoss > 0) || (shift < 0 && lead < 0))
+    if((shift > 0 && winLoss > 0) || (shift < 0 && winLoss < 0))
       break;
 
     // cout << "Shifting by " << shift << endl;
