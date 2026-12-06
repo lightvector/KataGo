@@ -5,6 +5,7 @@
 #include "../core/mainargs.h"
 #include "../core/test.h"
 #include "../command/commandline.h"
+#include "../program/setup.h"
 
 #include "../distributed/client.h"
 
@@ -456,6 +457,80 @@ void Tests::runConfigTests(const vector<string>& args) {
                          "(data/analysis_example.cfg and data/test2.cfg)");
 
     cout << "Config overriding from command line OK\n";
+  }
+
+  //Loading models for several config indices, such as the bots of a match.
+  {
+    Logger logger(nullptr,false,false);
+    Rand seedRand("testconfig");
+    //Indices 0 and 2 share a model file, index 3 is unused.
+    const vector<string> files = {"modelA", "modelB", "modelA", ""};
+    auto load = [&](ConfigParser& c) {
+      return Setup::initializeNNEvaluators(
+        files, files, {}, c, logger, seedRand, 1, 19, 19,
+        Setup::MaxBatchSizeRequest::fromConcurrency(), false, false, Setup::SETUP_FOR_OTHER
+      );
+    };
+    const std::map<string,string> baseKvs = {
+      {"debugSkipNeuralNet","true"}, {"nnCacheSizePowerOfTwo","10"}, {"nnMutexPoolSizePowerOfTwo","4"}
+    };
+    auto withKvs = [&](const std::map<string,string>& kvs) {
+      std::map<string,string> all = baseKvs;
+      for(const auto& kv: kvs)
+        all[kv.first] = kv.second;
+      return all;
+    };
+
+    {
+      ConfigParser cfg(withKvs({
+        {"maxBoardSizeForNNBuffer0","13"}, {"maxBoardSizeForNNBuffer1","9"}, {"maxBoardSizeForNNBuffer2","13"}, {"maxBoardSizeForNNBuffer3","7"}
+      }));
+      Setup::LoadedNNEvaluators nnEvals = load(cfg);
+      testAssert(nnEvals.distinct.size() == 2);
+      testAssert(nnEvals.byIdx.size() == 4);
+      testAssert(nnEvals.byIdx[0] == nnEvals.distinct[0]);
+      testAssert(nnEvals.byIdx[1] == nnEvals.distinct[1]);
+      testAssert(nnEvals.byIdx[2] == nnEvals.distinct[0]);
+      testAssert(nnEvals.byIdx[3] == NULL);
+      testAssert(nnEvals.distinct[0]->getNNXLen() == 13);
+      testAssert(nnEvals.distinct[1]->getNNXLen() == 9);
+      testAssert(cfg.unusedKeys().size() == 0);
+      for(NNEvaluator* nnEval: nnEvals.distinct)
+        delete nnEval;
+    }
+
+    auto throwsError = [&](const std::map<string,string>& kvs) {
+      ConfigParser cfg(withKvs(kvs));
+      try {
+        Setup::LoadedNNEvaluators nnEvals = load(cfg);
+        for(NNEvaluator* nnEval: nnEvals.distinct)
+          delete nnEval;
+      }
+      catch(const StringError&) {
+        return true;
+      }
+      return false;
+    };
+    //A lower-priority key that is overridden is not checked or read, so it is still reported as unused.
+    {
+      ConfigParser cfg(withKvs({
+        {"deviceToUseModel0","0"}, {"deviceToUseModel1","0"}, {"deviceToUseModel2","0"}, {"gpuToUseModel0","0"}
+      }));
+      Setup::LoadedNNEvaluators nnEvals = load(cfg);
+      testAssert(cfg.unusedKeys() == vector<string>({"gpuToUseModel0"}));
+      for(NNEvaluator* nnEval: nnEvals.distinct)
+        delete nnEval;
+    }
+
+    //Set for some used indices but not all
+    testAssert(throwsError({{"nnRandSeed0","a"}, {"nnRandSeed1","b"}}));
+    testAssert(throwsError({{"gpuToUseModel0Thread0","0"}, {"gpuToUseModel1Thread0","0"}}));
+    //Different values for indices sharing a model file
+    testAssert(throwsError({{"nnRandSeed0","a"}, {"nnRandSeed1","b"}, {"nnRandSeed2","c"}}));
+    testAssert(!throwsError({{"nnRandSeed0","a"}, {"nnRandSeed1","b"}, {"nnRandSeed2","a"}}));
+    //Not set for the unused index is fine
+    testAssert(!throwsError({{"useFP16-0","false"}, {"useFP16-1","true"}, {"useFP16-2","false"}}));
+    cout << "Config per-model keys for multiple models OK\n";
   }
 }
 

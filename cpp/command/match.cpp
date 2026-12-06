@@ -150,29 +150,6 @@ int MainCmds::match(const vector<string>& args) {
     botIsUsed[pair.second] = true;
   }
 
-  //Dedup and load each necessary model exactly once
-  vector<string> nnModelFiles;
-  vector<int> whichNNModel(numBots);
-  for(int i = 0; i<numBots; i++) {
-    if(!botIsUsed[i])
-      continue;
-
-    const string& desiredFile = nnModelFilesByBot[i];
-    int alreadyFoundIdx = -1;
-    for(int j = 0; j<nnModelFiles.size(); j++) {
-      if(nnModelFiles[j] == desiredFile) {
-        alreadyFoundIdx = j;
-        break;
-      }
-    }
-    if(alreadyFoundIdx != -1)
-      whichNNModel[i] = alreadyFoundIdx;
-    else {
-      whichNNModel[i] = (int)nnModelFiles.size();
-      nnModelFiles.push_back(desiredFile);
-    }
-  }
-
   //Load match runner settings
   int numGameThreads = cfg.getInt("numGameThreads",1,16384);
   const string gameSeedBase = Global::uint64ToHexString(seedRand.nextUInt64());
@@ -199,17 +176,22 @@ int MainCmds::match(const vector<string>& args) {
 
   //Initialize neural net inference engine globals, and load models
   Setup::initializeSession(cfg);
-  const vector<string>& nnModelNames = nnModelFiles;
+  //Bots that play no games get an empty model file so that their model is not loaded.
+  vector<string> nnModelFilesForUsedBots(numBots);
+  for(int i = 0; i<numBots; i++) {
+    if(botIsUsed[i])
+      nnModelFilesForUsedBots[i] = nnModelFilesByBot[i];
+  }
   const bool defaultRequireExactNNLen = minBoardXSizeUsed == maxBoardXSizeUsed && minBoardYSizeUsed == maxBoardYSizeUsed;
   const bool disableFP16 = false;
   const vector<string> expectedSha256s;
-  vector<NNEvaluator*> nnEvals = Setup::initializeNNEvaluators(
-    nnModelNames,nnModelFiles,expectedSha256s,cfg,logger,seedRand,expectedConcurrentEvals,
+  Setup::LoadedNNEvaluators nnEvals = Setup::initializeNNEvaluators(
+    nnModelFilesForUsedBots,nnModelFilesForUsedBots,expectedSha256s,cfg,logger,seedRand,expectedConcurrentEvals,
     maxBoardXSizeUsed,maxBoardYSizeUsed,Setup::MaxBatchSizeRequest::requireFromConfig(),defaultRequireExactNNLen,disableFP16,
     Setup::SETUP_FOR_MATCH
   );
   logger.write("Loaded neural net");
-  for(const NNEvaluator* nnEval: nnEvals) {
+  for(const NNEvaluator* nnEval: nnEvals.distinct) {
     if(nnEval->getNNXLen() < maxBoardXSizeUsed || nnEval->getNNYLen() < maxBoardYSizeUsed)
       throw StringError(
         "Neural net buffer size " + Global::intToString(nnEval->getNNXLen()) + "x" + Global::intToString(nnEval->getNNYLen()) +
@@ -219,12 +201,7 @@ int MainCmds::match(const vector<string>& args) {
       );
   }
 
-  vector<NNEvaluator*> nnEvalsByBot(numBots);
-  for(int i = 0; i<numBots; i++) {
-    if(!botIsUsed[i])
-      continue;
-    nnEvalsByBot[i] = nnEvals[whichNNModel[i]];
-  }
+  vector<NNEvaluator*> nnEvalsByBot = nnEvals.byIdx;
 
   std::vector<std::unique_ptr<PatternBonusTable>> patternBonusTables = Setup::loadAvoidSgfPatternBonusTables(cfg,logger);
   testAssert(patternBonusTables.size() == numBots);
@@ -358,13 +335,13 @@ int MainCmds::match(const vector<string>& args) {
   delete gameRunner;
 
   nnEvalsByBot.clear();
-  for(int i = 0; i<nnEvals.size(); i++) {
-    if(nnEvals[i] != NULL) {
-      logger.write(nnEvals[i]->getModelFileName());
-      logger.write("NN rows: " + Global::int64ToString(nnEvals[i]->numRowsProcessed()));
-      logger.write("NN batches: " + Global::int64ToString(nnEvals[i]->numBatchesProcessed()));
-      logger.write("NN avg batch size: " + Global::doubleToString(nnEvals[i]->averageProcessedBatchSize()));
-      delete nnEvals[i];
+  for(int i = 0; i<nnEvals.distinct.size(); i++) {
+    if(nnEvals.distinct[i] != NULL) {
+      logger.write(nnEvals.distinct[i]->getModelFileName());
+      logger.write("NN rows: " + Global::int64ToString(nnEvals.distinct[i]->numRowsProcessed()));
+      logger.write("NN batches: " + Global::int64ToString(nnEvals.distinct[i]->numBatchesProcessed()));
+      logger.write("NN avg batch size: " + Global::doubleToString(nnEvals.distinct[i]->averageProcessedBatchSize()));
+      delete nnEvals.distinct[i];
     }
   }
   NeuralNet::globalCleanup();
