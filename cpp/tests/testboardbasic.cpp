@@ -309,6 +309,28 @@ BC50 BC50 x 52 y 20
     testAssert(!Location::tryOfString("(5000,5000)",19,19,loc));
   }
 
+  //============================================================================
+  {
+    //checkConsistency rejects a simple ko point on an occupied location
+    Board board = Board::parseBoard(5,5,R"%%(
+xx...
+x....
+.....
+.....
+.....
+)%%");
+    board.checkConsistency();
+    board.setSimpleKoLoc(Location::getLoc(0,0,5));
+    bool threw = false;
+    try {
+      board.checkConsistency();
+    }
+    catch(const StringError&) {
+      threw = true;
+    }
+    testAssert(threw);
+  }
+
 
   //============================================================================
   {
@@ -2337,10 +2359,12 @@ void Tests::runBoardStressTest() {
             testAssert(board.isLegal(loc,pla,multiStoneSuicideLegal[i]));
             testAssert(multiStoneSuicideLegal[i]);
             testAssert(!copy.wouldBeCapture(loc,pla));
+            testAssert(copy.getPosHashAfterMove(loc,pla) == board.pos_hash);
             suicideCount++;
           }
           else {
             testAssert(board.colors[loc] == pla);
+            testAssert(copy.getPosHashAfterMove(loc,pla) == board.pos_hash);
             testAssert(board.getNumLiberties(loc) == copy.getNumLibertiesAfterPlay(loc,pla,1000));
             testAssert(std::min(2,board.getNumLiberties(loc)) == copy.getNumLibertiesAfterPlay(loc,pla,2));
             testAssert(std::min(4,board.getNumLiberties(loc)) == copy.getNumLibertiesAfterPlay(loc,pla,4));

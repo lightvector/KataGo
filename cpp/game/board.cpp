@@ -2410,6 +2410,11 @@ void Board::checkConsistency() const {
       if(colors[loc] == C_BLACK || colors[loc] == C_WHITE) {
         if(!chainLocChecked[loc])
           checkChainConsistency(loc);
+        for(int i = 0; i<4; i++) {
+          Loc adj = loc + adj_offsets[i];
+          if(colors[adj] == colors[loc] && chain_head[adj] != chain_head[loc])
+            throw StringError(errLabel + "Adjacent stones of the same color are in different chains");
+        }
         // if(empty_list.contains(loc))
         //   throw StringError(errLabel + "Empty list contains filled location");
 
@@ -2446,6 +2451,8 @@ void Board::checkConsistency() const {
     int y = Location::getY(ko_loc,x_size);
     if(x < 0 || x >= x_size || y < 0 || y >= y_size)
       throw StringError(errLabel + "Invalid simple ko loc");
+    if(colors[ko_loc] != C_EMPTY)
+      throw StringError(errLabel + "Simple ko loc is not empty");
     if(getNumImmediateLiberties(ko_loc) != 0)
       throw StringError(errLabel + "Simple ko loc has immediate liberties");
   }

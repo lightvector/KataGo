@@ -1055,6 +1055,7 @@ void NNInputs::fillRowV3(
 
   //Hide history from the net if a pass would end things and we're behaving as if a pass won't.
   //Or if the game is in fact over right now!
+  //This input version ignores nnInputParams.maxHistory, so ignorePreRootHistory and ignoreAllHistory have no effect.
   bool hideHistory =
     hist.isGameFinished ||
     hist.isPastNormalPhaseEnd ||
@@ -1405,6 +1406,7 @@ void NNInputs::fillRowV4(
 
   //Hide history from the net if a pass would end things and we're behaving as if a pass won't.
   //Or if the game is in fact over right now!
+  //This input version ignores nnInputParams.maxHistory, so ignorePreRootHistory and ignoreAllHistory have no effect.
   bool hideHistory =
     hist.isGameFinished ||
     hist.isPastNormalPhaseEnd ||
@@ -1737,6 +1739,7 @@ void NNInputs::fillRowV5(
 
   //Hide history from the net if a pass would end things and we're behaving as if a pass won't.
   //Or if the game is in fact over right now!
+  //This input version ignores nnInputParams.maxHistory, so ignorePreRootHistory and ignoreAllHistory have no effect.
   bool hideHistory =
     hist.isGameFinished ||
     hist.isPastNormalPhaseEnd ||
