@@ -376,6 +376,13 @@ void GameInitializer::initShared(ConfigParser& cfg, Logger& logger) {
     maxBoardXSize = std::max(maxBoardXSize, bSize.first);
     maxBoardYSize = std::max(maxBoardYSize, bSize.second);
   }
+  //Start and hint positions are played at their own board size, which may be outside bSizes.
+  for(const Sgf::PositionSample& pos : startPoses) {
+    minBoardXSize = std::min(minBoardXSize, pos.board.x_size);
+    minBoardYSize = std::min(minBoardYSize, pos.board.y_size);
+    maxBoardXSize = std::max(maxBoardXSize, pos.board.x_size);
+    maxBoardYSize = std::max(maxBoardYSize, pos.board.y_size);
+  }
   for(const Sgf::PositionSample& pos : hintPoses) {
     minBoardXSize = std::min(minBoardXSize, pos.board.x_size);
     minBoardYSize = std::min(minBoardYSize, pos.board.y_size);

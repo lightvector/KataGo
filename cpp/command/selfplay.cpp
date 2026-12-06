@@ -120,6 +120,12 @@ int MainCmds::selfplay(const vector<string>& args) {
   const int minBoardYSizeUsed = gameRunner->getGameInitializer()->getMinBoardYSize();
   const int maxBoardXSizeUsed = gameRunner->getGameInitializer()->getMaxBoardXSize();
   const int maxBoardYSizeUsed = gameRunner->getGameInitializer()->getMaxBoardYSize();
+  if(dataBoardLen < maxBoardXSizeUsed || dataBoardLen < maxBoardYSizeUsed)
+    throw StringError(
+      "dataBoardLen " + Global::intToString(dataBoardLen) + " is smaller than the largest board size " +
+      Global::intToString(maxBoardXSizeUsed) + "x" + Global::intToString(maxBoardYSizeUsed) +
+      " in bSizes, start positions, or hint positions"
+    );
 
   Setup::initializeSession(cfg);
 
@@ -179,6 +185,12 @@ int MainCmds::selfplay(const vector<string>& args) {
       Setup::SETUP_FOR_OTHER
     );
     logger.write("Loaded latest neural net " + modelName + " from: " + modelFile);
+    if(nnEval->getNNXLen() < maxBoardXSizeUsed || nnEval->getNNYLen() < maxBoardYSizeUsed)
+      throw StringError(
+        "Neural net buffer size " + Global::intToString(nnEval->getNNXLen()) + "x" + Global::intToString(nnEval->getNNYLen()) +
+        " is smaller than the largest board size " + Global::intToString(maxBoardXSizeUsed) + "x" + Global::intToString(maxBoardYSizeUsed) +
+        " in bSizes, start positions, or hint positions. Increase maxBoardSizeForNNBuffer or remove it from the config."
+      );
 
     string modelOutputDir = outputDir + "/" + modelName;
     string sgfOutputDir = modelOutputDir + "/sgfs";

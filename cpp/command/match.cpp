@@ -209,6 +209,15 @@ int MainCmds::match(const vector<string>& args) {
     Setup::SETUP_FOR_MATCH
   );
   logger.write("Loaded neural net");
+  for(const NNEvaluator* nnEval: nnEvals) {
+    if(nnEval->getNNXLen() < maxBoardXSizeUsed || nnEval->getNNYLen() < maxBoardYSizeUsed)
+      throw StringError(
+        "Neural net buffer size " + Global::intToString(nnEval->getNNXLen()) + "x" + Global::intToString(nnEval->getNNYLen()) +
+        " for " + nnEval->getModelName() + " is smaller than the largest board size " +
+        Global::intToString(maxBoardXSizeUsed) + "x" + Global::intToString(maxBoardYSizeUsed) +
+        " in bSizes, start positions, or hint positions. Increase maxBoardSizeForNNBuffer or remove it from the config."
+      );
+  }
 
   vector<NNEvaluator*> nnEvalsByBot(numBots);
   for(int i = 0; i<numBots; i++) {
