@@ -142,12 +142,32 @@ static void runAndUploadSingleGame(
     );
   }
 
+  //Make sure not to fork games in the middle for rating games!
+  if(gameTask.task.isRatingGame)
+    forkData = NULL;
+
   istringstream taskCfgIn(gameTask.task.config);
   ConfigParser taskCfg(taskCfgIn);
   //Consumed at model load time by the backend reference output check rather than here, so just
   //suppress the unused key warning.
   taskCfg.markKeyUsed("backendRefTestLenienceFactor");
-  const std::string overrides = gameTask.repIdx < gameTask.task.overrides.size() ? gameTask.task.overrides[gameTask.repIdx] : std::string();
+  const bool isDistributed = true;
+
+  //Choose the fork to play, if any, here rather than in runGame, using only the task-level config.
+  //A locally queued fork takes priority over the server's start position for this game, and forks
+  //are always played with the task-level config, without this game's per-rep overrides.
+  const InitialPosition* chosenFork = NULL;
+  if(forkData != NULL) {
+    const PlaySettings taskPlaySettings = PlaySettings::loadForSelfplay(taskCfg, isDistributed);
+    chosenFork = forkData->get(rand);
+    if(chosenFork == NULL && taskPlaySettings.sekiForkHackProb > 0 && rand.nextBool(taskPlaySettings.sekiForkHackProb))
+      chosenFork = forkData->getSeki(rand);
+  }
+
+  const std::string overrides =
+    chosenFork != NULL ? std::string() :
+    gameTask.repIdx < gameTask.task.overrides.size() ? gameTask.task.overrides[gameTask.repIdx] :
+    std::string();
   try {
     if(overrides.size() > 0) {
       map<string,string> newkvs = ConfigParser::parseCommaSeparated(overrides);
@@ -165,7 +185,6 @@ static void runAndUploadSingleGame(
 
   SearchParams baseParams;
   PlaySettings playSettings;
-  const bool isDistributed = true;
   try {
     baseParams = Setup::loadSingleParams(taskCfg,Setup::SETUP_FOR_DISTRIBUTED);
     if(gameTask.task.isRatingGame)
@@ -201,10 +220,6 @@ static void runAndUploadSingleGame(
   //Check for unused config keys
   if(warnTaskUnusedKeys)
     taskCfg.warnUnusedKeys(cerr,&logger);
-
-  //Make sure not to fork games in the middle for rating games!
-  if(gameTask.task.isRatingGame)
-    forkData = NULL;
 
   const string gameIdString = Global::uint64ToHexString(rand.nextUInt64());
 
@@ -284,7 +299,10 @@ static void runAndUploadSingleGame(
 
   };
 
-  const Sgf::PositionSample* posSample = gameTask.repIdx < gameTask.task.startPoses.size() ? &(gameTask.task.startPoses[gameTask.repIdx]) : NULL;
+  const Sgf::PositionSample* posSample =
+    chosenFork != NULL ? NULL :
+    gameTask.repIdx < gameTask.task.startPoses.size() ? &(gameTask.task.startPoses[gameTask.repIdx]) :
+    NULL;
   std::function<void(const MatchPairer::BotSpec&, Search*)> afterInitialization = [alwaysIncludeOwnership](const MatchPairer::BotSpec& spec, Search* search) {
     (void)spec;
     if(alwaysIncludeOwnership)
@@ -292,7 +310,8 @@ static void runAndUploadSingleGame(
   };
   FinishedGameData* gameData = gameRunner->runGame(
     seed, botSpecB, botSpecW, forkData, posSample,
-    logger, shouldStopFunc, shouldPause, nullptr, afterInitialization, onEachMove
+    logger, shouldStopFunc, shouldPause, nullptr, afterInitialization, onEachMove,
+    true, chosenFork
   );
 
   if(gameData != NULL && !shouldStopFunc()) {

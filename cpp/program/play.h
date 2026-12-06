@@ -347,7 +347,11 @@ public:
     const WaitableFlag* shouldPause,
     const std::function<NNEvaluator*()>& checkForNewNNEval,
     const std::function<void(const MatchPairer::BotSpec&, Search*)>& afterInitialization,
-    const std::function<void(const Board&, const BoardHistory&, Player, Loc, const std::vector<double>&, const std::vector<double>&, const std::vector<double>&, const Search*)>& onEachMove
+    const std::function<void(const Board&, const BoardHistory&, Player, Loc, const std::vector<double>&, const std::vector<double>&, const std::vector<double>&, const Search*)>& onEachMove,
+    //If true, the caller has already decided which fork to play, if any (chosenFork, possibly NULL), and runGame
+    //does not take a fork from forkData itself. Ownership of chosenFork passes to runGame.
+    bool callerChoseFork = false,
+    const InitialPosition* chosenFork = NULL
   );
 
   const GameInitializer* getGameInitializer() const;

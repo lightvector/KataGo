@@ -2749,16 +2749,23 @@ FinishedGameData* GameRunner::runGame(
   const WaitableFlag* shouldPause,
   const std::function<NNEvaluator*()>& checkForNewNNEval,
   const std::function<void(const MatchPairer::BotSpec&, Search*)>& afterInitialization,
-  const std::function<void(const Board&, const BoardHistory&, Player, Loc, const std::vector<double>&, const std::vector<double>&, const std::vector<double>&, const Search*)>& onEachMove
+  const std::function<void(const Board&, const BoardHistory&, Player, Loc, const std::vector<double>&, const std::vector<double>&, const std::vector<double>&, const Search*)>& onEachMove,
+  bool callerChoseFork,
+  const InitialPosition* chosenFork
 ) {
   MatchPairer::BotSpec botSpecB = bSpecB;
   MatchPairer::BotSpec botSpecW = bSpecW;
 
   Rand gameRand(seed + ":" + "forGameRand");
 
+  testAssert(callerChoseFork || chosenFork == NULL);
   const InitialPosition* initialPosition = NULL;
   bool usedSekiForkHackPosition = false;
-  if(forkData != NULL) {
+  if(callerChoseFork) {
+    initialPosition = chosenFork;
+    usedSekiForkHackPosition = chosenFork != NULL && chosenFork->isSekiFork;
+  }
+  else if(forkData != NULL) {
     initialPosition = forkData->get(gameRand);
 
     if(initialPosition == NULL && playSettings.sekiForkHackProb > 0 && gameRand.nextBool(playSettings.sekiForkHackProb)) {
@@ -2867,6 +2874,8 @@ FinishedGameData* GameRunner::runGame(
       delete botW;
     delete botB;
     delete finishedGameData;
+    if(initialPosition != NULL)
+      delete initialPosition;
     return NULL;
   }
 
