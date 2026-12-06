@@ -688,6 +688,9 @@ void Search::runWholeSearch(
       const bool isRoot = true;
       SearchThread thread(threadIdx,*this);
       maybeRecomputeExistingNNOutput(thread,*rootNode,isRoot);
+      //Hand off the replaced root output instead of letting this thread free it, since other threads
+      //(e.g. an analysis callback) may still be reading it.
+      transferOldNNOutputs(thread);
     }
   }
 
@@ -1134,6 +1137,17 @@ void Search::recursivelyRecomputeStats(SearchNode& n) {
         double resultUtility = getResultUtility(winLossValueAvg, noResultValueAvg);
         double scoreUtility = getScoreUtility(scoreMeanAvg, scoreMeanSqAvg);
         double newUtilityAvg = resultUtility + scoreUtility;
+        //Apply the same subtree value bias that addLeafValue gives a leaf evaluated by the net, using the table entry's
+        //current value as recomputeNodeStats does for internal nodes. Terminal leaves have no net eval and get no bias.
+        if(searchParams.subtreeValueBiasFactor != 0 && node->subtreeValueBiasTableEntry != nullptr && node->getNNOutput() != nullptr) {
+          SubtreeValueBiasEntry& entry = *(node->subtreeValueBiasTableEntry);
+          while(entry.entryLock.test_and_set(std::memory_order_acquire));
+          double entryDeltaUtilitySum = entry.deltaUtilitySum;
+          double entryWeightSum = entry.weightSum;
+          entry.entryLock.clear(std::memory_order_release);
+          if(entryWeightSum > 0.001)
+            newUtilityAvg += searchParams.subtreeValueBiasFactor * entryDeltaUtilitySum / entryWeightSum;
+        }
         newUtilityAvg += getPatternBonus(node->patternBonusHash,getOpp(node->nextPla));
         double newUtilitySqAvg = newUtilityAvg * newUtilityAvg;
 
