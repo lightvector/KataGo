@@ -1,0 +1,680 @@
+diff --git a/src/main/java/featurecat/lizzie/Config.java b/src/main/java/featurecat/lizzie/Config.java
+index d217706..4ee7071 100644
+--- a/src/main/java/featurecat/lizzie/Config.java
++++ b/src/main/java/featurecat/lizzie/Config.java
+@@ -1310,6 +1310,7 @@ public class Config {
+     loadSgfLast = uiConfig.optBoolean("load-sgf-last", false);
+     useShortcutKataEstimate = uiConfig.optBoolean("shortcut-kata-estimate", false);
+     kataRules = uiConfig.optString("kata-rules", "");
++    featurecat.lizzie.rules.Board.wallPoints = uiConfig.optString("wall-points", "");
+     autoLoadKataRules = uiConfig.optBoolean("auto-load-kata-rules", false);
+     showTitleWr = uiConfig.optBoolean("show-title-wr", true);
+ 
+diff --git a/src/main/java/featurecat/lizzie/analysis/Leelaz.java b/src/main/java/featurecat/lizzie/analysis/Leelaz.java
+index eee236c..3dbf2b2 100644
+--- a/src/main/java/featurecat/lizzie/analysis/Leelaz.java
++++ b/src/main/java/featurecat/lizzie/analysis/Leelaz.java
+@@ -1037,6 +1037,8 @@ public class Leelaz {
+           sendCommand("kata-set-rules " + Lizzie.config.kataRules);
+         getParameterScadule(true);
+         this.isKatago = true;
++        // Walls version of KataGo: ask which walls the engine uses so the board shows them
++        sendCommand("kata-get-walls");
+         if (params[1].startsWith("KataGoCustom")) isKatagoCustom = true;
+         this.version = 17;
+ 
+@@ -2372,10 +2374,32 @@ public class Leelaz {
+             String cmd = line.trim();
+             if (!cmd.equals("") && !cmd.equals("=")) commandLists.add(cmd);
+           }
+-          try {
+-            parseLine(line);
+-          } catch (Exception e) {
+-            e.printStackTrace();
++          if (line.startsWith("=") && line.contains(" finalarea ")) {
++            // Still counts as a command response below, so the command queue stays in sync
++            handleFinalArea(line);
++            isCommandLine = true;
++          } else if (line.startsWith("=") && line.contains(" walls ")) {
++            handleWalls(line);
++            isCommandLine = true;
++          } else if (line.startsWith("=") && line.contains(" wallsets")) {
++            handleWallSets(line);
++            isCommandLine = true;
++          } else if (line.startsWith("?") && waitingWallChange) {
++            waitingWallChange = false;
++            final String err = line.substring(1).trim();
++            SwingUtilities.invokeLater(
++                new Runnable() {
++                  public void run() {
++                    Utils.showMsg("換牆失敗：" + err);
++                  }
++                });
++            isCommandLine = true;
++          } else {
++            try {
++              parseLine(line);
++            } catch (Exception e) {
++              e.printStackTrace();
++            }
+           }
+         }
+         if (isCommandLine) {
+@@ -2493,6 +2517,124 @@ public class Leelaz {
+       } else this.pda = pdaBeforeGame;
+     }
+   }
++  /** True after kata-set-wallset / kata-set-walls was sent and before its response arrived. */
++  public volatile boolean waitingWallChange = false;
++  /** Wall set name from a loaded SGF (WS[...]), used for the next walls response. */
++  public volatile String sgfWallName = null;
++
++  /**
++   * Ask the engine to switch walls (a set name, or points with isPoints=true). Clears the board.
++   */
++  public void changeWalls(String nameOrPoints, boolean isPoints) {
++    Lizzie.board.clear(false);
++    waitingWallChange = true;
++    if (isPoints) sendCommand("kata-set-walls " + nameOrPoints.trim());
++    else sendCommand("kata-set-wallset " + nameOrPoints.trim());
++  }
++
++  /** Response of kata-get-walls / kata-set-wallset / kata-set-walls: "= walls name p1,p2,...". */
++  private void handleWalls(String line) {
++    try {
++      boolean wasChange = waitingWallChange;
++      waitingWallChange = false;
++      if (Lizzie.leelaz2 != null && this == Lizzie.leelaz2) return;
++      String[] p = line.trim().split("\\s+");
++      int idx = 0;
++      while (idx < p.length && !p[idx].equals("walls")) idx++;
++      if (idx + 2 >= p.length) return;
++      String respName = p[idx + 1];
++      // kata-set-walls from a loaded SGF answers "custom"; keep the SGF's set name instead
++      if (respName.equals("custom") && sgfWallName != null) respName = sgfWallName;
++      sgfWallName = null;
++      final String name = respName;
++      final String points = p[idx + 2].equals("none") ? "" : p[idx + 2];
++      Board.wallPoints = points;
++      Board.wallSetName = name;
++      // Also remember it in config.txt so the board looks right before the engine answers
++      Lizzie.config.uiConfig.put("wall-points", points);
++      SwingUtilities.invokeLater(
++          new Runnable() {
++            public void run() {
++              Lizzie.frame.refresh();
++            }
++          });
++      if (wasChange) {
++        if (isPondering()) ponder();
++        SwingUtilities.invokeLater(
++            new Runnable() {
++              public void run() {
++                Utils.showMsgNoModal(
++                    "已換成牆配置：" + name + (points.isEmpty() ? "（沒有牆）" : "（" + points + "）"));
++              }
++            });
++      }
++    } catch (Exception e) {
++      e.printStackTrace();
++    }
++  }
++
++  /** Response of kata-list-wallsets: "= wallsets name:p1,p2 name:p1,...". Opens the picker. */
++  private void handleWallSets(String line) {
++    try {
++      String[] p = line.trim().split("\\s+");
++      int idx = 0;
++      while (idx < p.length && !p[idx].equals("wallsets")) idx++;
++      final List<String> names = new ArrayList<String>();
++      final List<String> pts = new ArrayList<String>();
++      for (int i = idx + 1; i < p.length; i++) {
++        int c = p[i].indexOf(':');
++        if (c <= 0) continue;
++        names.add(p[i].substring(0, c));
++        String v = p[i].substring(c + 1);
++        pts.add(v.equals("none") ? "" : v);
++      }
++      SwingUtilities.invokeLater(
++          new Runnable() {
++            public void run() {
++              featurecat.lizzie.gui.WallSetDialog.show(Leelaz.this, names, pts);
++            }
++          });
++    } catch (Exception e) {
++      e.printStackTrace();
++    }
++  }
++
++  /**
++   * Response of KataGo's kata-final-area (walls version): "= finalarea blackArea whiteArea komi
++   * tokens...". Tokens are in KataGo row order: B/W alive stone, b/w territory (dead stones
++   * included), - neutral, # wall.
++   */
++  private void handleFinalArea(String line) {
++    try {
++      String[] p = line.trim().split("\\s+");
++      int idx = 0;
++      while (idx < p.length && !p[idx].equals("finalarea")) idx++;
++      int blackArea = Integer.parseInt(p[idx + 1]);
++      int whiteArea = Integer.parseInt(p[idx + 2]);
++      double komi = Double.parseDouble(p[idx + 3]);
++      int n = Board.boardWidth * Board.boardHeight;
++      if (p.length - (idx + 4) < n) return;
++      String[] tokens = new String[n];
++      for (int i = 0; i < n; i++) tokens[i] = p[idx + 4 + i];
++      double whiteMinusBlack = whiteArea + komi - blackArea;
++      String result =
++          whiteMinusBlack > 0
++              ? "白勝 " + whiteMinusBlack
++              : whiteMinusBlack < 0 ? "黑勝 " + (-whiteMinusBlack) : "和棋";
++      final String msg =
++          "KataGo 數地（牆不算分）：黑 " + blackArea + "，白 " + whiteArea + "，貼目 " + komi + "，" + result;
++      javax.swing.SwingUtilities.invokeLater(
++          new Runnable() {
++            public void run() {
++              Lizzie.frame.showFinalArea(tokens);
++              Utils.showMsgNoModal(msg);
++            }
++          });
++    } catch (Exception e) {
++      e.printStackTrace();
++    }
++  }
++
+   /**
+    * Sends a command to command queue for leelaz to execute
+    *
+diff --git a/src/main/java/featurecat/lizzie/gui/BoardRenderer.java b/src/main/java/featurecat/lizzie/gui/BoardRenderer.java
+index 231bc7d..d55cbf2 100644
+--- a/src/main/java/featurecat/lizzie/gui/BoardRenderer.java
++++ b/src/main/java/featurecat/lizzie/gui/BoardRenderer.java
+@@ -41,6 +41,8 @@ import java.util.regex.Matcher;
+ import java.util.regex.Pattern;
+ 
+ public class BoardRenderer {
++  // Walls drawn in the cached background; redraw when the engine walls change
++  private String cachedWallPoints = "";
+   // Percentage of the boardLength to offset before drawing black lines
+   // private static final double MARGIN = 0.03;
+   private final ResourceBundle resourceBundle = Lizzie.resourceBundle;
+@@ -90,6 +92,9 @@ public class BoardRenderer {
+   // private ArrayList<BufferedImage> cachedSelectImage = new ArrayList<BufferedImage>();
+   private boolean hasBlockimage = false;
+   private BufferedImage kataEstimateImage = emptyImage;
++  // KataGo final area (walls version), only shown on the node it was computed for
++  private BufferedImage finalAreaImage = emptyImage;
++  private BoardHistoryNode finalAreaNode = null;
+   private BufferedImage estimateImage = emptyImage;
+ 
+   private BufferedImage scoreImage = emptyImage;
+@@ -771,7 +776,9 @@ public class BoardRenderer {
+         || cachedBoardHeight != boardHeight
+         || changedName
+         || cachedShowCoords != showCoordinates()
++        || !String.valueOf(Board.wallPoints).equals(cachedWallPoints)
+         || Lizzie.board.isForceRefresh()) {
++      cachedWallPoints = String.valueOf(Board.wallPoints);
+       changedSize = true;
+       cachedShadow = null;
+       cachedGhostShadow2 = null;
+@@ -837,6 +844,22 @@ public class BoardRenderer {
+       // Draw the star points
+       drawStarPoints(g);
+ 
++      // Draw interior walls as gray blocks (adjacent walls merge into one block)
++      if (featurecat.lizzie.rules.Board.wallPoints != null
++          && !featurecat.lizzie.rules.Board.wallPoints.trim().isEmpty()) {
++        g.setColor(new java.awt.Color(110, 110, 110));
++        for (int wx = 0; wx < featurecat.lizzie.rules.Board.boardWidth; wx++) {
++          for (int wy = 0; wy < featurecat.lizzie.rules.Board.boardHeight; wy++) {
++            if (featurecat.lizzie.rules.Board.isWall(wx, wy)) {
++              int cx = scaledMarginWidth + squareWidth * wx;
++              int cy = scaledMarginHeight + squareHeight * wy;
++              g.fillRect(
++                  cx - squareWidth / 2, cy - squareHeight / 2, squareWidth + 1, squareHeight + 1);
++            }
++          }
++        }
++      }
++
+       // Draw coordinates if enabled
+       if (showCoordinates()) {
+         g.setColor(Color.BLACK);
+@@ -1057,6 +1080,34 @@ public class BoardRenderer {
+     needDrawSelectImageAll = false;
+   }
+ 
++  public void clearFinalArea() {
++    finalAreaNode = null;
++    finalAreaImage = emptyImage;
++  }
++
++  /** tokens from KataGo kata-final-area, in KataGo order (see Leelaz.handleFinalArea) */
++  public void drawFinalArea(String[] tokens) {
++    BufferedImage img = new BufferedImage(boardWidth, boardHeight, TYPE_INT_ARGB);
++    Graphics2D g = img.createGraphics();
++    g.setRenderingHint(KEY_ANTIALIASING, VALUE_ANTIALIAS_ON);
++    int len = Math.max(4, squareWidth * 2 / 5);
++    for (int i = 0; i < tokens.length; i++) {
++      String t = tokens[i];
++      if (!t.equals("b") && !t.equals("w")) continue;
++      int[] c = Lizzie.board.getCoordKataGo(i);
++      int stoneX = scaledMarginWidth + squareWidth * c[0];
++      int stoneY = scaledMarginHeight + squareHeight * c[1];
++      boolean black = t.equals("b");
++      g.setColor(black ? new Color(0, 0, 0, 230) : new Color(255, 255, 255, 240));
++      g.fillRect(stoneX - len / 2, stoneY - len / 2, len, len);
++      g.setColor(black ? new Color(255, 255, 255, 200) : new Color(0, 0, 0, 200));
++      g.drawRect(stoneX - len / 2, stoneY - len / 2, len, len);
++    }
++    g.dispose();
++    finalAreaImage = img;
++    finalAreaNode = Lizzie.board.getHistory().getCurrentHistoryNode();
++  }
++
+   public void removeKataEstimateImage() {
+     kataEstimateImage = new BufferedImage(boardWidth, boardHeight, TYPE_INT_ARGB);
+   }
+@@ -1794,6 +1845,8 @@ public class BoardRenderer {
+       g.drawImage(cachedStonesImage, x, y, null);
+     }
+     g.drawImage(blockimage, x, y, null);
++    if (finalAreaNode != null && finalAreaNode == Lizzie.board.getHistory().getCurrentHistoryNode())
++      g.drawImage(finalAreaImage, x, y, null);
+     if ((Lizzie.config.showKataGoEstimate && Lizzie.config.showKataGoEstimateOnMainbord)
+         || Lizzie.frame.isShowingHeatmap)
+       if (!shouldShowCountBlockBelow()) g.drawImage(kataEstimateImage, x, y, null);
+diff --git a/src/main/java/featurecat/lizzie/gui/FloatBoardRenderer.java b/src/main/java/featurecat/lizzie/gui/FloatBoardRenderer.java
+index 5c1b5cc..6bbff55 100644
+--- a/src/main/java/featurecat/lizzie/gui/FloatBoardRenderer.java
++++ b/src/main/java/featurecat/lizzie/gui/FloatBoardRenderer.java
+@@ -32,6 +32,8 @@ import java.util.ResourceBundle;
+ import java.util.concurrent.CountDownLatch;
+ 
+ public class FloatBoardRenderer {
++  // Walls drawn in the cached background; redraw when the engine walls change
++  private String cachedWallPoints = "";
+   // Percentage of the boardLength to offset before drawing black lines
+   private static final double MARGIN = 0.03;
+   private static final double STARPOINT_DIAMETER = 0.015;
+@@ -2898,7 +2900,9 @@ public class FloatBoardRenderer {
+         || cachedBoardHeight2 != boardHeight
+         || changedName
+         || cachedShowCoords != showCoordinates()
++        || !String.valueOf(Board.wallPoints).equals(cachedWallPoints)
+         || Lizzie.board.isForceRefresh()) {
++      cachedWallPoints = String.valueOf(Board.wallPoints);
+       cachedShadow = null;
+       cachedGhostShadow2 = null;
+       changedName = false;
+@@ -2966,6 +2970,22 @@ public class FloatBoardRenderer {
+       // Draw the star points
+       drawStarPoints(g);
+ 
++      // Draw interior walls as gray blocks (adjacent walls merge into one block)
++      if (featurecat.lizzie.rules.Board.wallPoints != null
++          && !featurecat.lizzie.rules.Board.wallPoints.trim().isEmpty()) {
++        g.setColor(new java.awt.Color(110, 110, 110));
++        for (int wx = 0; wx < featurecat.lizzie.rules.Board.boardWidth; wx++) {
++          for (int wy = 0; wy < featurecat.lizzie.rules.Board.boardHeight; wy++) {
++            if (featurecat.lizzie.rules.Board.isWall(wx, wy)) {
++              int cx = scaledMarginWidth + squareWidth * wx;
++              int cy = scaledMarginHeight + squareHeight * wy;
++              g.fillRect(
++                  cx - squareWidth / 2, cy - squareHeight / 2, squareWidth + 1, squareHeight + 1);
++            }
++          }
++        }
++      }
++
+       // Draw coordinates if enabled
+       if (showCoordinates()) {
+         g.setColor(Color.BLACK);
+diff --git a/src/main/java/featurecat/lizzie/gui/LizzieFrame.java b/src/main/java/featurecat/lizzie/gui/LizzieFrame.java
+index df01255..1eb8af8 100644
+--- a/src/main/java/featurecat/lizzie/gui/LizzieFrame.java
++++ b/src/main/java/featurecat/lizzie/gui/LizzieFrame.java
+@@ -9394,6 +9394,11 @@ public class LizzieFrame extends JFrame {
+     if (floatBoard != null) floatBoard.boardRenderer.removeEstimateImage();
+   }
+ 
++  public void showFinalArea(String[] tokens) {
++    if (boardRenderer != null) boardRenderer.drawFinalArea(tokens);
++    refresh();
++  }
++
+   public void clearKataEstimate() {
+     boardRenderer.removeKataEstimateImage();
+     if (Lizzie.config.showSubBoard) subBoardRenderer.removeKataEstimateImage();
+diff --git a/src/main/java/featurecat/lizzie/gui/Menu.java b/src/main/java/featurecat/lizzie/gui/Menu.java
+index 1ed6de3..b57fd3a 100644
+--- a/src/main/java/featurecat/lizzie/gui/Menu.java
++++ b/src/main/java/featurecat/lizzie/gui/Menu.java
+@@ -2957,6 +2957,34 @@ public class Menu extends JMenuBar {
+             Lizzie.frame.toggleScoreMode();
+           }
+         });
++
++    final JFontMenuItem kataFinalArea = new JFontMenuItem("KataGo 數地（顯示黑地白地，牆不算）");
++    gameMenu.add(kataFinalArea);
++    kataFinalArea.addActionListener(
++        new ActionListener() {
++          @Override
++          public void actionPerformed(ActionEvent e) {
++            if (Lizzie.leelaz == null || !Lizzie.leelaz.isKatago) {
++              Utils.showMsg("需要使用 KataGo 引擎");
++              return;
++            }
++            Lizzie.leelaz.sendCommand("kata-final-area");
++          }
++        });
++
++    final JFontMenuItem wallSets = new JFontMenuItem("切換牆配置…（會清空棋盤）");
++    gameMenu.add(wallSets);
++    wallSets.addActionListener(
++        new ActionListener() {
++          @Override
++          public void actionPerformed(ActionEvent e) {
++            if (Lizzie.leelaz == null || !Lizzie.leelaz.isKatago) {
++              Utils.showMsg("需要使用 KataGo 引擎");
++              return;
++            }
++            Lizzie.leelaz.sendCommand("kata-list-wallsets");
++          }
++        });
+     gameMenu.addSeparator();
+ 
+     final JFontMenuItem setAiTime =
+diff --git a/src/main/java/featurecat/lizzie/gui/SubBoardRenderer.java b/src/main/java/featurecat/lizzie/gui/SubBoardRenderer.java
+index bfe2c7b..b46f186 100644
+--- a/src/main/java/featurecat/lizzie/gui/SubBoardRenderer.java
++++ b/src/main/java/featurecat/lizzie/gui/SubBoardRenderer.java
+@@ -31,6 +31,8 @@ import org.json.JSONException;
+ import org.json.JSONObject;
+ 
+ public class SubBoardRenderer {
++  // Walls drawn in the cached background; redraw when the engine walls change
++  private String cachedWallPoints = "";
+   // Percentage of the boardLength to offset before drawing black lines
+   private static final double MARGIN = 0.03;
+   private static final double STARPOINT_DIAMETER = 0.015;
+@@ -338,7 +340,9 @@ public class SubBoardRenderer {
+         //        || cachedX != x
+         //        || cachedY != y
+         || cachedBackgroundImageHasCoordinatesEnabled != showCoordinates()
++        || !String.valueOf(Board.wallPoints).equals(cachedWallPoints)
+         || Lizzie.board.isForceRefresh2()) {
++      cachedWallPoints = String.valueOf(Board.wallPoints);
+ 
+       cachedBoardWidth = boardWidth;
+       cachedBoardHeight = boardHeight;
+@@ -376,6 +380,22 @@ public class SubBoardRenderer {
+       // Draw the star points
+       drawStarPoints(g);
+ 
++      // Draw interior walls as gray blocks (adjacent walls merge into one block)
++      if (featurecat.lizzie.rules.Board.wallPoints != null
++          && !featurecat.lizzie.rules.Board.wallPoints.trim().isEmpty()) {
++        g.setColor(new java.awt.Color(110, 110, 110));
++        for (int wx = 0; wx < featurecat.lizzie.rules.Board.boardWidth; wx++) {
++          for (int wy = 0; wy < featurecat.lizzie.rules.Board.boardHeight; wy++) {
++            if (featurecat.lizzie.rules.Board.isWall(wx, wy)) {
++              int cx = scaledMarginWidth + squareWidth * wx;
++              int cy = scaledMarginHeight + squareHeight * wy;
++              g.fillRect(
++                  cx - squareWidth / 2, cy - squareHeight / 2, squareWidth + 1, squareHeight + 1);
++            }
++          }
++        }
++      }
++
+       // Draw coordinates if enabled
+       if (showCoordinates()) {
+         g.setColor(Color.BLACK);
+diff --git a/src/main/java/featurecat/lizzie/gui/WallSetDialog.java b/src/main/java/featurecat/lizzie/gui/WallSetDialog.java
+new file mode 100644
+index 0000000..7d1fbfb
+--- /dev/null
++++ b/src/main/java/featurecat/lizzie/gui/WallSetDialog.java
+@@ -0,0 +1,132 @@
++package featurecat.lizzie.gui;
++
++import featurecat.lizzie.Lizzie;
++import featurecat.lizzie.analysis.Leelaz;
++import featurecat.lizzie.rules.Board;
++import java.awt.BorderLayout;
++import java.awt.FlowLayout;
++import java.awt.GridBagConstraints;
++import java.awt.GridBagLayout;
++import java.awt.Insets;
++import java.util.List;
++import javax.swing.BorderFactory;
++import javax.swing.JButton;
++import javax.swing.JComboBox;
++import javax.swing.JDialog;
++import javax.swing.JLabel;
++import javax.swing.JPanel;
++import javax.swing.JTextField;
++
++/**
++ * Wall picker for the walls version of KataGo. Lists the wallSet_<name> entries from the engine
++ * config (kata-list-wallsets), lets the user pick one or type custom points, and switches the
++ * engine walls (kata-set-wallset / kata-set-walls). Switching clears the board.
++ */
++public class WallSetDialog {
++  private static final String NONE = "（沒有牆）";
++  private static final String CUSTOM = "自訂（直接輸入座標）";
++
++  public static void show(final Leelaz engine, final List<String> names, final List<String> pts) {
++    final JDialog dialog = new JDialog(Lizzie.frame, "切換牆配置", true);
++    JPanel panel = new JPanel(new GridBagLayout());
++    panel.setBorder(BorderFactory.createEmptyBorder(10, 10, 10, 10));
++    GridBagConstraints c = new GridBagConstraints();
++    c.insets = new Insets(4, 4, 4, 4);
++    c.anchor = GridBagConstraints.WEST;
++    c.fill = GridBagConstraints.HORIZONTAL;
++
++    final JComboBox<String> combo = new JComboBox<String>();
++    combo.addItem(NONE);
++    for (String n : names) combo.addItem(n);
++    combo.addItem(CUSTOM);
++
++    final JTextField field = new JTextField(36);
++    final boolean[] filling = {false};
++
++    // Start on the set currently in use
++    String current = Board.wallSetName;
++    int sel = names.indexOf(current);
++    if (sel >= 0) {
++      combo.setSelectedIndex(sel + 1);
++      field.setText(pts.get(sel));
++    } else if (Board.wallPoints == null || Board.wallPoints.trim().isEmpty()) {
++      combo.setSelectedItem(NONE);
++    } else {
++      combo.setSelectedItem(CUSTOM);
++      field.setText(Board.wallPoints);
++    }
++
++    combo.addActionListener(
++        e -> {
++          Object item = combo.getSelectedItem();
++          filling[0] = true;
++          if (NONE.equals(item)) field.setText("");
++          else if (!CUSTOM.equals(item)) field.setText(pts.get(names.indexOf((String) item)));
++          filling[0] = false;
++        });
++    field
++        .getDocument()
++        .addDocumentListener(
++            new javax.swing.event.DocumentListener() {
++              private void edited() {
++                if (!filling[0] && !CUSTOM.equals(combo.getSelectedItem()))
++                  javax.swing.SwingUtilities.invokeLater(() -> combo.setSelectedItem(CUSTOM));
++              }
++
++              public void insertUpdate(javax.swing.event.DocumentEvent e) {
++                edited();
++              }
++
++              public void removeUpdate(javax.swing.event.DocumentEvent e) {
++                edited();
++              }
++
++              public void changedUpdate(javax.swing.event.DocumentEvent e) {}
++            });
++
++    c.gridx = 0;
++    c.gridy = 0;
++    panel.add(new JLabel("牆配置："), c);
++    c.gridx = 1;
++    panel.add(combo, c);
++    c.gridx = 0;
++    c.gridy = 1;
++    panel.add(new JLabel("牆的座標："), c);
++    c.gridx = 1;
++    panel.add(field, c);
++    c.gridx = 0;
++    c.gridy = 2;
++    c.gridwidth = 2;
++    panel.add(
++        new JLabel(
++            "<html>座標用逗號分隔，例如 K10,K11,L10（19路沒有 I 列）。<br>"
++                + "換牆會清空棋盤。自訂的牆只在這次引擎執行期間有效，<br>"
++                + "要永久保留請在 walls.cfg 加一行 wallSet_名稱 = 座標。</html>"),
++        c);
++
++    JPanel buttons = new JPanel(new FlowLayout(FlowLayout.RIGHT));
++    JButton ok = new JButton("確定");
++    JButton cancel = new JButton("取消");
++    buttons.add(ok);
++    buttons.add(cancel);
++
++    ok.addActionListener(
++        e -> {
++          Object item = combo.getSelectedItem();
++          dialog.dispose();
++          if (NONE.equals(item)) engine.changeWalls("none", false);
++          else if (CUSTOM.equals(item)) {
++            String text = field.getText().trim();
++            engine.changeWalls(text.isEmpty() ? "none" : text.replaceAll("\\s+", ","), true);
++          } else engine.changeWalls((String) item, false);
++        });
++    cancel.addActionListener(e -> dialog.dispose());
++
++    dialog.getContentPane().setLayout(new BorderLayout());
++    dialog.getContentPane().add(panel, BorderLayout.CENTER);
++    dialog.getContentPane().add(buttons, BorderLayout.SOUTH);
++    dialog.pack();
++    dialog.setLocationRelativeTo(Lizzie.frame);
++    dialog.setVisible(true);
++  }
++}
+diff --git a/src/main/java/featurecat/lizzie/rules/Board.java b/src/main/java/featurecat/lizzie/rules/Board.java
+index e832fbb..6ff56ac 100644
+--- a/src/main/java/featurecat/lizzie/rules/Board.java
++++ b/src/main/java/featurecat/lizzie/rules/Board.java
+@@ -351,7 +351,44 @@ public class Board {
+    * @return whether or not this coordinate is part of the board
+    */
+   public static boolean isValid(int x, int y) {
+-    return x >= 0 && x < boardWidth && y >= 0 && y < boardHeight;
++    return x >= 0 && x < boardWidth && y >= 0 && y < boardHeight && !isWall(x, y);
++  }
++
++  // ---- Interior walls (for the walls version of KataGo) ----
++  // Wall points come from "wall-points" in config.txt, e.g. "D4,E4,F4,D5,E5,F5,D6,E6,F6".
++  // A wall is treated exactly like the board edge: not playable and not a liberty.
++  public static String wallPoints = "";
++  // Name of the engine wall set in use (from kata-get-walls), "" if unknown
++  public static String wallSetName = "";
++  private static boolean[] wallCache = null;
++  private static String wallCacheKey = null;
++
++  public static boolean isWall(int x, int y) {
++    if (wallPoints == null || wallPoints.trim().isEmpty()) return false;
++    if (x < 0 || x >= boardWidth || y < 0 || y >= boardHeight) return false;
++    String key = boardWidth + "x" + boardHeight + ":" + wallPoints;
++    if (wallCache == null || !key.equals(wallCacheKey)) {
++      boolean[] cache = new boolean[boardWidth * boardHeight];
++      for (String s : wallPoints.split("[,\\s]+")) {
++        if (s.isEmpty()) continue;
++        Optional<int[]> c = asCoordinates(s.toUpperCase(Locale.ENGLISH));
++        if (c.isPresent()) {
++          int wx = c.get()[0];
++          int wy = c.get()[1];
++          if (wx >= 0 && wx < boardWidth && wy >= 0 && wy < boardHeight)
++            cache[wx * boardHeight + wy] = true;
++        }
++      }
++      wallCache = cache;
++      wallCacheKey = key;
++    }
++    return wallCache[x * boardHeight + y];
++  }
++
++  public static boolean hasWalls() {
++    for (int x = 0; x < boardWidth; x++)
++      for (int y = 0; y < boardHeight; y++) if (isWall(x, y)) return true;
++    return false;
+   }
+ 
+   public static boolean isValid(int[] c) {
+diff --git a/src/main/java/featurecat/lizzie/rules/SGFParser.java b/src/main/java/featurecat/lizzie/rules/SGFParser.java
+index 9e48547..5f51078 100644
+--- a/src/main/java/featurecat/lizzie/rules/SGFParser.java
++++ b/src/main/java/featurecat/lizzie/rules/SGFParser.java
+@@ -249,6 +249,31 @@ public class SGFParser {
+     return true;
+   }
+ 
++  /**
++   * Walls version of KataGo: an SGF can carry its walls in the root node as WP[D4,E5,...] (GTP
++   * points) and optionally WS[name]. If present, switch Lizzie's board and the engine to those
++   * walls before any move is loaded. SGFs without WP keep the current walls.
++   */
++  private static void applySgfWalls(String value) {
++    Matcher wp = Pattern.compile("(?s)^[^;]*;[^;]*?\\bWP\\[([^\\]]*)\\]").matcher(value);
++    if (!wp.find()) return;
++    String points = wp.group(1).trim().replaceAll("\\s+", "");
++    if (points.equalsIgnoreCase("none")) points = "";
++    Matcher ws = Pattern.compile("(?s)^[^;]*;[^;]*?\\bWS\\[([^\\]]*)\\]").matcher(value);
++    String name = ws.find() ? ws.group(1).trim() : "";
++    if (name.isEmpty()) name = points.isEmpty() ? "none" : "custom";
++    if (points.equals(Board.wallPoints == null ? "" : Board.wallPoints.trim())
++        && name.equals(Board.wallSetName)) return;
++    Board.wallPoints = points;
++    Board.wallSetName = name;
++    Lizzie.config.uiConfig.put("wall-points", points);
++    if (Lizzie.leelaz != null && Lizzie.leelaz.isKatago) {
++      Lizzie.leelaz.sgfWallName = name;
++      Lizzie.leelaz.sendCommand("kata-set-walls " + (points.isEmpty() ? "none" : points));
++    }
++    if (Lizzie.frame != null) Utils.showMsgNoModal("已依棋譜換成牆配置：" + name);
++  }
++
+   private static boolean parse(String value) {
+     // Drop anything outside "(;...)"
+     boolean oriPlaySound = Lizzie.config.playSound;
+@@ -284,6 +309,7 @@ public class SGFParser {
+     } else {
+       Lizzie.board.reopen(19, 19);
+     }
++    applySgfWalls(value);
+ 
+     int subTreeDepth = 0;
+     // Save the variation step count
+@@ -1229,6 +1255,13 @@ public class SGFParser {
+     history.toStart();
+ 
+     // Game properties
++    // Walls version: remember the walls in the SGF so they come back when it is loaded
++    if (Board.wallPoints != null && !Board.wallPoints.trim().isEmpty()) {
++      String ws = Board.wallSetName == null ? "" : Board.wallSetName.trim();
++      if (!ws.isEmpty() && !ws.equals("custom") && !ws.equals("none"))
++        generalProps.append("WS[").append(ws).append("]");
++      generalProps.append("WP[").append(Board.wallPoints.trim().replaceAll("\\s+", "")).append("]");
++    }
+     history.getData().addProperties(generalProps.toString());
+     builder.append(history.getData().propertiesString());
+ 
