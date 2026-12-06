@@ -2429,8 +2429,13 @@ FinishedGameData* Play::runGame(
         pla = getOpp(pla);
       }
 
+      //Side positions are searched and recorded without playoutDoublingAdvantage, so their lead must be too.
+      OtherGameProperties sidePositionGameProps = otherGameProps;
+      sidePositionGameProps.playoutDoublingAdvantage = 0.0;
+      sidePositionGameProps.playoutDoublingAdvantagePla = C_EMPTY;
       for(int i = 0; i<gameData->sidePositions.size(); i++) {
         SidePosition* sp = gameData->sidePositions[i];
+        testAssert(sp->playoutDoublingAdvantage == 0.0);
         if(sp->targetWeight > 0 &&
            //Avoid computing lead when no result was considered to be very likely, since in such cases
            //the relationship between komi and the result can somewhat break.
@@ -2445,7 +2450,7 @@ FinishedGameData* Play::runGame(
             break;
 
           sp->whiteValueTargets.lead =
-            PlayUtils::computeLead(botB,botW,sp->board,sp->hist,sp->pla,playSettings.estimateLeadVisits,otherGameProps);
+            PlayUtils::computeLead(botB,botW,sp->board,sp->hist,sp->pla,playSettings.estimateLeadVisits,sidePositionGameProps);
           sp->whiteValueTargets.hasLead = true;
         }
       }
