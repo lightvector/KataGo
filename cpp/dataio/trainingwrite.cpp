@@ -675,6 +675,10 @@ void TrainingWriteBuffers::addRow(
     //Possibly this should count whiteHandicapBonusScore too, but in selfplay this never changes
     //after the start of a game
     float whiteBonusPoints = actualGameEndHist.whiteBonusScore - hist.whiteBonusScore;
+    //A game that hit the turn limit is scored after actualGameEndHist was recorded, and that scoring gives an untaken
+    //button to the player to move. The final score target includes it, so count it here too.
+    if(hitTurnLimit && actualGameEndHist.hasButton)
+      whiteBonusPoints += (actualGameEndHist.presumedNextMovePla == P_WHITE ? 0.5f : -0.5f);
     float selfBonusPoints = (nextPlayer == P_WHITE ? whiteBonusPoints : -whiteBonusPoints);
     //Note: we have a lot of data where this isn't reliable for side positions
     rowGlobal[61] = selfBonusPoints != 0 ? selfBonusPoints : 0.0f; //Conditional avoids negative zero

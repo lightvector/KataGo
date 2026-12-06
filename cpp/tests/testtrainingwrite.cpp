@@ -157,6 +157,118 @@ static void runReanalysisRowChannelsTest() {
   cout << "Reanalysis row channels test passed" << endl;
 }
 
+//C61, the bonus points still to come for the player to move, must agree with how the game's final score was computed,
+//including an untaken button awarded when a game that hit the turn limit is scored.
+static void runBonusPointsButtonTest() {
+  cout << "Running bonus points button test" << endl;
+
+  Rules rules = Rules::getTrompTaylorish();
+  rules.hasButton = true;
+  const Loc pass = Board::PASS_LOC;
+  const Loc c3 = Location::getLoc(2,2,5);
+  const Loc c2 = Location::getLoc(2,1,5);
+  const Loc b3 = Location::getLoc(1,2,5);
+
+  //Plays the moves from an empty board and returns the C61 values written for the rows at the start of the game
+  //(black to move) and after the first move (white to move). Also returns the final white bonus score that self-play
+  //would use for the score target, which for a game that is not finished comes from endAndScoreGameNow.
+  auto run = [&](const vector<Loc>& moves, bool hitTurnLimit, float& c61AtStart, float& c61AfterFirst, float& finalWhiteBonus) {
+    TrainingWriteBuffers buffers(3, 4, NNInputs::NUM_FEATURES_SPATIAL_V3, NNInputs::NUM_FEATURES_GLOBAL_V3, 5, 5, false);
+    Board board(5,5);
+    BoardHistory hist(board,P_BLACK,rules,0,BoardHistoryModes(false,false));
+    vector<Board> boards;
+    vector<BoardHistory> hists;
+    Player pla = P_BLACK;
+    for(Loc loc: moves) {
+      boards.push_back(board);
+      hists.push_back(hist);
+      testAssert(hist.isLegal(board,loc,pla));
+      hist.makeBoardMoveAssumeLegal(board,loc,pla,NULL);
+      pla = getOpp(pla);
+    }
+    const BoardHistory endHist = hist;
+    testAssert(endHist.isGameFinished == !hitTurnLimit);
+    BoardHistory scoredHist = endHist;
+    if(!scoredHist.isGameFinished)
+      scoredHist.endAndScoreGameNow(board);
+    finalWhiteBonus = scoredHist.whiteBonusScore;
+
+    vector<PolicyTargetMove> policyTarget;
+    policyTarget.push_back(PolicyTargetMove(Board::PASS_LOC,1));
+    vector<ValueTargets> whiteValueTargets(moves.size()+1);
+    vector<QValueTargets> whiteQValueTargets(moves.size()+1);
+    NNRawStats nnRawStats;
+    nnRawStats.whiteWinLoss = 0.0;
+    nnRawStats.whiteScoreMean = 0.0;
+    nnRawStats.policyEntropy = 0.0;
+    Rand rand("runBonusPointsButtonTest");
+    for(int turn = 0; turn < 2; turn++) {
+      buffers.addRow(
+        boards[turn],hists[turn],hists[turn].presumedNextMovePla,
+        hists[0],endHist,
+        turn,
+        1.0f,
+        100,
+        &policyTarget,
+        NULL,
+        0.5, 1.0, 1.0,
+        whiteValueTargets,
+        whiteQValueTargets,
+        turn,
+        1.0f,
+        1.0f,
+        1.0f,
+        nnRawStats,
+        NULL,NULL,NULL,NULL,NULL,
+        false,
+        0,
+        0.5,
+        C_EMPTY,
+        0.0,
+        Hash128(),
+        vector<ChangedNeuralNet*>(),
+        hitTurnLimit,
+        0,
+        FinishedGameData::MODE_NORMAL,
+        NULL,
+        rand,
+        ReanalysisData()
+      );
+    }
+    const int numGlobalChannels = 80;
+    c61AtStart = buffers.globalTargetsNC.data[0 * numGlobalChannels + 61];
+    c61AfterFirst = buffers.globalTargetsNC.data[1 * numGlobalChannels + 61];
+  };
+
+  float c61AtStart, c61AfterFirst, finalWhiteBonus;
+
+  //Turn limit with the button untaken and white to move: white gets the button.
+  run({c3,c2,b3}, true, c61AtStart, c61AfterFirst, finalWhiteBonus);
+  testAssert(finalWhiteBonus == 0.5f);
+  testAssert(c61AtStart == -0.5f);
+  testAssert(c61AfterFirst == 0.5f);
+
+  //Turn limit with the button untaken and black to move: black gets the button.
+  run({c3,c2}, true, c61AtStart, c61AfterFirst, finalWhiteBonus);
+  testAssert(finalWhiteBonus == -0.5f);
+  testAssert(c61AtStart == 0.5f);
+  testAssert(c61AfterFirst == -0.5f);
+
+  //Turn limit after white took the button by passing first: already counted, nothing added.
+  run({c3,pass,b3}, true, c61AtStart, c61AfterFirst, finalWhiteBonus);
+  testAssert(finalWhiteBonus == 0.5f);
+  testAssert(c61AtStart == -0.5f);
+  testAssert(c61AfterFirst == 0.5f);
+
+  //A finished game: white took the button with the first pass, then both passed to end the game.
+  run({c3,pass,pass,pass}, false, c61AtStart, c61AfterFirst, finalWhiteBonus);
+  testAssert(finalWhiteBonus == 0.5f);
+  testAssert(c61AtStart == -0.5f);
+  testAssert(c61AfterFirst == 0.5f);
+
+  cout << "Bonus points button test passed" << endl;
+}
+
 void Tests::runTrainingWriteTests() {
   bool inputsNHWC = true;
   bool useNHWC = false;
@@ -166,6 +278,7 @@ void Tests::runTrainingWriteTests() {
   NeuralNet::globalInitialize();
 
   runReanalysisRowChannelsTest();
+  runBonusPointsButtonTest();
 
   int maxRows = 256;
   double firstFileMinRandProp = 1.0;

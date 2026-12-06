@@ -1089,9 +1089,9 @@ static void recordTreePositionsRec(
     return;
 
   //Best child is the one with the largest number of visits, find it
-  int bestChildIdx = 0;
-  int64_t bestChildVisits = 0;
-  for(int i = 1; i<numChildren; i++) {
+  int bestChildIdx = -1;
+  int64_t bestChildVisits = -1;
+  for(int i = 0; i<numChildren; i++) {
     const SearchNode* child = children[i].getIfAllocated();
     while(child->statsLock.test_and_set(std::memory_order_acquire));
     int64_t numVisits = child->stats.visits;

@@ -20,7 +20,7 @@ PlaySettings::PlaySettings()
    noResolveTargetWeights(false),
    allowResignation(false),resignThreshold(0.0),resignConsecTurns(1),
    forSelfPlay(false),
-   handicapAsymmetricPlayoutProb(0.0),normalAsymmetricPlayoutProb(0.0),maxAsymmetricRatio(2.0),
+   handicapAsymmetricPlayoutProb(0.0),normalAsymmetricPlayoutProb(0.0),maxAsymmetricRatio(2.0),minAsymmetricCompensateKomiProb(0.0),
    dynamicSelfKomiBonusMin(0.0),
    dynamicSelfKomiBonusMax(0.0),
    dynamicSelfKomiWinLossMin(-1.0),

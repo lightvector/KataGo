@@ -22789,6 +22789,8 @@ Done
 Running training write tests
 Running reanalysis row channels test
 Reanalysis row channels test passed
+Running bonus points button test
+Bonus points button test passed
 : Initializing neural net buffer to be size 19 * 19 allowing smaller boards
 seedBase: testtrainingwrite-tt
 HASH: 67277BB4C5452970ADAEDA0847614349

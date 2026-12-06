@@ -1685,7 +1685,7 @@ bool Board::searchIsLadderCaptured(Loc loc, bool defenderFirst, vector<Loc>& buf
     }
     //If we hit the stack limit, just consider it a failed ladder.
     if(stackIdx >= stackSize-1) {
-      returnValue = true; returnedFromDeeper = true; stackIdx--; continue;
+      returnValue = false; returnedFromDeeper = true; stackIdx--; continue;
     }
 
     bool isDefender = (defenderFirst && (stackIdx % 2) == 0) || (!defenderFirst && (stackIdx % 2) == 1);

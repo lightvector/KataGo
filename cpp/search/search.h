@@ -608,8 +608,8 @@ private:
     Player pla
   ) const;
   double getExploreSelectionValueInverse(
-    double exploreScaling,
     double exploreSelectionValue,
+    double exploreScaling,
     double nnPolicyProb,
     double childUtility,
     Player pla

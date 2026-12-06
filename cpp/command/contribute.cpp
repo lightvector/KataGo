@@ -1202,8 +1202,8 @@ int MainCmds::contribute(const vector<string>& args) {
 
       if(task.runName != runParams.runName) {
         throw StringError(
-          "This self-play client was started with the run \"" + task.runName +
-          "\" but the server now appears to be hosting a new run \"" + runParams.runName +
+          "This self-play client was started with the run \"" + runParams.runName +
+          "\" but the server now appears to be hosting a new run \"" + task.runName +
           "\", you may need to re-start this client."
         );
       }
