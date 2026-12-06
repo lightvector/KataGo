@@ -3,7 +3,7 @@
 // KATAGO_ROCM_CK_GEMM_ARCHS by CMakeLists.txt.
 
 #include "../neuralnet/rocmckgemm.h"
-#include "../neuralnet/rocmfastactivation.h"
+#include "../neuralnet/rocmgemmepilogue_device.h"
 
 #include <stdexcept>
 #include <string>
@@ -72,205 +72,15 @@ using Gridwise = ck::GridwiseGemm_ak0mak1_bk0nbk1_mn_dpp<
   S<4, T::BC1, 1>, S<1, 0, 2>, S<1, 0, 2>, 2, 8, 8, false, true,
   S<0, 2, 4, 1, 3, 5>, 4, 8, T::PREFETCH, T::PIPELINE>;
 
-// Arguments of the custom-epilogue kernels below.
-struct EpilogueArgs {
+// Arguments of the custom-epilogue kernels below: the GEMM operands, plus what the epilogues get.
+struct EpilogueArgs : RocmGemmEpilogueArgs {
   const F16* w;
   const F16* in;
-  _Float16* out;
-  int outStride;
-  int outChannels;
-  int tokens;
-  int inChannels;
   int wStride;
   int inStride;
-  // See RocmCkGemmEpilogueParams.
-  const float* rmsRowSumSq;
-  float rmsEpsilon;
-  float* rowSumSqOut;
-  RocmCkAttnQKVOut attn;
-  RocmCkNormActOut normAct;
 };
 
-// Each epilogue's apply gets the 8 product channels m..m+7 of token n, in FP32, and returns the sum
-// of squares of what it wrote where ROW_SUM_SQ (0 otherwise).
-
-// RocmCkGemmOp::ADD_ROWSS: CK's Add (the product rounded to FP16, then added in FP16).
-struct AddRowSumSqEpilogue {
-  static constexpr bool ROW_SUM_SQ = true;
-  __device__ static float apply(const EpilogueArgs& args, const float (&v)[8], int m, int n) {
-    uint4* p = reinterpret_cast<uint4*>(args.out + (size_t)n * args.outStride + m);
-    uint4 u = *p;
-    _Float16* h = reinterpret_cast<_Float16*>(&u);
-    float ss = 0.0f;
-    #pragma unroll
-    for(int i = 0; i < 8; i++) {
-      h[i] = h[i] + (_Float16)v[i];
-      ss += (float)h[i] * (float)h[i];
-    }
-    *p = u;
-    return ss;
-  }
-};
-
-// RocmCkGemmOp::ADD_NORMACT: ADD_ROWSS's add, then the batch norm and activation of the updated
-// values into normAct.out. The activation is a runtime switch: uniform, and one kernel per tile
-// instead of one per activation.
-struct AddNormActEpilogue {
-  static constexpr bool ROW_SUM_SQ = false;
-  template<int ACTIVATION>
-  __device__ static uint4 normAct(const RocmCkNormActOut& o, uint4 u, int m, int n) {
-    const uint4 su = *reinterpret_cast<const uint4*>(o.scale + m);
-    const uint4 bu = *reinterpret_cast<const uint4*>(o.bias + m);
-    half* h = reinterpret_cast<half*>(&u);
-    const half* s = reinterpret_cast<const half*>(&su);
-    const half* b = reinterpret_cast<const half*>(&bu);
-    const half mk = o.mask != nullptr ? o.mask[n] : __float2half(1.0f);
-    #pragma unroll
-    for(int i = 0; i < 8; i++) {
-      half a = __hfma(h[i], s[i], b[i]);
-      if(o.mask != nullptr)
-        a = __hmul(a, mk);
-      h[i] = rocmFastActivation<ACTIVATION>(a);
-    }
-    return u;
-  }
-  __device__ static float apply(const EpilogueArgs& args, const float (&v)[8], int m, int n) {
-    uint4* p = reinterpret_cast<uint4*>(args.out + (size_t)n * args.outStride + m);
-    uint4 u = *p;
-    _Float16* h = reinterpret_cast<_Float16*>(&u);
-    #pragma unroll
-    for(int i = 0; i < 8; i++)
-      h[i] = h[i] + (_Float16)v[i];
-    *p = u;
-    const RocmCkNormActOut& o = args.normAct;
-    uint4 r;
-    switch(o.activation) {
-      case ACTIVATION_RELU: r = normAct<ACTIVATION_RELU>(o, u, m, n); break;
-      case ACTIVATION_MISH: r = normAct<ACTIVATION_MISH>(o, u, m, n); break;
-      case ACTIVATION_MISH_SCALE8: r = normAct<ACTIVATION_MISH_SCALE8>(o, u, m, n); break;
-      case ACTIVATION_SILU: r = normAct<ACTIVATION_SILU>(o, u, m, n); break;
-      default: r = normAct<ACTIVATION_IDENTITY>(o, u, m, n); break;
-    }
-    *reinterpret_cast<uint4*>(o.out + (size_t)n * o.outStride + m) = r;
-    return 0.0f;
-  }
-};
-
-// RocmCkGemmOp::SWIGLU: with the weight rows interleaved in (linear1, gate) pairs, the 8 product
-// channels of a thread are both operands of 4 consecutive FFN channels, written as one 8-byte
-// store. This saves the separate SwiGLU kernel and half of the GEMM's output traffic, and rounds
-// once instead of three times.
-struct SwiGLUEpilogue {
-  static constexpr bool ROW_SUM_SQ = false;
-  __device__ static float apply(const EpilogueArgs& args, const float (&v)[8], int m, int n) {
-    _Float16 r[4];
-    #pragma unroll
-    for(int j = 0; j < 4; j++) {
-      const float a = v[2 * j];
-      r[j] = (_Float16)(a / (1.0f + __expf(-a)) * v[2 * j + 1]);
-    }
-    *reinterpret_cast<uint2*>(args.out + (size_t)n * args.outStride + m / 2) = *reinterpret_cast<const uint2*>(r);
-    return 0.0f;
-  }
-};
-
-// RocmCkGemmOp::ATTN_QKV: the work of rkAttnPrepKernel (rocmkernels.hip) with no mask, so with the
-// identity permutation, on the 8 channels of one head (headDim a power of two, at least 8) that a
-// thread holds. The Kc / Vc / perm layouts must stay in sync with that kernel and rocmDot2Attention.
-struct AttnQKVEpilogue {
-  static constexpr bool ROW_SUM_SQ = false;
-  __device__ static float apply(const EpilogueArgs& args, const float (&v)[8], int m, int n) {
-    const RocmCkAttnQKVOut& a = args.attn;
-    const int D = a.headDim;
-    const int logD = __builtin_ctz(D);
-    const int seqLen = a.seqLen;
-    // n / seqLen without an integer division: exact after the corrections for n < 2^24.
-    int b = (int)((float)n * (1.0f / (float)seqLen));
-    b -= b * seqLen > n ? 1 : 0;
-    b += (b + 1) * seqLen <= n ? 1 : 0;
-    const int pos = n - b * seqLen;
-    const int SP = (seqLen + 1) & ~1;
-    const int qTot = a.numHeads * D;
-    const int kTot = a.numKVHeads * D;
-    if(m == 0) {
-      short* perm = a.perm + (size_t)b * ((seqLen + 2) & ~1);
-      perm[pos] = (short)pos;
-      if(pos == 0)
-        perm[seqLen] = (short)seqLen;
-    }
-    // Rotates the 4 pairs of the thread's channels in place, as the prep kernel does in float.
-    auto rotate = [&](float (&x)[8], int kvh, int d0) {
-      if(a.ropeCos == nullptr)
-        return;
-      const size_t t = (size_t)kvh * a.ropeHeadStride + (size_t)pos * (D / 2) + d0 / 2;
-      const float4 c = *reinterpret_cast<const float4*>(a.ropeCos + t);
-      const float4 s = *reinterpret_cast<const float4*>(a.ropeSin + t);
-      const float cs[4] = {c.x, c.y, c.z, c.w};
-      const float sn[4] = {s.x, s.y, s.z, s.w};
-      #pragma unroll
-      for(int p = 0; p < 4; p++) {
-        const float x0 = x[2 * p], x1 = x[2 * p + 1];
-        x[2 * p] = x0 * cs[p] - x1 * sn[p];
-        x[2 * p + 1] = x0 * sn[p] + x1 * cs[p];
-      }
-    };
-    auto pack = [](const float (&x)[8], float scale) {
-      uint32_t w[4];
-      #pragma unroll
-      for(int p = 0; p < 4; p++) {
-        const _Float16 lo = (_Float16)(x[2 * p] * scale);
-        const _Float16 hi = (_Float16)(x[2 * p + 1] * scale);
-        w[p] = (uint32_t)__builtin_bit_cast(uint16_t, lo) | ((uint32_t)__builtin_bit_cast(uint16_t, hi) << 16);
-      }
-      return make_uint4(w[0], w[1], w[2], w[3]);
-    };
-    float x[8];
-    #pragma unroll
-    for(int i = 0; i < 8; i++)
-      x[i] = v[i];
-    if(m < qTot) {
-      const int h = m >> logD;
-      const int group = a.numHeads / a.numKVHeads;
-      rotate(x, group == 1 ? h : h / group, m & (D - 1));
-      *reinterpret_cast<uint4*>(args.out + (size_t)n * args.outStride + m) = pack(x, 1.0f);
-    }
-    else if(m < qTot + kTot) {
-      const int kvh = (m - qTot) >> logD;
-      const int d0 = m & (D - 1);
-      rotate(x, kvh, d0);
-      const uint4 k = pack(x, a.kScale);
-      uint4* row = reinterpret_cast<uint4*>(a.kc + (((size_t)b * a.numKVHeads + kvh) * SP + pos) * D + d0);
-      *row = k;
-      // The slot past an odd count repeats the last key.
-      if(pos == seqLen - 1 && (seqLen & 1))
-        *reinterpret_cast<uint4*>(reinterpret_cast<_Float16*>(row) + D) = k;
-    }
-    else {
-      const int kvh = (m - qTot - kTot) >> logD;
-      const int d0 = m & (D - 1);
-      // Word d of pair row jp holds (V[key 2jp][d], V[key 2jp+1][d]); the slot past an odd count
-      // is zero.
-      uint16_t* words = reinterpret_cast<uint16_t*>(
-        a.vc + (((size_t)b * a.numKVHeads + kvh) * (SP / 2) + pos / 2) * D * 2 + (size_t)d0 * 2);
-      if(pos == seqLen - 1 && (seqLen & 1)) {
-        uint32_t w[8];
-        #pragma unroll
-        for(int i = 0; i < 8; i++)
-          w[i] = __builtin_bit_cast(uint16_t, (_Float16)x[i]);
-        reinterpret_cast<uint4*>(words)[0] = make_uint4(w[0], w[1], w[2], w[3]);
-        reinterpret_cast<uint4*>(words)[1] = make_uint4(w[4], w[5], w[6], w[7]);
-      }
-      else {
-        #pragma unroll
-        for(int i = 0; i < 8; i++)
-          words[2 * i + (pos & 1)] = __builtin_bit_cast(uint16_t, (_Float16)x[i]);
-      }
-    }
-    return 0.0f;
-  }
-};
-
-// The Set GEMM with one of the custom epilogues above. Run is CK's
+// The Set GEMM with one of the custom epilogues of rocmgemmepilogue_device.h. Run is CK's
 // GridwiseGemm_ak0mak1_bk0nbk1_mn_dpp::Run (MIT licensed) up to the end of the main loop; only the C
 // store differs: every C-vector-8 DPP op leaves each thread 8 consecutive, 8-aligned M rows (product
 // channels) of one N column (token), which go to Epilogue::apply, scaled first by the token's
@@ -453,7 +263,7 @@ bool runGemm(
 template<typename T, typename Epilogue>
 bool runEpilogueGemm(
   bool checkOnly, const half* in, int inStride, const half* w, int wStride, half* out, int outStride,
-  int tokens, int outChannels, int inChannels, hipStream_t stream, const RocmCkGemmEpilogueParams* params
+  int tokens, int outChannels, int inChannels, hipStream_t stream, const RocmGemmEpilogueParams* params
 ) {
   using G = typename EpilogueGemm<T, Epilogue>::Base;
   // The C stride only matters to the Set kernel's store, which the epilogue replaces.
@@ -465,11 +275,11 @@ bool runEpilogueGemm(
   if(checkOnly)
     return true;
   EpilogueArgs args{
-    reinterpret_cast<const F16*>(w), reinterpret_cast<const F16*>(in), reinterpret_cast<_Float16*>(out),
-    outStride, outChannels, tokens, inChannels, wStride, inStride,
-    params != nullptr ? params->rmsRowSumSq : nullptr, params != nullptr ? params->rmsEpsilon : 0.0f,
-    params != nullptr ? params->rowSumSqOut : nullptr, params != nullptr ? params->attn : RocmCkAttnQKVOut{},
-    params != nullptr ? params->normAct : RocmCkNormActOut{}};
+    {reinterpret_cast<_Float16*>(out), outStride, outChannels, tokens, inChannels,
+     params != nullptr ? params->rmsRowSumSq : nullptr, params != nullptr ? params->rmsEpsilon : 0.0f,
+     params != nullptr ? params->rowSumSqOut : nullptr, params != nullptr ? params->attn : RocmGemmAttnQKVOut{},
+     params != nullptr ? params->normAct : RocmGemmNormActOut{}},
+    reinterpret_cast<const F16*>(w), reinterpret_cast<const F16*>(in), wStride, inStride};
   const auto [gdx, gdy, gdz] = G::CalculateGridSize(outChannels, tokens);
   if(G::CalculateHasMainKBlockLoop(inChannels))
     kernelGemmDppEpilogue<T, Epilogue, true><<<dim3(gdx, gdy, gdz), dim3(T::BS), 0, stream>>>(args);
@@ -480,36 +290,36 @@ bool runEpilogueGemm(
 
 template<typename T>
 bool runTile(
-  RocmCkGemmOp op, bool checkOnly, const half* in, int inStride, const half* w, int wStride, half* out, int outStride,
-  int tokens, int outChannels, int inChannels, hipStream_t stream, const RocmCkGemmEpilogueParams* params
+  RocmGemmOp op, bool checkOnly, const half* in, int inStride, const half* w, int wStride, half* out, int outStride,
+  int tokens, int outChannels, int inChannels, hipStream_t stream, const RocmGemmEpilogueParams* params
 ) {
   switch(op) {
-    case RocmCkGemmOp::SET:
+    case RocmGemmOp::SET:
       return runGemm<ck::InMemoryDataOperationEnum::Set, T>(
         checkOnly, in, inStride, w, wStride, out, outStride, tokens, outChannels, inChannels, stream);
-    case RocmCkGemmOp::ADD:
+    case RocmGemmOp::ADD:
       return runGemm<ck::InMemoryDataOperationEnum::Add, T>(
         checkOnly, in, inStride, w, wStride, out, outStride, tokens, outChannels, inChannels, stream);
-    case RocmCkGemmOp::ADD_ROWSS:
-      return runEpilogueGemm<T, AddRowSumSqEpilogue>(
+    case RocmGemmOp::ADD_ROWSS:
+      return runEpilogueGemm<T, RocmGemmAddRowSumSqEpilogue<8>>(
         checkOnly, in, inStride, w, wStride, out, outStride, tokens, outChannels, inChannels, stream, params);
-    case RocmCkGemmOp::ADD_NORMACT:
-      return runEpilogueGemm<T, AddNormActEpilogue>(
+    case RocmGemmOp::ADD_NORMACT:
+      return runEpilogueGemm<T, RocmGemmAddNormActEpilogue<8>>(
         checkOnly, in, inStride, w, wStride, out, outStride, tokens, outChannels, inChannels, stream, params);
-    case RocmCkGemmOp::SWIGLU:
-      return runEpilogueGemm<T, SwiGLUEpilogue>(
+    case RocmGemmOp::SWIGLU:
+      return runEpilogueGemm<T, RocmGemmSwiGLUEpilogue<8>>(
         checkOnly, in, inStride, w, wStride, out, outStride, tokens, outChannels, inChannels, stream, params);
-    case RocmCkGemmOp::ATTN_QKV:
-      return runEpilogueGemm<T, AttnQKVEpilogue>(
+    case RocmGemmOp::ATTN_QKV:
+      return runEpilogueGemm<T, RocmGemmAttnQKVEpilogue<8>>(
         checkOnly, in, inStride, w, wStride, out, outStride, tokens, outChannels, inChannels, stream, params);
   }
   return false;
 }
 
 bool runIndexed(
-  int instance, RocmCkGemmOp op, bool checkOnly, const half* in, int inStride, const half* w, int wStride,
+  int instance, RocmGemmOp op, bool checkOnly, const half* in, int inStride, const half* w, int wStride,
   half* out, int outStride, int tokens, int outChannels, int inChannels, hipStream_t stream,
-  const RocmCkGemmEpilogueParams* params
+  const RocmGemmEpilogueParams* params
 ) {
   switch(instance) {
     case 0: return runTile<Tile0>(op, checkOnly, in, inStride, w, wStride, out, outStride, tokens, outChannels, inChannels, stream, params);
@@ -551,13 +361,13 @@ int rocmCkGemmNumInstances() {
 }
 
 bool rocmCkGemmSupports(
-  int instance, RocmCkGemmOp op, int tokens, int outChannels, int inChannels, int inStride, int wStride, int outStride
+  int instance, RocmGemmOp op, int tokens, int outChannels, int inChannels, int inStride, int wStride, int outStride
 ) {
   // The vectorized loads and stores need 8-element (16-byte) aligned rows, which CK's shape check
   // does not cover for C. All ops share the tile's shape constraints otherwise.
   if(outChannels % 8 != 0 || inStride % 8 != 0 || wStride % 8 != 0 || outStride % 8 != 0)
     return false;
-  if(op == RocmCkGemmOp::ADD_ROWSS && outChannels % 32 != 0)
+  if(op == RocmGemmOp::ADD_ROWSS && outChannels % 32 != 0)
     return false;
   return runIndexed(
     instance, op, true, nullptr, inStride, nullptr, wStride, nullptr, outStride, tokens, outChannels, inChannels,
@@ -565,18 +375,18 @@ bool rocmCkGemmSupports(
 }
 
 void rocmCkGemmRun(
-  int instance, RocmCkGemmOp op,
+  int instance, RocmGemmOp op,
   const half* in, int inStride, const half* w, int wStride, half* out, int outStride,
-  int tokens, int outChannels, int inChannels, hipStream_t stream, const RocmCkGemmEpilogueParams* params
+  int tokens, int outChannels, int inChannels, hipStream_t stream, const RocmGemmEpilogueParams* params
 ) {
-  if(op == RocmCkGemmOp::ATTN_QKV) {
+  if(op == RocmGemmOp::ATTN_QKV) {
     const int d = params != nullptr ? params->attn.headDim : 0;
     if(d < 8 || (d & (d - 1)) != 0)
       throw std::runtime_error("rocmCkGemmRun: ATTN_QKV needs attn.headDim a power of two, at least 8");
   }
-  if(op == RocmCkGemmOp::ADD_ROWSS && (params == nullptr || params->rowSumSqOut == nullptr))
+  if(op == RocmGemmOp::ADD_ROWSS && (params == nullptr || params->rowSumSqOut == nullptr))
     throw std::runtime_error("rocmCkGemmRun: ADD_ROWSS needs params->rowSumSqOut");
-  if(op == RocmCkGemmOp::ADD_NORMACT) {
+  if(op == RocmGemmOp::ADD_NORMACT) {
     if(params == nullptr || params->normAct.out == nullptr || params->normAct.scale == nullptr ||
        params->normAct.bias == nullptr || params->normAct.outStride % 8 != 0)
       throw std::runtime_error("rocmCkGemmRun: ADD_NORMACT needs params->normAct (outStride a multiple of 8)");
@@ -587,7 +397,7 @@ void rocmCkGemmRun(
   }
   if(params != nullptr && params->rmsRowSumSq != nullptr && inChannels % 32 != 0)
     throw std::runtime_error("rocmCkGemmRun: rmsRowSumSq needs inChannels a multiple of 32");
-  if((op == RocmCkGemmOp::SET || op == RocmCkGemmOp::ADD) && params != nullptr)
+  if((op == RocmGemmOp::SET || op == RocmGemmOp::ADD) && params != nullptr)
     throw std::runtime_error("rocmCkGemmRun: epilogue params are only for the custom-epilogue ops");
   if(!runIndexed(instance, op, false, in, inStride, w, wStride, out, outStride, tokens, outChannels, inChannels, stream, params))
     throw std::runtime_error("rocmCkGemmRun: instance does not support this problem");

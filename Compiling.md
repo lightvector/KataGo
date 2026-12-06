@@ -98,7 +98,9 @@ As also mentioned in the instructions below but repeated here for visibility, if
         head dims. `rocmDisableFusedAttention = true` turns it off. See
         `cpp/external/composable_kernel_fmha/README.md` for details. For RDNA2 (gfx103x) targets, an
         installed CK also enables its DPP GEMM kernels, which the backend uses for the FP16
-        transformer projections and 1x1 convs where they time faster than hipBLAS.
+        transformer projections and 1x1 convs where they time faster than hipBLAS. On GPUs with matrix
+        cores (CDNA, RDNA3, RDNA4), the backend's own matrix core GEMM kernels play that role, with no
+        CK needed; `rocmUseMmaGemm = false` turns them off.
 
 ## Windows
    * TLDR:

@@ -910,12 +910,14 @@ elseif(USE_BACKEND STREQUAL "ROCM")
   # rocmbackend.cpp, rocmutils.cpp, and rocmhelpers.hip are thin wrappers around
   # cudaandrocmbackend.inc, cudaandrocmutils.inc, and cudaandrocmhelpers.inc, which are shared
   # with the CUDA backend (tracked via compiler depfiles, so they do not appear here).
-  # rocmkernels.hip holds the ROCm-only kernels with no CUDA counterpart.
+  # rocmkernels.hip holds the ROCm-only kernels with no CUDA counterpart, and rocmmmagemm.hip the
+  # matrix core GEMMs with fused epilogues (built for every arch, with bodies only where they apply).
   set(NEURALNET_BACKEND_SOURCES
     neuralnet/rocmbackend.cpp
     neuralnet/rocmutils.cpp
     neuralnet/rocmhelpers.hip
     neuralnet/rocmkernels.hip
+    neuralnet/rocmmmagemm.hip
   )
 
 elseif(USE_BACKEND STREQUAL "")
@@ -1640,10 +1642,10 @@ elseif(USE_BACKEND STREQUAL "ROCM")
 
   # ---------- Optional CK DPP GEMM (RDNA2) ----------
   # Composable Kernel's DPP GEMM kernels beat rocBLAS on many transformer projection GEMM shapes on
-  # gfx103x (the backend picks per shape at runtime, see rocmckgemm.h). They only exist for gfx103x,
-  # and CK's headers are slow to compile, so rocmckgemm.hip is built as a separate object for just
-  # the gfx103x archs of the build, after a one-time configure probe (cached) that it compiles
-  # against the installed CK headers.
+  # gfx103x (the backend picks per shape at runtime, see rocmckgemm.h). Newer GPUs have matrix cores,
+  # which the backend's own kernels (rocmmmagemm.hip) use instead, and CK's headers are slow to
+  # compile, so rocmckgemm.hip is built as a separate object for just the gfx103x archs of the build,
+  # after a one-time configure probe (cached) that it compiles against the installed CK headers.
   find_path(KATAGO_CK_INCLUDE_DIR
     NAMES ck/tensor_operation/gpu/device/impl/device_gemm_dpp.hpp
     HINTS ${CMAKE_PREFIX_PATH} ENV HIP_PATH ENV ROCM_PATH
@@ -1664,11 +1666,16 @@ elseif(USE_BACKEND STREQUAL "ROCM")
   endforeach()
   set(_katago_ck_gemm_enabled FALSE)
   if(KATAGO_CK_GEMM_ARCHS AND NOT KATAGO_CK_INCLUDE_DIR)
-    message(STATUS "CK headers (ck/tensor_operation/gpu/device/impl/device_gemm_dpp.hpp) not found; ROCm backend will use hipBLAS for all GEMMs on ${KATAGO_CK_GEMM_ARCHS}")
+    message(STATUS "CK headers (ck/tensor_operation/gpu/device/impl/device_gemm_dpp.hpp) not found; ROCm backend will not use the CK DPP GEMM kernels on ${KATAGO_CK_GEMM_ARCHS}")
   elseif(KATAGO_CK_GEMM_ARCHS)
     # As for the CK FMHA probe above: the signature covers everything the verdict depends on, and
     # the probe compiles with the per-configuration flags the real build will use.
-    file(SHA1 "${CMAKE_SOURCE_DIR}/neuralnet/rocmckgemm.hip" _ck_gemm_src_hash)
+    # rocmckgemm.hip and the headers it includes from this repo.
+    set(_ck_gemm_src_hash "")
+    foreach(_ck_gemm_src rocmckgemm.hip rocmckgemm.h rocmgemmepilogue.h rocmgemmepilogue_device.h rocmfastactivation.h)
+      file(SHA1 "${CMAKE_SOURCE_DIR}/neuralnet/${_ck_gemm_src}" _ck_gemm_one_hash)
+      string(APPEND _ck_gemm_src_hash "${_ck_gemm_one_hash}")
+    endforeach()
     file(SHA1 "${KATAGO_CK_INCLUDE_DIR}/ck/tensor_operation/gpu/device/impl/device_gemm_dpp.hpp" _ck_gemm_hdr_hash)
     set(_ck_gemm_probe_sig "${KATAGO_CK_INCLUDE_DIR}|${CMAKE_HIP_COMPILER}|${CMAKE_HIP_COMPILER_VERSION}|${CMAKE_BUILD_TYPE}|${CMAKE_HIP_FLAGS}|${KATAGO_CK_GEMM_ARCHS}|${_ck_gemm_src_hash}|${_ck_gemm_hdr_hash}")
     if(NOT DEFINED KATAGO_CK_GEMM_COMPILE_OK OR NOT "${KATAGO_CK_GEMM_PROBED_SIG}" STREQUAL "${_ck_gemm_probe_sig}")
@@ -1713,7 +1720,7 @@ elseif(USE_BACKEND STREQUAL "ROCM")
     if(KATAGO_CK_GEMM_COMPILE_OK)
       set(_katago_ck_gemm_enabled TRUE)
     else()
-      message(STATUS "The CK DPP GEMM kernels failed to compile against ${KATAGO_CK_INCLUDE_DIR} (see ${CMAKE_BINARY_DIR}/_katago_ck_gemm_probe/probe_error.log); ROCm backend will use hipBLAS for all GEMMs")
+      message(STATUS "The CK DPP GEMM kernels failed to compile against ${KATAGO_CK_INCLUDE_DIR} (see ${CMAKE_BINARY_DIR}/_katago_ck_gemm_probe/probe_error.log); ROCm backend will not use the CK DPP GEMM kernels")
     endif()
   endif()
   if(_katago_ck_gemm_enabled)
@@ -1731,7 +1738,7 @@ elseif(USE_BACKEND STREQUAL "ROCM")
     target_compile_definitions(katago PRIVATE KATAGO_ROCM_HAS_CK_GEMM=1)
   else()
     if(NOT KATAGO_CK_GEMM_ARCHS)
-      message(STATUS "No gfx103x arch targeted; ROCm backend will use hipBLAS for all GEMMs")
+      message(STATUS "No gfx103x arch targeted; ROCm backend will not use the CK DPP GEMM kernels")
     endif()
     target_compile_definitions(katago PRIVATE KATAGO_ROCM_HAS_CK_GEMM=0)
   endif()
