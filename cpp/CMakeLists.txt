@@ -582,7 +582,7 @@ endif()
 set(BUILD_DISTRIBUTED 0 CACHE BOOL "Build with http support for contributing to distributed training")
 set(USE_BACKEND CACHE STRING "Neural net backend")
 string(TOUPPER "${USE_BACKEND}" USE_BACKEND)
-set_property(CACHE USE_BACKEND PROPERTY STRINGS "" CUDA TENSORRT OPENCL EIGEN METAL ONNX ROCM)
+set_property(CACHE USE_BACKEND PROPERTY STRINGS "" CUDA TENSORRT OPENCL EIGEN METAL ONNX PJRT ROCM)
 
 set(USE_TCMALLOC 0 CACHE BOOL "Use TCMalloc")
 set(NO_GIT_REVISION 0 CACHE BOOL "Disable embedding the git revision into the compiled exe")
@@ -859,6 +859,20 @@ elseif(USE_BACKEND STREQUAL "ONNX")
   set(NEURALNET_BACKEND_SOURCES
     neuralnet/onnxbackend.cpp
     )
+elseif(USE_BACKEND STREQUAL "PJRT")
+  if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    message(FATAL_ERROR "PJRT backend is currently supported on Linux only")
+  endif()
+  message(STATUS "-DUSE_BACKEND=PJRT, using native C++ PJRT backend (TPU/XLA).")
+  set(NEURALNET_BACKEND_SOURCES
+    neuralnet/onnx2stablehlo_text.cpp
+    neuralnet/pjrtbackend.cpp
+  )
+  if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND CMAKE_CXX_COMPILER_VERSION VERSION_LESS 13)
+    # OpenXLA pjrt_c_api.h declares `fn_type* fn_type` fields inside PJRT_Api, which GCC < 13
+    # rejects without -fpermissive (GCC 13+ downgraded this to -Wchanges-meaning).
+    set_source_files_properties(neuralnet/pjrtbackend.cpp PROPERTIES COMPILE_OPTIONS "-fpermissive")
+  endif()
 # --------------------------- ROCM backend (AMD GPU / HIP + MIOpen) ---------------------------
 elseif(USE_BACKEND STREQUAL "ROCM")
   message(STATUS "-DUSE_BACKEND=ROCM, using AMD ROCm backend.")
@@ -919,7 +933,7 @@ elseif(USE_BACKEND STREQUAL "ROCM")
   )
 
 elseif(USE_BACKEND STREQUAL "")
-  message(WARNING "${ColorBoldRed}WARNING: Using dummy neural net backend, intended for non-neural-net testing only, will fail on any code path requiring a neural net. To use neural net, specify -DUSE_BACKEND=CUDA or -DUSE_BACKEND=TENSORRT or -DUSE_BACKEND=OPENCL or -DUSE_BACKEND=EIGEN or -DUSE_BACKEND=ONNX or -DUSE_BACKEND=ROCM to compile with the respective backend.${ColorReset}")
+  message(WARNING "${ColorBoldRed}WARNING: Using dummy neural net backend, intended for non-neural-net testing only, will fail on any code path requiring a neural net. To use neural net, specify -DUSE_BACKEND=CUDA or -DUSE_BACKEND=TENSORRT or -DUSE_BACKEND=OPENCL or -DUSE_BACKEND=EIGEN or -DUSE_BACKEND=ONNX or -DUSE_BACKEND=PJRT or -DUSE_BACKEND=ROCM to compile with the respective backend.${ColorReset}")
   set(NEURALNET_BACKEND_SOURCES neuralnet/dummybackend.cpp)
 else()
   message(FATAL_ERROR "Unrecognized backend: " ${USE_BACKEND})
@@ -1822,6 +1836,11 @@ elseif(USE_BACKEND STREQUAL "ONNX")
           $<TARGET_FILE_DIR:katago>)
     endforeach()
   endif()
+elseif(USE_BACKEND STREQUAL "PJRT")
+  target_compile_definitions(katago PRIVATE USE_PJRT_BACKEND)
+  target_include_directories(katago SYSTEM PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/external/pjrt)
+  target_link_libraries(katago ${CMAKE_DL_LIBS})
+
 endif()
 
 # The TensorRT and ONNX backends both build their network by emitting an ONNX ModelProto with
@@ -1829,7 +1848,7 @@ endif()
 # compile the vendored schema external/onnx/onnx.proto with protoc and link our own protobuf.
 # Serialized bytes are not ABI contact, so our protobuf never meets the one TensorRT links into
 # nvonnxparser, or whichever one lives inside the ONNX Runtime library.
-if(USE_BACKEND STREQUAL "TENSORRT" OR USE_BACKEND STREQUAL "ONNX")
+if(USE_BACKEND STREQUAL "TENSORRT" OR USE_BACKEND STREQUAL "ONNX" OR USE_BACKEND STREQUAL "PJRT")
   # Static by default for ONNX only, and deliberately so - do not unify this with the TensorRT
   # case, which would change how Windows TensorRT builds resolve protobuf. A from-source ONNX
   # Runtime bundles a static protobuf, which module-mode FindProtobuf would otherwise take for a
@@ -1842,7 +1861,7 @@ if(USE_BACKEND STREQUAL "TENSORRT" OR USE_BACKEND STREQUAL "ONNX")
   # Override with -DProtobuf_USE_STATIC_LIBS=FALSE. Only module-mode FindProtobuf honors it: a
   # config-mode protobuf, as from a vcpkg toolchain or protobuf 22 and up with its abseil
   # dependencies, ignores the variable entirely.
-  if(USE_BACKEND STREQUAL "ONNX" AND NOT DEFINED Protobuf_USE_STATIC_LIBS)
+  if((USE_BACKEND STREQUAL "ONNX" OR USE_BACKEND STREQUAL "PJRT") AND NOT DEFINED Protobuf_USE_STATIC_LIBS)
     set(Protobuf_USE_STATIC_LIBS TRUE)
   endif()
   find_package(Protobuf REQUIRED)
@@ -1858,6 +1877,9 @@ if(USE_BACKEND STREQUAL "TENSORRT" OR USE_BACKEND STREQUAL "ONNX")
   # package config (e.g. vcpkg), the variable can resolve to the DLL itself rather than the import
   # lib, and it also omits protobuf's own dependencies such as abseil.
   target_link_libraries(katago protobuf::libprotobuf)
+  if(USE_BACKEND STREQUAL "PJRT")
+    target_link_options(katago PRIVATE "-Wl,--exclude-libs,libprotobuf.a")
+  endif()
 endif()
 
 if(USE_BIGGER_BOARDS_EXPENSIVE)

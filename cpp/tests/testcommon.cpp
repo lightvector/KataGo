@@ -87,6 +87,9 @@ void TestCommon::overrideForBackends(bool& inputsNHWC, bool& useNHWC) {
   (void)inputsNHWC;
   (void)useNHWC;
 #endif
+#ifdef USE_PJRT_BACKEND
+  inputsNHWC = false;
+#endif
 }
 
 std::vector<string> TestCommon::getMultiGameSize9Data() {
