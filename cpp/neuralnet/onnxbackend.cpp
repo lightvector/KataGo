@@ -161,10 +161,11 @@ struct ComputeContext {
   int nnXLen;
   int nnYLen;
   string providerName;
+  // onnxUseFP16 after applying the deprecated onnxOpenVINOPrecision. Auto is the provider default.
+  enabled_t fp16Mode;
   string openvinoDeviceType;
   string openvinoCacheDir;
   // Optional OpenVINO provider options (empty = not passed to ORT)
-  string openvinoPrecision;   // FP16 / FP32 / ACCURACY (GPU only; the NPU is FP16-only)
   string openvinoNumStreams;  // 1-8
   bool transformerNHWC;         // run the trunk block stack channel-last (NHWC)
   bool skipScale8;              // skip the scale8 FP16-range workaround (see createComputeContext)
@@ -182,9 +183,9 @@ struct ComputeContext {
       nnXLen(xLen),
       nnYLen(yLen),
       providerName("cpu"),
+      fp16Mode(enabled_t::Auto),
       openvinoDeviceType("GPU"),
       openvinoCacheDir(""),
-      openvinoPrecision(""),
       openvinoNumStreams(""),
       transformerNHWC(true),
       skipScale8(false),
@@ -193,6 +194,7 @@ struct ComputeContext {
 };
 
 static std::vector<std::string> parseDeviceNames(const std::string& deviceType);
+static bool deviceListIncludesNpu(const std::string& deviceType);
 
 ComputeContext* NeuralNet::createComputeContext(
   const std::vector<int>& gpuIdxs,
@@ -206,18 +208,9 @@ ComputeContext* NeuralNet::createComputeContext(
 ) {
   (void)gpuIdxs;
   (void)homeDataDirOverride;
-  // The emitted ONNX graph is fp32, and inference precision is chosen internally by the
-  // execution provider (e.g. OpenVINO downcasts to FP16 per onnxOpenVINOPrecision). KataGo's
-  // global useFP16 flag therefore cannot force FP16 here, so fail loudly instead of silently
-  // ignoring a request. useFP16 = false is honored, though: for the OpenVINO provider it
-  // forces precision = FP32 below.
-  if(useFP16Mode == enabled_t::True)
-    throw StringError(
-      "ONNX backend: useFP16 = true is not supported and cannot be honored. "
-      "Precision is controlled by the execution provider; for the OpenVINO provider set "
-      "onnxOpenVINOPrecision (e.g. FP16/FP32/ACCURACY). Leave useFP16 unset/auto, or set it "
-      "to false to force full FP32.");
-
+  // Logged before any config check can throw, since provider behavior varies across ORT versions.
+  if(logger != NULL)
+    logger->write("ONNX backend: ONNX Runtime version " + Ort::GetVersionString());
   ComputeContext* ctx = new ComputeContext(nnXLen, nnYLen);
 
   // Provider selection. OpenVINO is the EP used for Intel Arc GPUs.
@@ -226,19 +219,42 @@ ComputeContext* NeuralNet::createComputeContext(
   // OpenVINO EP options.
   ctx->openvinoDeviceType = cfg.contains("onnxOpenVINODeviceType") ? cfg.getString("onnxOpenVINODeviceType") : "GPU";
   ctx->openvinoCacheDir = cfg.contains("onnxOpenVINOCacheDir") ? cfg.getString("onnxOpenVINOCacheDir") : "";
-  ctx->openvinoPrecision = cfg.contains("onnxOpenVINOPrecision") ? cfg.getString("onnxOpenVINOPrecision") : "";
   ctx->openvinoNumStreams = cfg.contains("onnxOpenVINONumStreams") ? cfg.getString("onnxOpenVINONumStreams") : "";
   ctx->padBatchMode = cfg.contains("onnxPadBatch") ? cfg.getEnabled("onnxPadBatch") : enabled_t::Auto;
 
-  // useFP16 = false is an explicit request for full FP32 on every other backend. The only
-  // provider here that downcasts an fp32 graph by default is OpenVINO (GPU/NPU run FP16
-  // unless told otherwise), so honor the request by forcing its precision option to FP32
-  // when the user has not explicitly set onnxOpenVINOPrecision themselves.
-  if(useFP16Mode == enabled_t::False && ctx->providerName == "openvino" && ctx->openvinoPrecision.empty()) {
-    ctx->openvinoPrecision = "FP32";
-    if(logger != NULL)
-      logger->write("ONNX backend: useFP16 = false, forcing OpenVINO precision = FP32");
+  // Precision works as on other backends. Auto is the provider's default, which is FP16 for
+  // OpenVINO and FP32 for every other provider. True is FP16, which only OpenVINO supports. False
+  // is FP32, which on an NPU is done by running that thread on the CPU, see usesCpuFallback.
+  ctx->fp16Mode = useFP16Mode;
+  if(ctx->providerName == "openvino" && cfg.contains("onnxOpenVINOPrecision")) {
+    // Deprecated in favor of onnxUseFP16. FP16 and FP32 are accepted since they mean exactly
+    // onnxUseFP16 = true and false. The provider's ACCURACY value is rejected. It keeps whatever
+    // precision the graph has, which is not FP32 for a .onnx file that contains FP16 operations.
+    const string precision = Global::toUpper(Global::trim(cfg.getString("onnxOpenVINOPrecision")));
+    if(precision != "FP16" && precision != "FP32")
+      throw StringError(
+        "ONNX backend: onnxOpenVINOPrecision = " + cfg.getString("onnxOpenVINOPrecision") + " is not supported. "
+        "onnxOpenVINOPrecision is deprecated, use onnxUseFP16 = false for FP32 or onnxUseFP16 = true for FP16.");
+    const enabled_t precisionMode = precision == "FP16" ? enabled_t::True : enabled_t::False;
+    // onnxUseFP16 takes precedence. This is also how an FP32 reference evaluator, created with
+    // useFP16 forced to false, overrides the config.
+    if(ctx->fp16Mode == enabled_t::Auto)
+      ctx->fp16Mode = precisionMode;
+    if(logger != NULL) {
+      if(ctx->fp16Mode == precisionMode)
+        logger->write(
+          "ONNX backend: WARNING - onnxOpenVINOPrecision is deprecated, use onnxUseFP16 = " +
+          string(precisionMode == enabled_t::True ? "true" : "false") + " instead");
+      else
+        logger->write(
+          "ONNX backend: WARNING - onnxOpenVINOPrecision is deprecated. Ignoring it, since precision is "
+          "set by useFP16, or this is an FP32 evaluator created for testing.");
+    }
   }
+  if(ctx->fp16Mode == enabled_t::True && ctx->providerName != "openvino")
+    throw StringError(
+      "ONNX backend: FP16 (onnxUseFP16 or useFP16 = true) is not supported with onnxProvider = " + ctx->providerName +
+      ", which runs the neural net in FP32. Only the openvino provider supports FP16.");
 
   // Trunk layout for transformer models. Default NHWC (channel-last), matching the TensorRT
   // backend's trtTransformerNHWC default. NHWC is markedly faster for transformer trunks on
@@ -281,6 +297,13 @@ ComputeContext* NeuralNet::createComputeContext(
   // and are allowed.
   if(ctx->providerName == "openvino") {
     for(int t = 0; t < (int)ctx->perThreadDeviceType.size(); t++) {
+      // The provider still accepts an old device_type form with a precision suffix, such as
+      // GPU_FP16, which would set precision in a second place. OpenVINO device names never
+      // contain an underscore.
+      if(ctx->perThreadDeviceType[t].find('_') != string::npos)
+        throw StringError(
+          "ONNX backend: OpenVINO device_type " + ctx->perThreadDeviceType[t] + " is not supported. "
+          "Remove the precision suffix and set onnxUseFP16 instead.");
       std::vector<std::string> deviceNames = parseDeviceNames(ctx->perThreadDeviceType[t]);
       bool allCpu = !deviceNames.empty();
       for(const std::string& name : deviceNames) {
@@ -292,26 +315,6 @@ ComputeContext* NeuralNet::createComputeContext(
           "ONNX backend: OpenVINO provider with device_type = " + ctx->perThreadDeviceType[t] +
           " is not supported. For CPU inference use onnxProvider = cpu (or the Eigen backend); "
           "the OpenVINO provider is for GPU/NPU acceleration only.");
-    }
-  }
-
-  // The NPU runs FP16 only, so an FP32 request (useFP16 = false, or an explicit
-  // onnxOpenVINOPrecision = FP32) cannot be honored on an NPU-only device. Fail loudly like
-  // other backends do for impossible precision requests, rather than letting the EP quietly
-  // run FP16 anyway. Mixed composite strings (e.g. AUTO:GPU,NPU) are left to the EP.
-  if(ctx->providerName == "openvino" && Global::toUpper(Global::trim(ctx->openvinoPrecision)) == "FP32") {
-    for(int t = 0; t < (int)ctx->perThreadDeviceType.size(); t++) {
-      std::vector<std::string> deviceNames = parseDeviceNames(ctx->perThreadDeviceType[t]);
-      bool allNpu = !deviceNames.empty();
-      for(const std::string& name : deviceNames) {
-        if(name != "NPU")
-          allNpu = false;
-      }
-      if(allNpu)
-        throw StringError(
-          "ONNX backend: FP32 precision was requested (useFP16 = false or onnxOpenVINOPrecision = FP32) "
-          "but device_type " + ctx->perThreadDeviceType[t] + " is an NPU, which only supports FP16 "
-          "inference. Unset useFP16 and onnxOpenVINOPrecision, or use a GPU device for this thread.");
     }
   }
 
@@ -373,6 +376,12 @@ static std::vector<std::string> parseDeviceNames(const std::string& deviceType) 
   return names;
 }
 
+// True if an OpenVINO device_type string can select an NPU. Matches NPU anywhere in the string,
+// so that composite prefixes parseDeviceNames does not know, such as BATCH:, still count.
+static bool deviceListIncludesNpu(const std::string& deviceType) {
+  return Global::toUpper(deviceType).find("NPU") != string::npos;
+}
+
 //--------------------------------------------------------------
 // Helper: should this handle pad every inference up to the max batch size?
 //
@@ -402,19 +411,33 @@ static bool padsBatchForDevice(const string& providerName, enabled_t padBatchMod
   if(providerName == "directml")
     return true;
   if(providerName == "openvino") {
-    // Match NPU anywhere in the raw string rather than only in parsed device names, so that
-    // composite strings with prefixes other than AUTO/MULTI/HETERO (e.g. BATCH:NPU) still count.
-    if(Global::toUpper(deviceType).find("NPU") != string::npos)
+    if(deviceListIncludesNpu(deviceType))
       return true;
   }
   return false;
 }
 
-static bool shouldPadBatch(const ComputeContext* ctx, int serverThreadIdx) {
-  string threadDeviceType = ctx->openvinoDeviceType;
+static string getThreadDeviceType(const ComputeContext* ctx, int serverThreadIdx) {
   if(serverThreadIdx >= 0 && serverThreadIdx < (int)ctx->perThreadDeviceType.size())
-    threadDeviceType = ctx->perThreadDeviceType[serverThreadIdx];
-  return padsBatchForDevice(ctx->providerName, ctx->padBatchMode, threadDeviceType);
+    return ctx->perThreadDeviceType[serverThreadIdx];
+  return ctx->openvinoDeviceType;
+}
+
+// Whether this server thread runs on ONNX Runtime's CPU provider instead of OpenVINO. The NPU only
+// runs FP16, so in FP32 mode a thread whose device string can select an NPU runs on the CPU, as the
+// Metal backend does for the Neural Engine. The CPU provider ships in every ONNX package, unlike
+// OpenVINO's own CPU plugin.
+static bool usesCpuFallback(const ComputeContext* ctx, int serverThreadIdx) {
+  return ctx->providerName == "openvino" && ctx->fp16Mode == enabled_t::False &&
+    deviceListIncludesNpu(getThreadDeviceType(ctx, serverThreadIdx));
+}
+
+static string getThreadProvider(const ComputeContext* ctx, int serverThreadIdx) {
+  return usesCpuFallback(ctx, serverThreadIdx) ? string("cpu") : ctx->providerName;
+}
+
+static bool shouldPadBatch(const ComputeContext* ctx, int serverThreadIdx) {
+  return padsBatchForDevice(getThreadProvider(ctx, serverThreadIdx), ctx->padBatchMode, getThreadDeviceType(ctx, serverThreadIdx));
 }
 
 //--------------------------------------------------------------
@@ -439,6 +462,8 @@ struct ComputeHandle {
 
   // Pad short batches out to a constant number of rows, see shouldPadBatch().
   bool padBatch;
+  // Only the OpenVINO provider runs the fp32 graph at FP16, which it does unless in FP32 mode.
+  bool usingFP16;
 
   ComputeHandle(ComputeContext* context, const LoadedModel& loadedModel, Logger* logger, int deviceIdxForThread, int serverThreadIdx, bool requireExactNNLen)
     : ctx(context),
@@ -450,7 +475,8 @@ struct ComputeHandle {
       numValueChannels(loadedModel.modelDesc.numValueChannels),
       numScoreValueChannels(loadedModel.modelDesc.numScoreValueChannels),
       numOwnershipChannels(loadedModel.modelDesc.numOwnershipChannels),
-      padBatch(shouldPadBatch(context, serverThreadIdx))
+      padBatch(shouldPadBatch(context, serverThreadIdx)),
+      usingFP16(getThreadProvider(context, serverThreadIdx) == "openvino" && context->fp16Mode != enabled_t::False)
   {
     // The graph either comes verbatim from a .onnx file, or is emitted here from the .bin.gz weights
     // by the same emitter the TensorRT backend uses. Either way Ort::Session parses it directly. The
@@ -524,8 +550,19 @@ struct ComputeHandle {
 
     Ort::SessionOptions sessionOpts;
 
-    // Select execution provider based on providerName.
-    const string& provider = ctx->providerName;
+    const string provider = getThreadProvider(ctx, serverThreadIdx);
+    if(usesCpuFallback(ctx, serverThreadIdx)) {
+      // Also shown on stderr when the log only goes to a file, as the Metal backend does, since a
+      // much slower engine with the explanation only in a log file would be confusing.
+      const string msg =
+        "ONNX backend thread " + Global::intToString(serverThreadIdx) + ": device_type " +
+        getThreadDeviceType(ctx, serverThreadIdx) + " can use the NPU, which only runs FP16. FP16 is "
+        "disabled, so this thread runs on the CPU in FP32 instead, which is much slower.";
+      if(logger != NULL)
+        logger->write(msg);
+      if(logger == NULL || (!logger->isLoggingToStderr() && !logger->isLoggingToStdout()))
+        cerr << msg << endl;
+    }
     if(provider == "coreml") {
 #ifdef __APPLE__
       uint32_t coremlFlags = COREML_FLAG_CREATE_MLPROGRAM;
@@ -564,10 +601,7 @@ struct ComputeHandle {
       // CPU with N x M worker pools. Pin it to 1 for this provider only.
       sessionOpts.SetIntraOpNumThreads(1);
 
-      // --- Determine this thread's device_type ---
-      string threadDeviceType = ctx->openvinoDeviceType;  // global default
-      if(serverThreadIdx >= 0 && serverThreadIdx < (int)ctx->perThreadDeviceType.size())
-        threadDeviceType = ctx->perThreadDeviceType[serverThreadIdx];
+      const string threadDeviceType = getThreadDeviceType(ctx, serverThreadIdx);
 
       // --- Build EP option map ---
       std::unordered_map<std::string, std::string> openvinoOpts;
@@ -593,14 +627,14 @@ struct ComputeHandle {
           openvinoOpts[ortKey] = val;
       };
       setIfNotEmpty("cache_dir",   ctx->openvinoCacheDir);
-      setIfNotEmpty("precision",   ctx->openvinoPrecision);
+      setIfNotEmpty("precision",   ctx->fp16Mode == enabled_t::True ? "FP16" : ctx->fp16Mode == enabled_t::False ? "FP32" : "");
       setIfNotEmpty("num_streams", ctx->openvinoNumStreams);
 
       // Some ORT OpenVINO builds reject optional keys. cache_dir and num_streams are
       // tuning-only, so if the EP rejects the option set, retry without them and degrade
-      // gracefully. precision is never dropped: silently discarding a precision request
-      // (useFP16 = false or onnxOpenVINOPrecision) could run the net at a different precision
-      // than the user demanded, so a rejection with precision set stays fatal.
+      // gracefully. precision is never dropped: silently discarding a precision request from
+      // onnxUseFP16 could run the net at a different precision than the user demanded, so a
+      // rejection with precision set stays fatal.
       static const char* droppableKeys[] = {
         "cache_dir", "num_streams"
       };
@@ -611,7 +645,7 @@ struct ComputeHandle {
         if(openvinoOpts.count("precision") > 0)
           throw StringError(
             string("ONNX backend: OpenVINO provider rejected its options. The precision option "
-            "was kept because it was requested via useFP16 or onnxOpenVINOPrecision, and this "
+            "was kept because it comes from the FP16 setting, and this "
             "EP or device may not support it. Error: ") + err.what());
         throw;
       };
@@ -800,14 +834,11 @@ ComputeHandle* NeuralNet::createComputeHandle(
     logger->write("ONNX backend thread " + Global::intToString(serverThreadIdx) +
                   ": Model name: " + loadedModel->modelDesc.name +
                   " (" + loadedModel->modelDesc.getShortInfoString() + ")");
+    const string threadProvider = getThreadProvider(context, serverThreadIdx);
     string deviceInfo =
-      context->providerName == "openvino"
-      ? (serverThreadIdx >= 0 && serverThreadIdx < (int)context->perThreadDeviceType.size()
-         ? context->perThreadDeviceType[serverThreadIdx]
-         : context->openvinoDeviceType)
-      : Global::intToString(gpuIdxForThisThread);
+      threadProvider == "openvino" ? getThreadDeviceType(context, serverThreadIdx) : Global::intToString(gpuIdxForThisThread);
     logger->write("ONNX backend thread " + Global::intToString(serverThreadIdx) +
-                  ": provider=" + context->providerName + " deviceIdx=" + deviceInfo);
+                  ": provider=" + threadProvider + " deviceIdx=" + deviceInfo);
   }
 
   return new ComputeHandle(context, *loadedModel, logger, gpuIdxForThisThread, serverThreadIdx, requireExactNNLen);
@@ -818,10 +849,7 @@ void NeuralNet::freeComputeHandle(ComputeHandle* computeHandle) {
 }
 
 bool NeuralNet::isUsingFP16(const ComputeHandle* handle) {
-  (void)handle;
-  // The emitted ONNX graph is fp32, and precision is delegated to the execution provider,
-  // which may downcast internally, so from KataGo's perspective this is fp32.
-  return false;
+  return handle->usingFP16;
 }
 
 bool NeuralNet::setIsWarmup(const ComputeHandle* handle, bool isWarmup) {
@@ -1319,9 +1347,11 @@ void NeuralNet::printDevices() {
   cout << "    onnxOpenVINODeviceTypeThread0 = NPU" << endl;
   cout << "    onnxOpenVINODeviceTypeThread1 = GPU" << endl;
   cout << endl;
+  cout << "  Precision (all providers):" << endl;
+  cout << "    onnxUseFP16 = auto                    (FP16 with openvino, FP32 otherwise; false forces FP32)" << endl;
+  cout << endl;
   cout << "  Optional tuning:" << endl;
   cout << "    onnxOpenVINOCacheDir = katago_ov_cache" << endl;
-  cout << "    onnxOpenVINOPrecision = FP16" << endl;
   cout << "    onnxOpenVINONumStreams = 2" << endl;
 }
 
