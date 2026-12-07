@@ -182,11 +182,11 @@ namespace {
         testAssert(numGamesRemaining >= 0);
         if(numGamesRemaining > 0) {
           if(numCandidateWinPoints >= numTotalGames * requiredCandidateWinProp) {
-            logger.write("Candidate has already won enough games, terminating remaning games");
+            logger.write("Candidate has already won enough games, terminating remaining games");
             terminated.store(true);
           }
           else if(numCandidateWinPoints + numGamesRemaining + 1e-10 < numTotalGames * requiredCandidateWinProp) {
-            logger.write("Candidate has already lost too many games, terminating remaning games");
+            logger.write("Candidate has already lost too many games, terminating remaining games");
             terminated.store(true);
           }
         }

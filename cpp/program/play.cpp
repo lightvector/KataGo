@@ -16,7 +16,7 @@ using namespace std;
 //----------------------------------------------------------------------------------------------------------
 
 InitialPosition::InitialPosition()
-  :board(),hist(),pla(C_EMPTY)
+  :board(),hist(),pla(C_EMPTY),isPlainFork(false),isSekiFork(false),isHintFork(false),trainingWeight(1.0)
 {}
 InitialPosition::InitialPosition(const Board& b, const BoardHistory& h, Player p, bool plainFork, bool sekiFork, bool hintFork, double tw)
   :board(b),hist(h),pla(p),isPlainFork(plainFork),isSekiFork(sekiFork),isHintFork(hintFork),trainingWeight(tw)

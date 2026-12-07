@@ -491,6 +491,9 @@ float SgfNode::getKomiOrDefault(float defaultKomi) const {
   bool suc = Global::tryStringToFloat(getSingleProperty("KM"), komi);
   if(!suc)
     propertyFail("Could not parse komi in sgf");
+  //Also rejects NaN. Checked before anything converts komi to an integer, which would be undefined for huge values.
+  if(!(komi >= Rules::MIN_USER_KOMI && komi <= Rules::MAX_USER_KOMI))
+    propertyFail("Komi in sgf is out of range: " + getSingleProperty("KM"));
 
   if(!Rules::komiIsIntOrHalfInt(komi)) {
     //Hack - if the komi is a quarter integer and it looks like a Chinese GoGoD file, then double komi and accept

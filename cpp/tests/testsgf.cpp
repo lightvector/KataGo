@@ -1914,6 +1914,26 @@ xo.o.
     cout << "Sgf position sample weight validation tests passed" << endl;
   }
 
+  {
+    //Komi outside the range accepted elsewhere is a parse error rather than undefined behavior.
+    auto komiFails = [](const string& km) {
+      std::unique_ptr<CompactSgf> sgf = CompactSgf::parse("(;FF[4]GM[1]SZ[9]KM[" + km + "])");
+      try {
+        sgf->getRulesOrFailAllowUnspecified(Rules());
+      }
+      catch(const StringError&) {
+        return true;
+      }
+      return false;
+    };
+    testAssert(!komiFails("6.5"));
+    testAssert(!komiFails("-400"));
+    testAssert(komiFails("1e20"));
+    testAssert(komiFails("-500"));
+    testAssert(komiFails("nan"));
+    cout << "Sgf komi range tests passed" << endl;
+  }
+
 }
 
 

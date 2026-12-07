@@ -323,7 +323,6 @@ struct Search {
   );
 
   //Without performing a whole search, recompute the root nn output for any root-level parameters.
-  void maybeRecomputeRootNNOutput();
 
   //Expert manual playout-by-playout interface
   void beginSearch(bool pondering);

@@ -78,6 +78,9 @@ int MainCmds::match(const vector<string>& args) {
     vector<bool> includeBot(numBots);
     if(cfg.contains("includeBots")) {
       vector<int> includeBotIdxs = cfg.getInts("includeBots",0,Setup::MAX_BOT_PARAMS_FROM_CFG);
+      for(int i = 0; i<includeBotIdxs.size(); i++)
+        if(includeBotIdxs[i] < 0 || includeBotIdxs[i] >= numBots)
+          throw StringError("includeBots value " + Global::intToString(includeBotIdxs[i]) + " is out of range, numBots is " + Global::intToString(numBots));
       for(int i = 0; i<numBots; i++) {
         if(contains(includeBotIdxs,i))
           includeBot[i] = true;

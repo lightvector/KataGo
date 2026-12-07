@@ -251,8 +251,10 @@ int MainCmds::selfplay(const vector<string>& args) {
   //Initialize the initial neural net
   {
     bool success = loadLatestNeuralNetIntoManager(NULL);
+    if(!success && shouldStop.load())
+      throw StringError("Stopped by a signal before the initial neural net was loaded");
     if(!success)
-      throw StringError("Either could not load latest neural net or access/write appopriate directories");
+      throw StringError("Either could not load latest neural net or access/write appropriate directories");
   }
 
   //Check for unused config keys
