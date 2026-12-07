@@ -1714,6 +1714,24 @@ xxxxxxxx.
       dataWriter.writeGame(*data);
       dataWriter.flushIfNonempty();
 
+      //A fork of this game continues its turn numbering from the game's own start rather than from 0.
+      {
+        testAssert(data->startHist.initialTurnNumber == 40);
+        PlaySettings forkPlaySettings = playSettings;
+        forkPlaySettings.forkGameProb = 1.0;
+        Rand forkRand(seed + "-fork");
+        Search* forkBot = new Search(params, nnEval, &logger, seed + "-fork");
+        ForkData forkTestData;
+        Play::maybeForkGame(data, &forkTestData, forkPlaySettings, forkRand, forkBot);
+        const InitialPosition* fork = forkTestData.get(forkRand);
+        testAssert(fork != NULL);
+        testAssert(fork->hist.initialTurnNumber == 40);
+        testAssert(fork->hist.moveHistory.size() >= 1);
+        cout << "Fork turn number " << fork->hist.getCurrentTurnNumber() << " after " << fork->hist.moveHistory.size() << " moves" << endl;
+        delete fork;
+        delete forkBot;
+      }
+
       delete data;
       delete gameRunner;
       delete forkData;

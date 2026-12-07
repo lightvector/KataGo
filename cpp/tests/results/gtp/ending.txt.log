@@ -338,9 +338,9 @@ NN batches: 12
 NN avg batch size: 1
 PV: A3 F4 A1 C1 A5 pass pass
 Tree:
-: T  -8.68c W -12.35c S   0.16c ( -0.0 L  -0.0) N     100  --  A3 F4 A1 C1 A5 pass pass
+: T  -8.60c W -12.46c S   0.16c ( -0.0 L  -0.0) N     100  --  A3 F4 A1 C1 A5 pass pass
 ---White(^)---
-A3  : T  -7.37c W -11.16c S   0.22c ( -0.0 L  -0.0) LCB  -18.54c P 59.37% WF  98.2 PSV      98 N      98  --  A3 F4 A1 C1 A5 pass pass
+A3  : T  -7.28c W -11.28c S   0.22c ( -0.0 L  -0.0) LCB  -18.60c P 59.37% WF  98.2 PSV      98 N      98  --  A3 F4 A1 C1 A5 pass pass
 C1  : T -90.04c W -85.77c S  -4.27c ( -1.2 L  -1.0) LCB -440.04c P 16.20% WF   0.8 PSV       1 N       1  --  C1
 
 : = A3
@@ -364,10 +364,10 @@ NN batches: 2
 NN avg batch size: 1
 PV: F4 A1 C1 A5 pass pass
 Tree:
-: T   7.46c W  10.65c S  -0.02c ( -0.0 L  -0.0) N     100  --  F4 A1 C1 A5 pass pass
+: T   7.46c W  10.84c S  -0.02c ( -0.0 L  -0.0) N     100  --  F4 A1 C1 A5 pass pass
 ---Black(^)---
-F4  : T  11.56c W  14.23c S   0.14c ( +0.0 L  +0.1) LCB   -5.47c P 11.03% WF  37.0 PSV      93 N      36  --  F4 A1 C1 A5 pass pass
-C1  : T   4.27c W   7.88c S  -0.13c ( -0.0 L  -0.0) LCB   -9.54c P 82.37% WF  61.1 PSV      62 N      62  --  C1 A1 F4 A5 pass pass
+F4  : T  11.46c W  14.34c S   0.14c ( +0.0 L  +0.1) LCB   -5.89c P 11.03% WF  38.0 PSV      90 N      37  --  F4 A1 C1 A5 pass pass
+C1  : T   4.21c W   8.02c S  -0.13c ( -0.0 L  -0.0) LCB   -9.91c P 82.37% WF  60.1 PSV      61 N      61  --  C1 A1 F4 A5 pass pass
 F5  : T -26.34c W -23.87c S  -2.47c ( -0.7 L  -0.7) LCB -376.34c P  1.15% WF   0.9 PSV       0 N       1  --  F5
 
 : = F4
@@ -385,17 +385,17 @@ F5  : T -26.34c W -23.87c S  -2.47c ( -0.7 L  -0.7) LCB -376.34c P  1.15% WF   0
 koPOSITIONALscoreAREAtaxNONEsui1komi5
 Time taken: ###
 Root visits: 100
-New playouts: 64
+New playouts: 63
 NN rows: 21
 NN batches: 21
 NN avg batch size: 1
 PV: A1 C1 A5 pass pass
 Tree:
-: T  -7.28c W  -9.29c S   0.17c ( +0.0 L  -0.0) N     100  --  A1 C1 A5 pass pass
+: T  -7.19c W  -9.29c S   0.17c ( +0.0 L  -0.0) N     100  --  A1 C1 A5 pass pass
 ---White(^)---
-A1  : T  -5.83c W  -7.74c S   0.25c ( +0.0 L  +0.0) LCB  -15.88c P 66.29% WF  97.4 PSV      97 N      97  --  A1 C1 A5 pass pass
-C1  : T -94.51c W -90.15c S  -4.37c ( -1.2 L  -1.3) LCB -444.51c P 17.18% WF   0.8 PSV       1 N       1  --  C1
-A5  : T -71.70c W -93.76c S  -4.45c ( -1.2 L  -1.1) LCB -421.70c P  5.37% WF   0.8 PSV       0 N       1  --  A5
+A1  : T  -5.73c W  -7.74c S   0.25c ( +0.0 L  +0.0) LCB  -15.84c P 66.29% WF  97.4 PSV      97 N      97  --  A1 C1 A5 pass pass
+C1  : T -94.52c W -90.15c S  -4.37c ( -1.2 L  -1.3) LCB -444.52c P 17.18% WF   0.8 PSV       1 N       1  --  C1
+A5  : T -71.71c W -93.76c S  -4.45c ( -1.2 L  -1.1) LCB -421.71c P  5.37% WF   0.8 PSV       0 N       1  --  A5
 
 : = A1
 : Controller: play b pass

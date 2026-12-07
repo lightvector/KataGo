@@ -118,7 +118,7 @@ function countSides() {
 }
 grep -v 'Avg move time used' tests/results/match.txt > tests/results/match.txt.tmp
 mv tests/results/match.txt.tmp tests/results/match.txt
-sed -i 's/nnRandSeed. = .*$/nnRandSeed = ###/g' tests/results/match.txt
+sed -i -E 's/nnRandSeed[0-9,]* = .*$/nnRandSeed = ###/g' tests/results/match.txt
 sed -i 's/Git revision: .*$/Git revision: ###/g' tests/results/match.txt
 countSides tests/results/matchsgfs/games.sgfs
 countSides tests/results/matchsgfs2/games.sgfs

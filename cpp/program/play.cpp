@@ -1335,7 +1335,7 @@ static void runScoreCenterPreSearch(Search* bot, Player pla, const PlaySettings&
      bot->searchParams.maxVisits > 10 && bot->searchParams.maxPlayouts > 10) {
     int64_t oldMaxVisits = bot->searchParams.maxVisits;
     bot->searchParams.maxVisits = 10;
-    bot->runWholeSearchAndGetMove(pla);
+    bot->runWholeSearch(pla);
     bot->searchParams.maxVisits = oldMaxVisits;
   }
 }

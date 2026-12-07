@@ -4,19 +4,19 @@ Running search tests introduced after v8 nets
 : Cuda backend thread 0: Model version 8 useFP16 = true useNHWC = true
 : Cuda backend thread 0: Model name: b6c96-s175395328-d26788732 (convnet, 1027911 params)
 : CUDA backend: running 1x1 NHWC convolutions as a GEMM
-: Cuda backend thread 0: using CUDA graphs for forward passes
+: Cuda backend thread 0: using CUDA graphs for forward passes at batch sizes up to 256
 : Initializing neural net buffer to be size 9 * 9 allowing smaller boards
 : Cuda backend thread 0: Found GPU NVIDIA RTX A5000 memory 25285623808 compute capability major 8 minor 6
 : Cuda backend thread 0: Model version 8 useFP16 = true useNHWC = true
 : Cuda backend thread 0: Model name: b6c96-s175395328-d26788732 (convnet, 1027911 params)
 : CUDA backend: running 1x1 NHWC convolutions as a GEMM
-: Cuda backend thread 0: using CUDA graphs for forward passes
+: Cuda backend thread 0: using CUDA graphs for forward passes at batch sizes up to 256
 : Initializing neural net buffer to be size 9 * 9 exactly
 : Cuda backend thread 0: Found GPU NVIDIA RTX A5000 memory 25285623808 compute capability major 8 minor 6
 : Cuda backend thread 0: Model version 8 useFP16 = true useNHWC = true
 : Cuda backend thread 0: Model name: b6c96-s175395328-d26788732 (convnet, 1027911 params)
 : CUDA backend: running 1x1 NHWC convolutions as a GEMM
-: Cuda backend thread 0: using CUDA graphs for forward passes
+: Cuda backend thread 0: using CUDA graphs for forward passes at batch sizes up to 256
 TEST EXACT (NO MASKING) VS MASKED 9x9 ==========================================================================
 BASIC
 MoveNum: 3 HASH: 51A2E952B6FF793C9B33F3C9C4FAA3F6
@@ -124,13 +124,13 @@ F7  : T -30.98c W -27.07c S  -3.91c ( -1.8 L  -1.7) LCB -380.98c P  2.32% WF   0
 : Cuda backend thread 0: Model version 8 useFP16 = true useNHWC = true
 : Cuda backend thread 0: Model name: b6c96-s175395328-d26788732 (convnet, 1027911 params)
 : CUDA backend: running 1x1 NHWC convolutions as a GEMM
-: Cuda backend thread 0: using CUDA graphs for forward passes
+: Cuda backend thread 0: using CUDA graphs for forward passes at batch sizes up to 256
 : Initializing neural net buffer to be size 19 * 19 exactly
 : Cuda backend thread 0: Found GPU NVIDIA RTX A5000 memory 25285623808 compute capability major 8 minor 6
 : Cuda backend thread 0: Model version 8 useFP16 = true useNHWC = true
 : Cuda backend thread 0: Model name: b6c96-s175395328-d26788732 (convnet, 1027911 params)
 : CUDA backend: running 1x1 NHWC convolutions as a GEMM
-: Cuda backend thread 0: using CUDA graphs for forward passes
+: Cuda backend thread 0: using CUDA graphs for forward passes at batch sizes up to 256
 TEST EXACT (NO MASKING) VS MASKED ==========================================================================
 BASIC
 MoveNum: 11 HASH: 2C25470E65B6D05041FBAA25100A43F4
@@ -246,13 +246,13 @@ TEST SYMMETRY AVGING ===========================================================
 : Cuda backend thread 0: Model version 8 useFP16 = true useNHWC = true
 : Cuda backend thread 0: Model name: b6c96-s175395328-d26788732 (convnet, 1027911 params)
 : CUDA backend: running 1x1 NHWC convolutions as a GEMM
-: Cuda backend thread 0: using CUDA graphs for forward passes
+: Cuda backend thread 0: using CUDA graphs for forward passes at batch sizes up to 256
 : GPU 0 finishing, processed 196 rows 196 batches
 : Cuda backend thread 0: Found GPU NVIDIA RTX A5000 memory 25285623808 compute capability major 8 minor 6
 : Cuda backend thread 0: Model version 8 useFP16 = true useNHWC = true
 : Cuda backend thread 0: Model name: b6c96-s175395328-d26788732 (convnet, 1027911 params)
 : CUDA backend: running 1x1 NHWC convolutions as a GEMM
-: Cuda backend thread 0: using CUDA graphs for forward passes
+: Cuda backend thread 0: using CUDA graphs for forward passes at batch sizes up to 256
 BASIC
 MoveNum: 8 HASH: CD3FB5DC05D00B0870968B214E383553
    A B C D E F G H J K L M N O P Q R S T
@@ -350,13 +350,13 @@ Q15 : T   4.13c W   3.11c S   1.02c ( +1.0 L  +1.7) LCB  354.13c P  1.22% WF   1
 : Cuda backend thread 0: Model version 8 useFP16 = true useNHWC = true
 : Cuda backend thread 0: Model name: b6c96-s175395328-d26788732 (convnet, 1027911 params)
 : CUDA backend: running 1x1 NHWC convolutions as a GEMM
-: Cuda backend thread 0: using CUDA graphs for forward passes
+: Cuda backend thread 0: using CUDA graphs for forward passes at batch sizes up to 256
 : GPU 0 finishing, processed 202 rows 202 batches
 : Cuda backend thread 0: Found GPU NVIDIA RTX A5000 memory 25285623808 compute capability major 8 minor 6
 : Cuda backend thread 0: Model version 8 useFP16 = true useNHWC = true
 : Cuda backend thread 0: Model name: b6c96-s175395328-d26788732 (convnet, 1027911 params)
 : CUDA backend: running 1x1 NHWC convolutions as a GEMM
-: Cuda backend thread 0: using CUDA graphs for forward passes
+: Cuda backend thread 0: using CUDA graphs for forward passes at batch sizes up to 256
 TEST NN TEMPERATURE ==========================================================================
 BASELINE
 : GPU 0 finishing, processed 0 rows 0 batches
@@ -364,13 +364,13 @@ BASELINE
 : Cuda backend thread 0: Model version 8 useFP16 = true useNHWC = true
 : Cuda backend thread 0: Model name: b6c96-s175395328-d26788732 (convnet, 1027911 params)
 : CUDA backend: running 1x1 NHWC convolutions as a GEMM
-: Cuda backend thread 0: using CUDA graphs for forward passes
+: Cuda backend thread 0: using CUDA graphs for forward passes at batch sizes up to 256
 : GPU 0 finishing, processed 0 rows 0 batches
 : Cuda backend thread 0: Found GPU NVIDIA RTX A5000 memory 25285623808 compute capability major 8 minor 6
 : Cuda backend thread 0: Model version 8 useFP16 = true useNHWC = true
 : Cuda backend thread 0: Model name: b6c96-s175395328-d26788732 (convnet, 1027911 params)
 : CUDA backend: running 1x1 NHWC convolutions as a GEMM
-: Cuda backend thread 0: using CUDA graphs for forward passes
+: Cuda backend thread 0: using CUDA graphs for forward passes at batch sizes up to 256
 MoveNum: 8 HASH: EB3485F1C1921D5CD4B08C09B7E45930
    A B C D E F G H J K L M N O P Q R S T
 19 . . . . . . . . . . . . . . . . . . .
@@ -463,13 +463,13 @@ TEMP 1.5
 : Cuda backend thread 0: Model version 8 useFP16 = true useNHWC = true
 : Cuda backend thread 0: Model name: b6c96-s175395328-d26788732 (convnet, 1027911 params)
 : CUDA backend: running 1x1 NHWC convolutions as a GEMM
-: Cuda backend thread 0: using CUDA graphs for forward passes
+: Cuda backend thread 0: using CUDA graphs for forward passes at batch sizes up to 256
 : GPU 0 finishing, processed 182 rows 182 batches
 : Cuda backend thread 0: Found GPU NVIDIA RTX A5000 memory 25285623808 compute capability major 8 minor 6
 : Cuda backend thread 0: Model version 8 useFP16 = true useNHWC = true
 : Cuda backend thread 0: Model name: b6c96-s175395328-d26788732 (convnet, 1027911 params)
 : CUDA backend: running 1x1 NHWC convolutions as a GEMM
-: Cuda backend thread 0: using CUDA graphs for forward passes
+: Cuda backend thread 0: using CUDA graphs for forward passes at batch sizes up to 256
 MoveNum: 8 HASH: EB3485F1C1921D5CD4B08C09B7E45930
    A B C D E F G H J K L M N O P Q R S T
 19 . . . . . . . . . . . . . . . . . . .
@@ -568,13 +568,13 @@ TEMP 0.5
 : Cuda backend thread 0: Model version 8 useFP16 = true useNHWC = true
 : Cuda backend thread 0: Model name: b6c96-s175395328-d26788732 (convnet, 1027911 params)
 : CUDA backend: running 1x1 NHWC convolutions as a GEMM
-: Cuda backend thread 0: using CUDA graphs for forward passes
+: Cuda backend thread 0: using CUDA graphs for forward passes at batch sizes up to 256
 : GPU 0 finishing, processed 192 rows 192 batches
 : Cuda backend thread 0: Found GPU NVIDIA RTX A5000 memory 25285623808 compute capability major 8 minor 6
 : Cuda backend thread 0: Model version 8 useFP16 = true useNHWC = true
 : Cuda backend thread 0: Model name: b6c96-s175395328-d26788732 (convnet, 1027911 params)
 : CUDA backend: running 1x1 NHWC convolutions as a GEMM
-: Cuda backend thread 0: using CUDA graphs for forward passes
+: Cuda backend thread 0: using CUDA graphs for forward passes at batch sizes up to 256
 MoveNum: 8 HASH: EB3485F1C1921D5CD4B08C09B7E45930
    A B C D E F G H J K L M N O P Q R S T
 19 . . . . . . . . . . . . . . . . . . .
@@ -656,7 +656,7 @@ O18 N18 : T  -1.80c W  -1.66c S  -0.13c ( -0.4 L  -0.5) LCB   -6.20c P 88.68% WF
 : Cuda backend thread 0: Model version 8 useFP16 = true useNHWC = true
 : Cuda backend thread 0: Model name: b6c96-s175395328-d26788732 (convnet, 1027911 params)
 : CUDA backend: running 1x1 NHWC convolutions as a GEMM
-: Cuda backend thread 0: using CUDA graphs for forward passes
+: Cuda backend thread 0: using CUDA graphs for forward passes at batch sizes up to 256
 ===================================================================
 Testing PDA + pondering, p200 v400
 ===================================================================
@@ -1832,7 +1832,7 @@ F3  : T -48.81c W -47.85c S  -0.96c ( -6.4 L  -7.0) LCB  301.19c P  0.72% WF   0
 : Cuda backend thread 0: Model version 8 useFP16 = true useNHWC = true
 : Cuda backend thread 0: Model name: b6c96-s175395328-d26788732 (convnet, 1027911 params)
 : CUDA backend: running 1x1 NHWC convolutions as a GEMM
-: Cuda backend thread 0: using CUDA graphs for forward passes
+: Cuda backend thread 0: using CUDA graphs for forward passes at batch sizes up to 256
 ===================================================================
 Test real hintloc T16 (with symmetry sampling)
 ===================================================================
@@ -1949,7 +1949,7 @@ L15 : T 111.37c W  95.70c S  15.66c (+40.5 L +41.6) LCB  461.37c P  0.73% WF   1
 : Cuda backend thread 0: Model version 8 useFP16 = true useNHWC = true
 : Cuda backend thread 0: Model name: b6c96-s175395328-d26788732 (convnet, 1027911 params)
 : CUDA backend: running 1x1 NHWC convolutions as a GEMM
-: Cuda backend thread 0: using CUDA graphs for forward passes
+: Cuda backend thread 0: using CUDA graphs for forward passes at batch sizes up to 256
 AntiMirror white ==========================================================================
 MoveNum: 24 HASH: DE09B9F4C165FF4C2FC0A51126B73011
    A B C D E F G H J K L M N O P Q R S T
@@ -2200,7 +2200,7 @@ H10 : T -35.94c W -31.74c S  -4.20c ( -3.0 L  -2.6) LCB -385.94c P  0.01% WF   1
 : Cuda backend thread 0: Model version 8 useFP16 = true useNHWC = true
 : Cuda backend thread 0: Model name: b6c96-s175395328-d26788732 (convnet, 1027911 params)
 : CUDA backend: running 1x1 NHWC convolutions as a GEMM
-: Cuda backend thread 0: using CUDA graphs for forward passes
+: Cuda backend thread 0: using CUDA graphs for forward passes at batch sizes up to 256
 TEST VALUE BIAS ==========================================================================
 BASE
 Just after begun
@@ -2431,14 +2431,14 @@ E6  F5  : T -74.82c W -59.20c S  -5.82c ( -6.1 L  -4.9) LCB   77.27c P 94.01% WF
 E6  F5  D2  : T -84.49c W -75.94c S  -8.55c ( -7.9 L  -6.0) LCB -434.49c P 67.82% WF   1.0 PSV       1 N       1  --  D2
 D2  : T -98.47c W -87.71c S -10.76c ( -9.0 L  -7.2) LCB -448.47c P 18.76% WF   0.8 PSV       0 N       1  --  D2
 Just after begun
-: T -48.69c W -39.53c S  -1.96c ( -4.3 L  -3.8) N      10  --  C5 D2 E6 F5
+: T -53.90c W -39.92c S  -2.01c ( -4.4 L  -3.8) N      10  --  C5 D2 E6 F5
 ---White(^)---
-C5  : T -35.44c W -29.15c S  -0.82c ( -3.5 L  -3.2) LCB  -78.90c P 35.58% WF   5.5 PSV       5 N       5  --  C5 D2 E6 F5
-C5  D2  : T -41.48c W -29.31c S  -1.24c ( -3.8 L  -3.8) LCB   37.56c P 50.68% WF   3.1 PSV       3 N       3  --  D2 E6 F5
-C5  D2  E6  : T -45.88c W -34.20c S  -1.86c ( -4.4 L  -4.3) LCB -198.08c P 42.14% WF   2.0 PSV       2 N       2  --  E6 F5
-C5  D2  E6  F5  : T -55.71c W -50.86c S  -4.85c ( -6.9 L  -6.6) LCB  294.29c P 98.68% WF   1.0 PSV       1 N       1  --  F5
-C5  F5  : T  -7.99c W -10.77c S   2.78c ( -0.9 L  -1.0) LCB  342.01c P 21.46% WF   0.9 PSV       1 N       1  --  F5
-E6  : T -64.98c W -47.53c S  -2.55c ( -4.7 L  -3.8) LCB -148.91c P 31.83% WF   2.7 PSV       1 N       3  --  E6 F5 D2
+C5  : T -44.39c W -29.32c S  -0.85c ( -3.5 L  -3.2) LCB  -98.15c P 35.58% WF   5.4 PSV       5 N       5  --  C5 D2 E6 F5
+C5  D2  : T -53.57c W -29.31c S  -1.24c ( -3.8 L  -3.8) LCB   31.78c P 50.68% WF   3.2 PSV       3 N       3  --  D2 E6 F5
+C5  D2  E6  : T -60.38c W -34.20c S  -1.86c ( -4.4 L  -4.3) LCB -216.49c P 42.14% WF   2.0 PSV       2 N       2  --  E6 F5
+C5  D2  E6  F5  : T -75.04c W -50.86c S  -4.85c ( -6.9 L  -6.6) LCB  274.96c P 98.68% WF   1.0 PSV       1 N       1  --  F5
+C5  F5  : T  -7.99c W -10.77c S   2.78c ( -0.9 L  -1.0) LCB  342.01c P 21.46% WF   0.8 PSV       1 N       1  --  F5
+E6  : T -64.98c W -47.53c S  -2.55c ( -4.7 L  -3.8) LCB -148.91c P 31.83% WF   2.8 PSV       2 N       3  --  E6 F5 D2
 E6  F5  : T -73.45c W -59.20c S  -4.47c ( -6.1 L  -4.9) LCB   78.63c P 94.01% WF   2.0 PSV       2 N       2  --  F5 D2
 E6  F5  D2  : T -83.09c W -75.94c S  -7.15c ( -7.9 L  -6.0) LCB -433.09c P 67.82% WF   1.0 PSV       1 N       1  --  D2
 D2  : T -97.00c W -87.71c S  -9.29c ( -9.0 L  -7.2) LCB -447.00c P 18.76% WF   0.8 PSV       0 N       1  --  D2
@@ -2581,13 +2581,13 @@ C5  : T -59.14c W -48.94c S  -5.83c ( -6.7 L  -5.8) LCB  -75.01c P 35.58% WF  37
 D6  : T -80.43c W -69.20c S  -7.83c ( -7.8 L  -6.3) LCB -156.45c P  7.95% WF   2.4 PSV       3 N       3  --  D6 E6 C7
 F5  : T -84.61c W -68.76c S  -6.26c ( -5.9 L  -5.2) LCB -162.41c P  4.59% WF   2.3 PSV       1 N       3  --  F5 E6 D2
 Just after begun
-: T -49.33c W -48.55c S  -2.11c ( -4.2 L  -3.8) N     268  --  E6 F5 D2 F3 E1 F4 E2
+: T -48.94c W -48.58c S  -2.11c ( -4.2 L  -3.8) N     268  --  E6 F5 D2 F3 E1 F4 E2
 ---White(^)---
-E6  : T -46.50c W -47.58c S  -1.52c ( -3.8 L  -3.6) LCB  -55.69c P 31.83% WF 182.7 PSV     176 N     176  --  E6 F5 D2 F3 E1 F4 E2 D6
-C5  : T -56.74c W -48.71c S  -4.68c ( -6.6 L  -5.7) LCB  -71.91c P 35.58% WF  38.0 PSV      42 N      42  --  C5 D2 G4 E6 B3 B2 C3 C2
-D2  : T -51.55c W -50.64c S  -1.30c ( -3.6 L  -3.0) LCB  -73.06c P 18.76% WF  41.6 PSV      40 N      43  --  D2 C5 F5 D6 F6 C2 E1 F8
+E6  : T -46.06c W -47.57c S  -1.51c ( -3.8 L  -3.6) LCB  -55.17c P 31.83% WF 182.9 PSV     176 N     176  --  E6 F5 D2 F3 E1 F4 E2 D6
+D2  : T -50.55c W -50.63c S  -1.29c ( -3.6 L  -3.0) LCB  -71.43c P 18.76% WF  41.9 PSV      43 N      43  --  D2 C5 F5 D6 F6 C2 E1 F8
+C5  : T -57.38c W -48.95c S  -4.73c ( -6.7 L  -5.7) LCB  -73.06c P 35.58% WF  37.5 PSV      42 N      42  --  C5 D2 G4 E6 B3 B2 C3 C2
 D6  : T -79.25c W -69.20c S  -6.64c ( -7.8 L  -6.3) LCB -155.30c P  7.95% WF   2.4 PSV       3 N       3  --  D6 E6 C7
-F5  : T -83.15c W -68.76c S  -4.81c ( -5.9 L  -5.2) LCB -160.95c P  4.59% WF   2.3 PSV       2 N       3  --  F5 E6 D2
+F5  : T -83.15c W -68.76c S  -4.81c ( -5.9 L  -5.2) LCB -160.95c P  4.59% WF   2.3 PSV       1 N       3  --  F5 E6 D2
 MoveNum: 9 HASH: 1F2D040C9A1A366671E055DC8A5F5B19
    A B C D E F G H J
  9 . . . . . . . . .
@@ -2603,28 +2603,28 @@ MoveNum: 9 HASH: 1F2D040C9A1A366671E055DC8A5F5B19
 koSIMPLEscoreTERRITORYtaxSEKIsui0komi0 0
 Root visits: 300
 New playouts: 32
-NN rows: 278
-NN batches: 278
+NN rows: 271
+NN batches: 271
 NN avg batch size: 1
 PV: E6 F5 D2 F3 E1 F4 E2 D6 C5 F6 B7 G2 C8 D8 H2
 Tree:
-: T -49.41c W -48.47c S  -2.29c ( -4.4 L  -3.9) N     300  --  E6 F5 D2 F3 E1 F4 E2
+: T -48.75c W -48.46c S  -2.15c ( -4.2 L  -3.9) N     300  --  E6 F5 D2 F3 E1 F4 E2
 ---White(^)---
-E6  : T -46.75c W -47.67c S  -1.55c ( -3.8 L  -3.6) LCB  -55.92c P 30.25% WF 184.6 PSV     178 N     178  --  E6 F5 D2 F3 E1 F4 E2 D6
-C5  : T -54.62c W -47.59c S  -4.43c ( -6.4 L  -5.5) LCB  -70.86c P 33.32% WF  48.4 PSV      52 N      52  --  C5 D2 G4 E6 B3 B2 C3 C2
-D2  : T -51.95c W -50.95c S  -1.35c ( -3.6 L  -3.1) LCB  -73.02c P 19.10% WF  42.4 PSV      42 N      44  --  D2 C5 F5 D6 F6 C2 E1 F8
-D6  : T -52.39c W -50.73c S  -3.97c ( -5.8 L  -4.8) LCB  -84.38c P  9.06% WF  21.2 PSV      19 N      22  --  D6 E6 C7 E7 D2 C2 E1 B5
-F5  : T -83.15c W -68.76c S  -4.81c ( -5.9 L  -5.2) LCB -160.95c P  5.61% WF   2.4 PSV       2 N       3  --  F5 E6 D2
+E6  : T -45.38c W -47.03c S  -1.47c ( -3.7 L  -3.5) LCB  -54.20c P 30.25% WF 200.2 PSV     191 N     191  --  E6 F5 D2 F3 E1 F4 E2 D6
+C5  : T -58.01c W -49.15c S  -4.75c ( -6.7 L  -5.8) LCB  -73.22c P 33.32% WF  39.7 PSV      40 N      45  --  C5 D2 G4 E6 B3 B2 C3 C2
+D2  : T -52.64c W -52.17c S  -1.35c ( -3.6 L  -3.1) LCB  -73.29c P 19.10% WF  42.6 PSV      35 N      45  --  D2 C5 F5 D6 F6 C2 E1 F8
+D6  : T -53.86c W -53.06c S  -4.24c ( -6.0 L  -5.0) LCB  -81.90c P  9.06% WF  14.2 PSV      14 N      15  --  D6 E6 C7 E7 D2 C2 E1 B5
+F5  : T -83.15c W -68.76c S  -4.81c ( -5.9 L  -5.2) LCB -160.95c P  5.61% WF   2.3 PSV       2 N       3  --  F5 E6 D2
 Just after moveE6
-: T -46.75c W -47.67c S  -1.55c ( -3.8 L  -3.6) N     178  --  F5 D2 F3 E1 F4 E2 D6
+: T -45.38c W -47.03c S  -1.47c ( -3.7 L  -3.5) N     191  --  F5 D2 F3 E1 F4 E2 D6
 ---Black(v)---
-F5  : T -47.12c W -48.09c S  -1.60c ( -3.8 L  -3.6) LCB  -38.11c P 94.01% WF 176.4 PSV     176 N     176  --  F5 D2 F3 E1 F4 E2 D6 C5
+F5  : T -45.72c W -47.42c S  -1.51c ( -3.8 L  -3.6) LCB  -37.02c P 94.01% WF 189.4 PSV     189 N     189  --  F5 D2 F3 E1 F4 E2 D6 C5
 C5  : T  48.19c W  40.60c S   7.59c ( +1.9 L  +2.4) LCB  398.19c P  3.81% WF   0.6 PSV       0 N       1  --  C5
 Just after begun
-: T -47.00c W -47.69c S  -1.96c ( -3.8 L  -3.6) N     178  --  F5 D2 F3 E1 F4 E2 D6
+: T -45.70c W -47.04c S  -1.93c ( -3.7 L  -3.5) N     191  --  F5 D2 F3 E1 F4 E2 D6
 ---Black(v)---
-F5  : T -47.44c W -48.11c S  -2.01c ( -3.8 L  -3.6) LCB  -38.52c P 94.01% WF 176.4 PSV     176 N     176  --  F5 D2 F3 E1 F4 E2 D6 C5
-C5  : T  47.78c W  40.60c S   7.18c ( +1.9 L  +2.4) LCB  397.78c P  3.81% WF   0.6 PSV       0 N       1  --  C5
+F5  : T -46.11c W -47.43c S  -1.97c ( -3.8 L  -3.6) LCB  -37.39c P 94.01% WF 189.4 PSV     189 N     189  --  F5 D2 F3 E1 F4 E2 D6 C5
+C5  : T  47.72c W  40.60c S   7.12c ( +1.9 L  +2.4) LCB  397.72c P  3.81% WF   0.6 PSV       0 N       1  --  C5
 MoveNum: 10 HASH: AA6CB21FB0B2D007F96829C9B270C678
    A B C D E F G H J
  9 . . . . . . . . .
@@ -2639,17 +2639,17 @@ MoveNum: 10 HASH: AA6CB21FB0B2D007F96829C9B270C678
 
 koSIMPLEscoreTERRITORYtaxSEKIsui0komi0 0
 Root visits: 300
-New playouts: 122
-NN rows: 399
-NN batches: 399
+New playouts: 109
+NN rows: 380
+NN batches: 380
 NN avg batch size: 1
-PV: F5 D2 F3 E1 F4 E2 D6 C5 F6 G7 F8 H4 H5 G3 G4
+PV: F5 D2 F3 E1 F4 E2 D6 C5 F6 G7 F8 H4 H3 H5
 Tree:
-: T -53.94c W -52.40c S  -2.40c ( -4.1 L  -3.8) N     300  --  F5 D2 F3 E1 F4 E2 D6
+: T -54.67c W -52.86c S  -2.57c ( -4.1 L  -3.9) N     300  --  F5 D2 F3 E1 F4 E2 D6
 ---Black(v)---
-F5  : T -54.39c W -52.82c S  -2.45c ( -4.1 L  -3.9) LCB  -46.94c P 90.34% WF 297.8 PSV     297 N     297  --  F5 D2 F3 E1 F4 E2 D6 C5
-C5  : T  47.78c W  40.60c S   7.18c ( +1.9 L  +2.4) LCB  397.78c P  5.51% WF   0.5 PSV       0 N       1  --  C5
-F3  : T  18.35c W  14.42c S   3.93c ( +0.5 L  +2.4) LCB  368.35c P  2.33% WF   0.7 PSV       0 N       1  --  F3
+F5  : T -55.12c W -53.27c S  -2.62c ( -4.2 L  -3.9) LCB  -47.77c P 90.34% WF 297.8 PSV     297 N     297  --  F5 D2 F3 E1 F4 E2 D6 C5
+C5  : T  47.72c W  40.60c S   7.12c ( +1.9 L  +2.4) LCB  397.72c P  5.51% WF   0.5 PSV       0 N       1  --  C5
+F3  : T  18.30c W  14.42c S   3.88c ( +0.5 L  +2.4) LCB  368.30c P  2.33% WF   0.7 PSV       0 N       1  --  F3
 
 
 ===================================================================
@@ -3870,12 +3870,12 @@ G4  : T   1.16c W  -2.52c S   3.68c ( -0.1 L  -0.5) LCB  351.16c P  1.58% WF   0
 
 
 TEST Hintlocs ==========================================================================
-: GPU 0 finishing, processed 5826 rows 5826 batches
+: GPU 0 finishing, processed 5807 rows 5807 batches
 : Cuda backend thread 0: Found GPU NVIDIA RTX A5000 memory 25285623808 compute capability major 8 minor 6
 : Cuda backend thread 0: Model version 8 useFP16 = true useNHWC = true
 : Cuda backend thread 0: Model name: b6c96-s175395328-d26788732 (convnet, 1027911 params)
 : CUDA backend: running 1x1 NHWC convolutions as a GEMM
-: Cuda backend thread 0: using CUDA graphs for forward passes
+: Cuda backend thread 0: using CUDA graphs for forward passes at batch sizes up to 256
 ===================================================================
 Test hintloc C1
 ===================================================================
@@ -4447,7 +4447,7 @@ C1  : T  43.82c W  36.44c S   7.38c ( +9.2 L  +9.6) LCB   49.61c P  2.01% WF  32
 : Cuda backend thread 0: Model version 8 useFP16 = true useNHWC = true
 : Cuda backend thread 0: Model name: b6c96-s175395328-d26788732 (convnet, 1027911 params)
 : CUDA backend: running 1x1 NHWC convolutions as a GEMM
-: Cuda backend thread 0: using CUDA graphs for forward passes
+: Cuda backend thread 0: using CUDA graphs for forward passes at batch sizes up to 256
 Mix pruning, subtracting, dirichlet noise, value weight exponent =========================================
 ===================================================================
 Base
@@ -5329,7 +5329,7 @@ New playouts: 1000
 NN rows: 585
 NN batches: 585
 NN avg batch size: 1
-PV: B5 D1 F1 A5 A6 A4 G5 G4 B7 C1 A2 E1
+PV: B5 D1 F1 A5 A6 A4 G5 G4 C6 C1 E6 E1 G7 E3 G5 G1
 Tree:
 : T -26.28c W -17.42c S  -7.64c ( -1.3 L  -1.4) N    1000  --  B5 D1 F1 A5 A6 A4 G5
 ---White(^)---
@@ -5350,7 +5350,7 @@ Post order okay: 656
 Just after moveB5
 : T -25.79c W -16.91c S  -7.53c ( -1.1 L  -1.2) N     483  --  D1 F1 A5 A6 A4 G5 G4
 ---Black(v)---
-D1  : T -28.16c W -18.94c S  -7.88c ( -1.3 L  -1.4) LCB  -13.52c P 36.74% WF 466.1 PSV     451 N     451  --  D1 F1 A5 A6 A4 G5 G4 B7
+D1  : T -28.16c W -18.94c S  -7.88c ( -1.3 L  -1.4) LCB  -13.52c P 36.74% WF 466.1 PSV     451 N     451  --  D1 F1 A5 A6 A4 G5 G4 C6
 A5  : T  23.97c W  25.33c S  -0.49c ( +3.0 L  +2.8) LCB   68.78c P 19.50% WF   8.7 PSV       9 N      16  --  A5 G3 G4 A6
 F1  : T  41.93c W  42.54c S   0.27c ( +3.6 L  +3.2) LCB   91.04c P 19.05% WF   4.3 PSV       6 N       9  --  F1 E1 E3
 A2  : T  87.06c W  78.67c S   8.40c ( +8.5 L  +7.7) LCB  437.06c P  6.69% WF   0.5 PSV       1 N       1  --  A2
@@ -6104,19 +6104,19 @@ New playouts: 8000
 NN rows: 4792
 NN batches: 4792
 NN avg batch size: 1
-PV: E2 E8 D7 F8 C5 B4 B2 C2 C1 A2 B1 C9 B6 H3 R3
+PV: E2 E8 D7 F8 C5 B4 B2 A2 C2 B8 B7 C9 B6 H3 R3 Q3 R4 Q5 R6
 Tree:
 : T  -4.17c W  -3.69c S  -0.47c ( -0.5 L  -0.9) N    8000  --  E2 E8 D7 F8 C5 B4 B2
 ---Black(v)---
-E2  : T  -5.13c W  -4.51c S  -0.62c ( -0.8 L  -1.2) LCB   -4.39c P 20.18% WF 7750.8 PSV    7578 N    7578  --  E2 E8 D7 F8 C5 B4 B2 C2
+E2  : T  -5.13c W  -4.51c S  -0.62c ( -0.8 L  -1.2) LCB   -4.39c P 20.18% WF 7750.8 PSV    7578 N    7578  --  E2 E8 D7 F8 C5 B4 B2 A2
 B2  : T  22.13c W  18.67c S   3.48c ( +5.5 L  +6.1) LCB   28.87c P 27.67% WF 100.2 PSV     181 N     181  --  B2 E2 D2 F1 A3 B4 D1 C1
-D2  : T  14.61c W  12.36c S   2.23c ( +3.6 L  +4.4) LCB   26.70c P  6.53% WF  42.5 PSV      58 N      58  --  D2 F1 B2 A2 E2 H3 C1
+D2  : T  14.61c W  12.36c S   2.23c ( +3.6 L  +4.4) LCB   26.70c P  6.53% WF  42.5 PSV      58 N      58  --  D2 F1 B2 E2 A3 B4 D1 C1
 F8  : T  36.74c W  31.65c S   5.08c ( +7.7 L  +9.2) LCB   51.08c P  8.80% WF  19.8 PSV      37 N      37  --  F8 E2 G7 F6 G6 F5 E9 G8
 E8  : T  55.31c W  47.45c S   7.84c (+11.9 L +13.2) LCB   68.68c P 11.51% WF  13.8 PSV      34 N      34  --  E8 E2 D2 F1 B2 D1 C2 A2
 E1  : T  35.66c W  30.05c S   5.60c ( +8.7 L +10.5) LCB   53.08c P  6.50% WF  15.9 PSV      28 N      28  --  E1 C2 D2 C1 B2 A2 G3 H2
 F5  : T  31.77c W  26.70c S   5.08c ( +7.9 L  +9.4) LCB   46.61c P  5.51% WF  15.8 PSV      26 N      26  --  F5 F6 B2 E2 D2 F1 A3 B4
 G3  : T  22.28c W  18.90c S   3.32c ( +5.3 L  +6.3) LCB   53.92c P  3.39% WF  15.5 PSV      22 N      22  --  G3 G4 B2 E2 D2 F1 C5 B4
-C5  : T  24.59c W  20.66c S   3.94c ( +6.2 L  +7.7) LCB   42.41c P  3.56% WF  14.4 PSV      21 N      21  --  C5 B4 E2 C2 G3 E8
+C5  : T  24.59c W  20.66c S   3.94c ( +6.2 L  +7.7) LCB   42.41c P  3.56% WF  14.4 PSV      21 N      21  --  C5 B4 E2 H3 B2 A2 C2 B7
 F1  : T  64.07c W  52.73c S  11.34c (+18.2 L +20.1) LCB  158.67c P  1.36% WF   1.7 PSV       3 N       3  --  F1 C2 D2
 F6  : T  35.77c W  30.01c S   5.76c ( +9.0 L +11.2) LCB  110.10c P  0.78% WF   2.2 PSV       3 N       3  --  F6 F5 B2
 B4  : T  17.33c W  14.83c S   2.49c ( +3.9 L  +5.9) LCB   94.55c P  0.31% WF   2.5 PSV       2 N       3  --  B4 A4
@@ -6126,9 +6126,9 @@ Q3  : T  35.42c W  30.23c S   5.19c ( +7.9 L  +9.7) LCB  385.42c P  0.14% WF   0
 R4  : T  35.30c W  30.05c S   5.25c ( +8.0 L  +9.9) LCB  385.30c P  0.10% WF   0.8 PSV       0 N       1  --  R4
 R3  : T  35.66c W  30.22c S   5.44c ( +8.3 L +10.2) LCB  385.66c P  0.08% WF   0.8 PSV       0 N       1  --  R3
 Just after move
-: T  -5.13c W  -4.51c S  -0.62c ( -0.8 L  -1.2) N    7578  --  E8 D7 F8 C5 B4 B2 C2
+: T  -5.13c W  -4.51c S  -0.62c ( -0.8 L  -1.2) N    7578  --  E8 D7 F8 C5 B4 B2 A2
 ---White(^)---
-E8  : T  -3.98c W  -3.50c S  -0.47c ( -0.5 L  -0.9) LCB   -4.97c P 24.73% WF 4460.5 PSV    9317 N    4315  --  E8 D7 F8 C5 B4 B2 C2 C1
+E8  : T  -3.98c W  -3.50c S  -0.47c ( -0.5 L  -0.9) LCB   -4.97c P 24.73% WF 4460.5 PSV    9317 N    4315  --  E8 D7 F8 C5 B4 B2 A2 C2
 H3  : T  -5.57c W  -4.96c S  -0.59c ( -0.7 L  -1.4) LCB   -6.69c P 37.25% WF 2421.9 PSV    2474 N    2474  --  H3 B2 F8 C9 E8 D7 A2 C2
 C2  : T -11.63c W  -9.85c S  -1.78c ( -2.6 L  -2.2) LCB  -16.00c P 22.79% WF 390.9 PSV     459 N     459  --  C2 G3 E8 D7 G5 H2 F8 C10
 G3  : T -11.77c W -10.25c S  -1.50c ( -2.1 L  -3.0) LCB  -17.61c P  3.42% WF  60.5 PSV      67 N      67  --  G3 B2 E8 D7 A2 C2 F8 C10
@@ -6138,11 +6138,11 @@ F5  : T  -5.23c W  -4.61c S  -0.61c ( -0.8 L  -0.9) LCB  -12.92c P  0.67% WF  64
 B2  : T -20.47c W -17.32c S  -3.13c ( -4.7 L  -4.8) LCB  -32.07c P  5.07% WF  40.0 PSV      50 N      50  --  B2 G3 E8 D7 G5 H3 F8 C10
 H4  : T -11.87c W -10.32c S  -1.55c ( -2.1 L  -2.8) LCB  -19.72c P  0.92% WF  16.7 PSV      18 N      18  --  H4 B2 A2 C2 E8 D7 F8 C10
 F6  : T  -8.49c W  -7.31c S  -1.18c ( -1.6 L  -1.9) LCB  -18.16c P  0.36% WF  11.5 PSV      11 N      12  --  F6 B2 A2 C2 E8 D7 C9 B6
-G6  : T -12.37c W -10.64c S  -1.73c ( -2.4 L  -2.9) LCB  -20.32c P  0.59% WF  10.2 PSV      11 N      11  --  G6 B2 A2 C2 E8 D7 C9 B6
+G6  : T -12.37c W -10.64c S  -1.73c ( -2.4 L  -2.9) LCB  -20.32c P  0.59% WF  10.2 PSV      11 N      11  --  G6 B2 A2 C2 H3 B6 E8 D7
 Just after begin search
-: T  -4.72c W  -4.54c S  -0.18c ( -0.8 L  -1.2) N    7578  --  E8 D7 F8 C5 B4 B2 C2
+: T  -4.72c W  -4.54c S  -0.18c ( -0.8 L  -1.2) N    7578  --  E8 D7 F8 C5 B4 B2 A2
 ---White(^)---
-E8  : T  -3.55c W  -3.51c S  -0.03c ( -0.5 L  -0.9) LCB   -4.53c P 24.73% WF 4463.1 PSV    9536 N    4315  --  E8 D7 F8 C5 B4 B2 C2 C1
+E8  : T  -3.55c W  -3.51c S  -0.03c ( -0.5 L  -0.9) LCB   -4.53c P 24.73% WF 4463.1 PSV    9536 N    4315  --  E8 D7 F8 C5 B4 B2 A2 C2
 H3  : T  -5.21c W  -5.03c S  -0.16c ( -0.7 L  -1.4) LCB   -6.32c P 37.25% WF 2418.2 PSV    2452 N    2474  --  H3 B2 F8 C9 E8 D7 A2 C2
 C2  : T -11.08c W  -9.74c S  -1.33c ( -2.5 L  -2.2) LCB  -15.37c P 22.79% WF 392.4 PSV     459 N     459  --  C2 G3 E8 D7 G5 H2 F8 C10
 G3  : T -11.40c W -10.31c S  -1.07c ( -2.1 L  -3.0) LCB  -17.13c P  3.42% WF  60.5 PSV      67 N      67  --  G3 B2 E8 D7 A2 C2 F8 C10
@@ -6152,7 +6152,7 @@ F5  : T  -4.85c W  -4.65c S  -0.18c ( -0.8 L  -0.9) LCB  -12.34c P  0.67% WF  64
 B2  : T -20.50c W -17.69c S  -2.79c ( -4.8 L  -4.9) LCB  -31.87c P  5.07% WF  39.7 PSV      49 N      50  --  B2 G3 E8 D7 G5 H3 F8 C10
 H4  : T -11.32c W -10.22c S  -1.09c ( -2.1 L  -2.8) LCB  -18.99c P  0.92% WF  16.7 PSV      18 N      18  --  H4 B2 A2 C2 E8 D7 F8 C10
 F6  : T  -8.06c W  -7.31c S  -0.74c ( -1.6 L  -1.9) LCB  -17.73c P  0.36% WF  11.5 PSV      11 N      12  --  F6 B2 A2 C2 E8 D7 C9 B6
-G6  : T -11.97c W -10.68c S  -1.29c ( -2.4 L  -2.9) LCB  -20.09c P  0.59% WF  10.2 PSV      11 N      11  --  G6 B2 A2 C2 E8 D7 C9 B6
+G6  : T -11.97c W -10.68c S  -1.29c ( -2.4 L  -2.9) LCB  -20.09c P  0.59% WF  10.2 PSV      11 N      11  --  G6 B2 A2 C2 H3 B6 E8 D7
 ===================================================================
 30 threads for search updates, subtree value bias stability (but 0 free prop), 8k visits
 ===================================================================
@@ -7170,7 +7170,7 @@ L4  : T -84.22c W -77.02c S  -7.20c (-23.5 L -21.9) LCB -434.22c P  0.31% WF   1
 : Cuda backend thread 0: Model version 8 useFP16 = true useNHWC = true
 : Cuda backend thread 0: Model name: b6c96-s175395328-d26788732 (convnet, 1027911 params)
 : CUDA backend: running 1x1 NHWC convolutions as a GEMM
-: Cuda backend thread 0: using CUDA graphs for forward passes
+: Cuda backend thread 0: using CUDA graphs for forward passes at batch sizes up to 256
 TEST ownership endgame ==========================================================================
 MoveNum: 0 HASH: 1C3E2CFF3462D0A28CEC88C4DAA5C529
    A B C D E F G
@@ -7228,7 +7228,7 @@ B9  : T -45.00c W -35.69c S  -9.30c ( -2.0 L  -1.9) LCB -395.00c P  2.59% WF   0
 : Cuda backend thread 0: Model version 8 useFP16 = true useNHWC = true
 : Cuda backend thread 0: Model name: b6c96-s175395328-d26788732 (convnet, 1027911 params)
 : CUDA backend: running 1x1 NHWC convolutions as a GEMM
-: Cuda backend thread 0: using CUDA graphs for forward passes
+: Cuda backend thread 0: using CUDA graphs for forward passes at batch sizes up to 256
 TEST sampled symmetries ==========================================================================
 ===================================================================
 Repeatedly run bot with 8 root symmetries sampled, should be deterministic (except for scoreUtility due to dynamic score centering)
@@ -7438,7 +7438,7 @@ WL samples
 : Cuda backend thread 0: Model version 8 useFP16 = true useNHWC = true
 : Cuda backend thread 0: Model name: b6c96-s175395328-d26788732 (convnet, 1027911 params)
 : CUDA backend: running 1x1 NHWC convolutions as a GEMM
-: Cuda backend thread 0: using CUDA graphs for forward passes
+: Cuda backend thread 0: using CUDA graphs for forward passes at batch sizes up to 256
 Multithreaded search test =========================================
 Chosen move: E2
 Winloss near 0.05: 1

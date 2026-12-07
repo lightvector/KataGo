@@ -149,8 +149,8 @@ koPOSITIONALscoreAREAtaxNONEsui1komi7.5
 Time taken: ###
 Root visits: 1500
 New playouts: 1500
-NN rows: 1293
-NN batches: 1293
+NN rows: 1295
+NN batches: 1295
 NN avg batch size: 1
 PV: C3 D17 D16 C16 E17 C17 Q3 Q17
 Tree:
@@ -253,12 +253,12 @@ C16 : T  -7.84c W   4.92c S  -0.08c ( +1.2 L  +1.4) LCB  -11.84c P  4.91% WF 193
 D16 : T -13.62c W   6.24c S   0.21c ( +1.6 L  +1.8) LCB  -26.74c P  8.48% WF  41.7 PSV      38 N      44  --  D16 D17 C16 C17 Q17 Q3
 D5  : T -12.31c W   5.01c S  -0.11c ( +1.2 L  +1.5) LCB  -22.82c P  4.74% WF  32.6 PSV      24 N      34  --  D5 Q17 D16 D17 C16 C17 Q3
 Q3  : T -35.78c W   5.82c S   0.01c ( +1.3 L  +1.5) LCB  -49.75c P 10.65% WF  12.7 PSV      15 N      15  --  Q3 Q17 Q16 R16 R15
-Q17 : T -33.99c W   6.19c S   0.08c ( +1.5 L  +1.6) LCB  -46.94c P 10.45% WF  12.8 PSV      15 N      15  --  Q17 Q3 Q4 R4 P3
+Q17 : T -33.99c W   6.19c S   0.08c ( +1.5 L  +1.6) LCB  -46.94c P 10.45% WF  12.8 PSV      15 N      15  --  Q17 Q3 C16 Q5 D5
 R16 : T -34.58c W   6.54c S   0.21c ( +1.6 L  +1.7) LCB  -47.39c P  9.52% WF  12.0 PSV      14 N      14  --  R16 Q3 D16 D17 C16 C17
 C17 : T -10.44c W   6.31c S   0.15c ( +1.6 L  +1.5) LCB  -20.63c P  1.97% WF  33.9 PSV      13 N      35  --  C17 R4 Q4 Q3 P3
-R4  : T -34.67c W   5.43c S  -0.01c ( +1.3 L  +1.6) LCB  -49.31c P  8.44% WF  11.1 PSV      12 N      13  --  R4 Q17 D16 D17 C16
+R4  : T -34.67c W   5.43c S  -0.01c ( +1.3 L  +1.6) LCB  -49.31c P  8.44% WF  11.1 PSV      12 N      13  --  R4 Q17 C16 Q15 P4
 C5  : T -11.99c W   4.79c S  -0.30c ( +0.9 L  +1.0) LCB  -26.19c P  2.14% WF  15.4 PSV      11 N      16  --  C5 Q17 D16 D17 C16
 
 : = P3
-: GPU -1 finishing, processed 5169 rows 5169 batches
+: GPU -1 finishing, processed 5171 rows 5171 batches
 : All cleaned up, quitting

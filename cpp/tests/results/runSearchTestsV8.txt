@@ -2394,14 +2394,14 @@ E6  F5  : T -74.81c W -59.22c S  -5.82c ( -6.1 L  -4.9) LCB   77.27c P 94.00% WF
 E6  F5  D2  : T -84.44c W -75.90c S  -8.54c ( -7.9 L  -6.0) LCB -434.44c P 67.77% WF   1.0 PSV       1 N       1  --  D2
 D2  : T -98.47c W -87.70c S -10.76c ( -9.0 L  -7.2) LCB -448.47c P 18.78% WF   0.8 PSV       0 N       1  --  D2
 Just after begun
-: T -48.73c W -39.56c S  -1.96c ( -4.3 L  -3.8) N      10  --  C5 D2 E6 F5
+: T -53.92c W -39.95c S  -2.01c ( -4.4 L  -3.8) N      10  --  C5 D2 E6 F5
 ---White(^)---
-C5  : T -35.50c W -29.18c S  -0.82c ( -3.5 L  -3.2) LCB  -78.98c P 35.51% WF   5.5 PSV       5 N       5  --  C5 D2 E6 F5
-C5  D2  : T -41.55c W -29.35c S  -1.25c ( -3.8 L  -3.8) LCB   37.52c P 50.67% WF   3.1 PSV       3 N       3  --  D2 E6 F5
-C5  D2  E6  : T -45.96c W -34.25c S  -1.87c ( -4.4 L  -4.3) LCB -198.18c P 42.09% WF   2.0 PSV       2 N       2  --  E6 F5
-C5  D2  E6  F5  : T -55.81c W -50.95c S  -4.86c ( -6.9 L  -6.6) LCB  294.19c P 98.68% WF   1.0 PSV       1 N       1  --  F5
-C5  F5  : T  -8.03c W -10.81c S   2.77c ( -0.9 L  -1.0) LCB  341.97c P 21.46% WF   0.9 PSV       1 N       1  --  F5
-E6  : T -64.97c W -47.55c S  -2.55c ( -4.7 L  -3.8) LCB -148.87c P 31.86% WF   2.7 PSV       1 N       3  --  E6 F5 D2
+C5  : T -44.42c W -29.34c S  -0.85c ( -3.5 L  -3.2) LCB  -98.17c P 35.51% WF   5.4 PSV       5 N       5  --  C5 D2 E6 F5
+C5  D2  : T -53.59c W -29.35c S  -1.25c ( -3.8 L  -3.8) LCB   31.76c P 50.67% WF   3.2 PSV       3 N       3  --  D2 E6 F5
+C5  D2  E6  : T -60.41c W -34.25c S  -1.87c ( -4.4 L  -4.3) LCB -216.53c P 42.09% WF   2.0 PSV       2 N       2  --  E6 F5
+C5  D2  E6  F5  : T -75.08c W -50.95c S  -4.86c ( -6.9 L  -6.6) LCB  274.92c P 98.68% WF   1.0 PSV       1 N       1  --  F5
+C5  F5  : T  -8.03c W -10.81c S   2.77c ( -0.9 L  -1.0) LCB  341.97c P 21.46% WF   0.8 PSV       1 N       1  --  F5
+E6  : T -64.97c W -47.55c S  -2.55c ( -4.7 L  -3.8) LCB -148.87c P 31.86% WF   2.8 PSV       2 N       3  --  E6 F5 D2
 E6  F5  : T -73.43c W -59.22c S  -4.47c ( -6.1 L  -4.9) LCB   78.63c P 94.00% WF   2.0 PSV       2 N       2  --  F5 D2
 E6  F5  D2  : T -83.04c W -75.90c S  -7.14c ( -7.9 L  -6.0) LCB -433.04c P 67.77% WF   1.0 PSV       1 N       1  --  D2
 D2  : T -96.99c W -87.70c S  -9.29c ( -9.0 L  -7.2) LCB -446.99c P 18.78% WF   0.8 PSV       0 N       1  --  D2
@@ -2544,11 +2544,11 @@ C5  : T -60.78c W -50.28c S  -6.05c ( -6.8 L  -5.9) LCB  -76.96c P 35.51% WF  32
 D6  : T -80.43c W -69.20c S  -7.83c ( -7.8 L  -6.3) LCB -156.46c P  7.94% WF   2.4 PSV       3 N       3  --  D6 E6 C7
 F5  : T -84.62c W -68.80c S  -6.27c ( -5.9 L  -5.2) LCB -162.39c P  4.62% WF   2.3 PSV       2 N       3  --  F5 E6 D2
 Just after begun
-: T -50.07c W -49.08c S  -2.13c ( -4.2 L  -3.8) N     268  --  E6 F5 D2 F3 E1 F4 E2
+: T -49.72c W -49.09c S  -2.12c ( -4.2 L  -3.8) N     268  --  E6 F5 D2 F3 E1 F4 E2
 ---White(^)---
-E6  : T -47.40c W -48.00c S  -1.57c ( -3.8 L  -3.6) LCB  -56.57c P 31.86% WF 186.4 PSV     180 N     180  --  E6 F5 D2 F3 E1 F4 E2 D6
-D2  : T -51.96c W -50.95c S  -1.36c ( -3.6 L  -3.1) LCB  -73.03c P 18.78% WF  42.7 PSV      43 N      44  --  D2 C5 F5 D6 F6 C2 E1 F8
-C5  : T -58.47c W -50.23c S  -4.94c ( -6.8 L  -5.9) LCB  -74.75c P 35.51% WF  33.2 PSV      37 N      37  --  C5 D2 G4 E6 B3 B2 C7 C8
+E6  : T -47.11c W -48.00c S  -1.56c ( -3.8 L  -3.6) LCB  -56.22c P 31.86% WF 186.3 PSV     180 N     180  --  E6 F5 D2 F3 E1 F4 E2 D6
+D2  : T -50.98c W -50.94c S  -1.35c ( -3.6 L  -3.0) LCB  -71.47c P 18.78% WF  43.0 PSV      44 N      44  --  D2 C5 F5 D6 F6 C2 E1 F8
+C5  : T -58.58c W -50.30c S  -4.95c ( -6.8 L  -5.9) LCB  -74.56c P 35.51% WF  33.0 PSV      37 N      37  --  C5 D2 G4 E6 B3 B2 B4 B6
 D6  : T -79.26c W -69.20c S  -6.65c ( -7.8 L  -6.3) LCB -155.32c P  7.94% WF   2.4 PSV       3 N       3  --  D6 E6 C7
 F5  : T -83.17c W -68.80c S  -4.83c ( -5.9 L  -5.2) LCB -160.94c P  4.62% WF   2.4 PSV       2 N       3  --  F5 E6 D2
 MoveNum: 9 HASH: 1F2D040C9A1A366671E055DC8A5F5B19
@@ -2566,28 +2566,28 @@ MoveNum: 9 HASH: 1F2D040C9A1A366671E055DC8A5F5B19
 koSIMPLEscoreTERRITORYtaxSEKIsui0komi0 0
 Root visits: 300
 New playouts: 32
-NN rows: 279
-NN batches: 279
+NN rows: 277
+NN batches: 277
 NN avg batch size: 1
 PV: E6 F5 D2 F3 E1 F4 E2 D6 C5 F6 B7 G2 C8 D8 H2 G1
 Tree:
-: T -50.10c W -49.12c S  -2.29c ( -4.3 L  -3.9) N     300  --  E6 F5 D2 F3 E1 F4 E2
+: T -49.95c W -49.18c S  -2.30c ( -4.3 L  -3.9) N     300  --  E6 F5 D2 F3 E1 F4 E2
 ---White(^)---
-E6  : T -46.99c W -47.77c S  -1.56c ( -3.8 L  -3.6) LCB  -56.09c P 30.27% WF 193.2 PSV     185 N     185  --  E6 F5 D2 F3 E1 F4 E2 D6
-C5  : T -58.68c W -50.75c S  -4.96c ( -6.8 L  -5.8) LCB  -73.21c P 33.26% WF  39.2 PSV      42 N      44  --  C5 D2 G4 E6 B3 B2 C7 C8
-D2  : T -53.55c W -52.15c S  -1.36c ( -3.6 L  -3.1) LCB  -74.73c P 19.12% WF  42.9 PSV      37 N      45  --  D2 C5 F5 D6 F6 C2 E1 F8
-D6  : T -52.37c W -50.72c S  -3.97c ( -5.8 L  -4.8) LCB  -84.36c P  9.04% WF  21.4 PSV      20 N      22  --  D6 E6 C7 E7 D2 C2 E1 B5
+E6  : T -47.35c W -48.15c S  -1.61c ( -3.8 L  -3.6) LCB  -56.42c P 30.27% WF 190.7 PSV     184 N     184  --  E6 F5 D2 F3 E1 F4 E2 D6
+C5  : T -56.24c W -49.22c S  -4.75c ( -6.7 L  -5.8) LCB  -71.00c P 33.26% WF  41.3 PSV      45 N      45  --  C5 D2 G4 E6 B3 B2 C3 C2
+D2  : T -52.67c W -52.17c S  -1.35c ( -3.6 L  -3.1) LCB  -73.31c P 19.12% WF  43.3 PSV      42 N      45  --  D2 C5 F5 D6 F6 C2 E1 F8
+D6  : T -52.35c W -50.72c S  -3.97c ( -5.8 L  -4.8) LCB  -84.33c P  9.04% WF  21.3 PSV      21 N      22  --  D6 E6 C7 E7 D2 C2 E1 B5
 F5  : T -83.17c W -68.80c S  -4.83c ( -5.9 L  -5.2) LCB -160.94c P  5.64% WF   2.4 PSV       2 N       3  --  F5 E6 D2
 Just after moveE6
-: T -46.99c W -47.77c S  -1.56c ( -3.8 L  -3.6) N     185  --  F5 D2 F3 E1 F4 E2 D6
+: T -47.35c W -48.15c S  -1.61c ( -3.8 L  -3.6) N     184  --  F5 D2 F3 E1 F4 E2 D6
 ---Black(v)---
-F5  : T -47.35c W -48.17c S  -1.61c ( -3.8 L  -3.6) LCB  -38.39c P 94.00% WF 183.4 PSV     183 N     183  --  F5 D2 F3 E1 F4 E2 D6 C5
+F5  : T -47.71c W -48.56c S  -1.65c ( -3.9 L  -3.6) LCB  -38.78c P 94.00% WF 182.4 PSV     182 N     182  --  F5 D2 F3 E1 F4 E2 D6 C5
 C5  : T  48.16c W  40.57c S   7.59c ( +1.9 L  +2.4) LCB  398.16c P  3.82% WF   0.6 PSV       0 N       1  --  C5
 Just after begun
-: T -47.33c W -47.77c S  -1.96c ( -3.8 L  -3.6) N     185  --  F5 D2 F3 E1 F4 E2 D6
+: T -47.66c W -48.16c S  -1.98c ( -3.8 L  -3.6) N     184  --  F5 D2 F3 E1 F4 E2 D6
 ---Black(v)---
-F5  : T -47.76c W -48.18c S  -2.00c ( -3.8 L  -3.6) LCB  -38.81c P 94.00% WF 183.4 PSV     183 N     183  --  F5 D2 F3 E1 F4 E2 D6 C5
-C5  : T  47.75c W  40.57c S   7.18c ( +1.9 L  +2.4) LCB  397.75c P  3.82% WF   0.6 PSV       0 N       1  --  C5
+F5  : T -48.09c W -48.57c S  -2.02c ( -3.9 L  -3.6) LCB  -39.20c P 94.00% WF 182.4 PSV     182 N     182  --  F5 D2 F3 E1 F4 E2 D6 C5
+C5  : T  47.78c W  40.57c S   7.21c ( +1.9 L  +2.4) LCB  397.78c P  3.82% WF   0.6 PSV       0 N       1  --  C5
 MoveNum: 10 HASH: AA6CB21FB0B2D007F96829C9B270C678
    A B C D E F G H J
  9 . . . . . . . . .
@@ -2602,17 +2602,17 @@ MoveNum: 10 HASH: AA6CB21FB0B2D007F96829C9B270C678
 
 koSIMPLEscoreTERRITORYtaxSEKIsui0komi0 0
 Root visits: 300
-New playouts: 115
-NN rows: 392
-NN batches: 392
+New playouts: 116
+NN rows: 368
+NN batches: 368
 NN avg batch size: 1
-PV: F5 D2 F3 E1 F4 E2 D6 C5 F6 G7 F8 H4 H5 G3 G4 H3
+PV: F5 D2 D6 C5 F3 E1 F4 E2 F6 G7 F8 H4 H5 G3 G4 H3
 Tree:
-: T -53.77c W -52.27c S  -2.38c ( -4.1 L  -3.8) N     300  --  F5 D2 F3 E1 F4 E2 D6
+: T -51.09c W -50.54c S  -2.07c ( -3.9 L  -3.7) N     300  --  F5 D2 D6 C5 F3 E1 F4
 ---Black(v)---
-F5  : T -54.22c W -52.68c S  -2.42c ( -4.1 L  -3.9) LCB  -46.91c P 90.32% WF 297.8 PSV     297 N     297  --  F5 D2 F3 E1 F4 E2 D6 C5
-C5  : T  47.75c W  40.57c S   7.18c ( +1.9 L  +2.4) LCB  397.75c P  5.53% WF   0.5 PSV       0 N       1  --  C5
-F3  : T  18.37c W  14.44c S   3.94c ( +0.5 L  +2.4) LCB  368.37c P  2.33% WF   0.7 PSV       0 N       1  --  F3
+F5  : T -51.53c W -50.95c S  -2.11c ( -3.9 L  -3.7) LCB  -44.13c P 90.32% WF 297.8 PSV     297 N     297  --  F5 D2 D6 C5 F3 E1 F4 E2
+C5  : T  47.78c W  40.57c S   7.21c ( +1.9 L  +2.4) LCB  397.78c P  5.53% WF   0.6 PSV       0 N       1  --  C5
+F3  : T  18.39c W  14.44c S   3.96c ( +0.5 L  +2.4) LCB  368.39c P  2.33% WF   0.7 PSV       0 N       1  --  F3
 
 
 ===================================================================
@@ -3833,7 +3833,7 @@ G4  : T   1.14c W  -2.53c S   3.67c ( -0.1 L  -0.5) LCB  351.14c P  1.59% WF   0
 
 
 TEST Hintlocs ==========================================================================
-: GPU 0 finishing, processed 5819 rows 5819 batches
+: GPU 0 finishing, processed 5795 rows 5795 batches
 : Cuda backend thread 0: Found GPU NVIDIA RTX A5000 memory 25285623808 compute capability major 8 minor 6
 : Cuda backend thread 0: Model version 8 useFP16 = false useNHWC = false
 : Cuda backend thread 0: Model name: b6c96-s175395328-d26788732 (convnet, 1027911 params)
@@ -5287,7 +5287,7 @@ New playouts: 1000
 NN rows: 595
 NN batches: 595
 NN avg batch size: 1
-PV: B5 D1 F1 A5 A6 A4 G3 G4 B7 C1 A2 E1
+PV: B5 D1 F1 A5 A6 A4 G3 G4 C6 C1 E6 E1 G7 E3 G5 G1
 Tree:
 : T -27.16c W -18.22c S  -7.73c ( -1.3 L  -1.4) N    1000  --  B5 D1 F1 A5 A6 A4 G3
 ---White(^)---
@@ -5308,7 +5308,7 @@ Post order okay: 665
 Just after moveB5
 : T -26.95c W -17.91c S  -7.71c ( -1.2 L  -1.3) N     471  --  D1 F1 A5 A6 A4 G3 G4
 ---Black(v)---
-D1  : T -29.39c W -20.01c S  -8.07c ( -1.4 L  -1.5) LCB  -14.44c P 36.75% WF 454.3 PSV     439 N     439  --  D1 F1 A5 A6 A4 G3 G4 B7
+D1  : T -29.39c W -20.01c S  -8.07c ( -1.4 L  -1.5) LCB  -14.44c P 36.75% WF 454.3 PSV     439 N     439  --  D1 F1 A5 A6 A4 G3 G4 C6
 A5  : T  24.00c W  25.34c S  -0.47c ( +3.0 L  +2.8) LCB   68.77c P 19.44% WF   8.6 PSV       8 N      16  --  A5 G3 G4 A6
 F1  : T  41.95c W  42.55c S   0.28c ( +3.6 L  +3.2) LCB   91.11c P 19.09% WF   4.3 PSV       6 N       9  --  F1 E1 E3
 A2  : T  87.17c W  78.74c S   8.43c ( +8.5 L  +7.7) LCB  437.17c P  6.68% WF   0.5 PSV       1 N       1  --  A2
@@ -6062,19 +6062,19 @@ New playouts: 8000
 NN rows: 4742
 NN batches: 4742
 NN avg batch size: 1
-PV: E2 E8 D7 F8 C5 B4 B2 C2 C1 A2 B1 C9 B6 H3 R3
+PV: E2 E8 D7 F8 C5 B4 B2 A2 C2 C9 B6 H3 R3 Q3 R4 Q5 R6 B8
 Tree:
 : T  -4.15c W  -3.68c S  -0.46c ( -0.5 L  -0.9) N    8000  --  E2 E8 D7 F8 C5 B4 B2
 ---Black(v)---
-E2  : T  -5.12c W  -4.50c S  -0.61c ( -0.8 L  -1.2) LCB   -4.39c P 20.19% WF 7750.0 PSV    7577 N    7577  --  E2 E8 D7 F8 C5 B4 B2 C2
+E2  : T  -5.12c W  -4.50c S  -0.61c ( -0.8 L  -1.2) LCB   -4.39c P 20.19% WF 7750.0 PSV    7577 N    7577  --  E2 E8 D7 F8 C5 B4 B2 A2
 B2  : T  22.14c W  18.68c S   3.48c ( +5.5 L  +6.1) LCB   28.89c P 27.67% WF 100.2 PSV     181 N     181  --  B2 E2 D2 F1 A3 B4 D1 C1
-D2  : T  14.62c W  12.37c S   2.23c ( +3.6 L  +4.4) LCB   26.72c P  6.52% WF  42.5 PSV      58 N      58  --  D2 F1 B2 A2 E2 H3 C1
+D2  : T  14.62c W  12.37c S   2.23c ( +3.6 L  +4.4) LCB   26.72c P  6.52% WF  42.5 PSV      58 N      58  --  D2 F1 B2 E2 A3 B4 D1 C1
 F8  : T  36.77c W  31.67c S   5.09c ( +7.7 L  +9.2) LCB   51.12c P  8.82% WF  19.8 PSV      37 N      37  --  F8 E2 G7 F6 G6 F5 E9 G8
 E8  : T  55.33c W  47.47c S   7.85c (+11.9 L +13.2) LCB   68.70c P 11.50% WF  13.8 PSV      34 N      34  --  E8 E2 D2 F1 B2 D1 C2 A2
 E1  : T  34.27c W  28.84c S   5.42c ( +8.4 L +10.2) LCB   51.41c P  6.50% WF  16.7 PSV      29 N      29  --  E1 C2 D2 C1 B2 A2 G3 H2
 F5  : T  31.80c W  26.73c S   5.09c ( +7.9 L  +9.4) LCB   46.65c P  5.52% WF  15.8 PSV      26 N      26  --  F5 F6 B2 E2 D2 F1 A3 B4
 G3  : T  22.32c W  18.92c S   3.32c ( +5.3 L  +6.3) LCB   53.98c P  3.39% WF  15.5 PSV      22 N      22  --  G3 G4 B2 E2 D2 F1 C5 B4
-C5  : T  24.66c W  20.72c S   3.95c ( +6.2 L  +7.7) LCB   42.46c P  3.55% WF  14.4 PSV      21 N      21  --  C5 B4 E2 C2 G3 E8
+C5  : T  24.66c W  20.72c S   3.95c ( +6.2 L  +7.7) LCB   42.46c P  3.55% WF  14.4 PSV      21 N      21  --  C5 B4 E2 H3 B2 A2 C2 B7
 F1  : T  64.07c W  52.73c S  11.34c (+18.2 L +20.1) LCB  158.70c P  1.36% WF   1.7 PSV       3 N       3  --  F1 C2 D2
 F6  : T  35.79c W  30.02c S   5.77c ( +9.0 L +11.2) LCB  110.11c P  0.78% WF   2.2 PSV       3 N       3  --  F6 F5 B2
 B4  : T  17.32c W  14.82c S   2.49c ( +3.9 L  +5.9) LCB   94.54c P  0.31% WF   2.5 PSV       2 N       3  --  B4 A4
@@ -6084,9 +6084,9 @@ Q3  : T  35.48c W  30.28c S   5.21c ( +7.9 L  +9.7) LCB  385.48c P  0.14% WF   0
 R4  : T  35.36c W  30.09c S   5.27c ( +8.0 L  +9.9) LCB  385.36c P  0.10% WF   0.8 PSV       0 N       1  --  R4
 R3  : T  35.70c W  30.25c S   5.45c ( +8.3 L +10.2) LCB  385.70c P  0.08% WF   0.8 PSV       0 N       1  --  R3
 Just after move
-: T  -5.12c W  -4.50c S  -0.61c ( -0.8 L  -1.2) N    7577  --  E8 D7 F8 C5 B4 B2 C2
+: T  -5.12c W  -4.50c S  -0.61c ( -0.8 L  -1.2) N    7577  --  E8 D7 F8 C5 B4 B2 A2
 ---White(^)---
-E8  : T  -3.97c W  -3.50c S  -0.46c ( -0.5 L  -0.9) LCB   -4.94c P 24.79% WF 4452.6 PSV    9402 N    4307  --  E8 D7 F8 C5 B4 B2 C2 C1
+E8  : T  -3.97c W  -3.50c S  -0.46c ( -0.5 L  -0.9) LCB   -4.94c P 24.79% WF 4452.6 PSV    9402 N    4307  --  E8 D7 F8 C5 B4 B2 A2 C2
 H3  : T  -5.57c W  -4.96c S  -0.59c ( -0.7 L  -1.4) LCB   -6.69c P 37.26% WF 2420.3 PSV    2473 N    2473  --  H3 B2 F8 C9 E8 D7 A2 C2
 C2  : T -11.46c W  -9.71c S  -1.75c ( -2.5 L  -2.2) LCB  -15.77c P 22.76% WF 399.9 PSV     468 N     468  --  C2 G3 E8 D7 G5 H2 F8 C10
 G3  : T -11.76c W -10.25c S  -1.49c ( -2.1 L  -3.0) LCB  -17.55c P  3.41% WF  61.4 PSV      67 N      68  --  G3 B2 E8 D7 A2 C2 F8 C10
@@ -6096,11 +6096,11 @@ B7  : T  -6.65c W  -5.66c S  -0.98c ( -1.3 L  -1.0) LCB  -15.47c P  1.11% WF  51
 B2  : T -20.38c W -17.25c S  -3.11c ( -4.6 L  -4.8) LCB  -31.95c P  5.05% WF  40.1 PSV      50 N      50  --  B2 G3 G5 H3 E8 D7 F8 C10
 H4  : T -11.85c W -10.30c S  -1.54c ( -2.1 L  -2.8) LCB  -19.70c P  0.92% WF  16.7 PSV      18 N      18  --  H4 B2 A2 C2 E8 D7 F8 C10
 F6  : T  -8.48c W  -7.30c S  -1.18c ( -1.6 L  -1.9) LCB  -18.17c P  0.36% WF  11.5 PSV      11 N      12  --  F6 B2 A2 C2 E8 D7 C9 B6
-G6  : T -12.34c W -10.60c S  -1.74c ( -2.4 L  -2.9) LCB  -21.46c P  0.59% WF   9.3 PSV      10 N      10  --  G6 B2 A2 C2 E8 D7 C9 B6
+G6  : T -12.34c W -10.60c S  -1.74c ( -2.4 L  -2.9) LCB  -21.46c P  0.59% WF   9.3 PSV      10 N      10  --  G6 B2 A2 C2 E8 D7 H3 C5
 Just after begin search
-: T  -4.68c W  -4.49c S  -0.17c ( -0.8 L  -1.2) N    7577  --  E8 D7 F8 C5 B4 B2 C2
+: T  -4.68c W  -4.49c S  -0.17c ( -0.8 L  -1.2) N    7577  --  E8 D7 F8 C5 B4 B2 A2
 ---White(^)---
-E8  : T  -3.52c W  -3.49c S  -0.03c ( -0.5 L  -0.9) LCB   -4.49c P 24.79% WF 4452.4 PSV    9507 N    4307  --  E8 D7 F8 C5 B4 B2 C2 C1
+E8  : T  -3.52c W  -3.49c S  -0.03c ( -0.5 L  -0.9) LCB   -4.49c P 24.79% WF 4452.4 PSV    9507 N    4307  --  E8 D7 F8 C5 B4 B2 A2 C2
 H3  : T  -5.13c W  -4.96c S  -0.15c ( -0.7 L  -1.4) LCB   -6.24c P 37.26% WF 2419.2 PSV    2473 N    2473  --  H3 B2 F8 C9 E8 D7 A2 C2
 C2  : T -10.80c W  -9.51c S  -1.29c ( -2.5 L  -2.1) LCB  -14.97c P 22.76% WF 402.1 PSV     468 N     468  --  C2 G3 E8 D7 G5 H2 F8 C10
 G3  : T -11.47c W -10.38c S  -1.07c ( -2.1 L  -3.0) LCB  -17.13c P  3.41% WF  61.3 PSV      66 N      68  --  G3 B2 E8 D7 A2 C2 F8 C10
@@ -6110,7 +6110,7 @@ F5  : T  -4.80c W  -4.61c S  -0.18c ( -0.8 L  -0.9) LCB  -12.33c P  0.66% WF  63
 B2  : T -20.32c W -17.55c S  -2.76c ( -4.7 L  -4.9) LCB  -31.62c P  5.05% WF  39.8 PSV      49 N      50  --  B2 G3 E8 D7 G5 H3 F8 C10
 H4  : T -11.30c W -10.21c S  -1.09c ( -2.1 L  -2.8) LCB  -18.98c P  0.92% WF  16.7 PSV      18 N      18  --  H4 B2 A2 C2 E8 D7 F8 C10
 F6  : T  -8.05c W  -7.31c S  -0.74c ( -1.6 L  -1.9) LCB  -17.74c P  0.36% WF  11.5 PSV      11 N      12  --  F6 B2 A2 C2 E8 D7 C9 B6
-G6  : T -11.83c W -10.54c S  -1.29c ( -2.4 L  -2.9) LCB  -21.04c P  0.59% WF   9.3 PSV      10 N      10  --  G6 B2 A2 C2 E8 D7 C9 B6
+G6  : T -11.83c W -10.54c S  -1.29c ( -2.4 L  -2.9) LCB  -21.04c P  0.59% WF   9.3 PSV      10 N      10  --  G6 B2 A2 C2 E8 D7 H3 C5
 ===================================================================
 30 threads for search updates, subtree value bias stability (but 0 free prop), 8k visits
 ===================================================================

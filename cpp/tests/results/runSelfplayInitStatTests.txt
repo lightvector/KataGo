@@ -66,7 +66,8 @@ wStoneDistribution
 bSizeDistribution
 19x19 100
 turnDistribution
-0 100
+0 99
+45 1
 --------------------------------------------------------------------------------------
 Game init test 19x19 komiBigStdev
 komiDistribution
@@ -1922,4 +1923,4 @@ bSizeDistribution
 19x19 100
 turnDistribution
 0 100
-: GPU 0 finishing, processed 60841 rows 60841 batches
+: GPU 0 finishing, processed 60813 rows 60813 batches

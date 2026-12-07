@@ -275,7 +275,7 @@ Tree:
 : T  66.99c W  64.95c S   2.63c ( +9.9 L +10.4) N     100  --  J4 K3 K5 J5 J3 J6
 ---Black(^)---
 J4  : T  69.53c W  67.78c S   2.80c (+10.1 L +10.6) LCB   65.25c P  3.13% WF  33.4 PSV      35 N      33  --  J4 K3 K5 J5 J3 J6
-K5  : T  68.14c W  66.53c S   2.73c (+10.0 L +10.5) LCB   61.01c P  7.76% WF  17.0 PSV      17 N      17  --  K5 L4 J4 J5 L5
+K5  : T  68.14c W  66.53c S   2.73c (+10.0 L +10.5) LCB   61.01c P  7.76% WF  17.0 PSV      17 N      17  --  K5 L4 J4 J3 H3 H4
 L7  : T  68.15c W  64.89c S   3.07c (+10.4 L +10.7) LCB   56.88c P  4.43% WF   9.0 PSV       9 N       9  --  L7 C6 G3 F11 C8
 K7  : T  66.28c W  63.91c S   2.65c (+10.0 L +10.4) LCB   45.25c P  6.64% WF   6.0 PSV       6 N       6  --  K7 C6 G3 F11
 L3  : T  70.08c W  65.25c S   3.13c (+10.5 L +10.7) LCB   50.03c P  4.60% WF   6.0 PSV       6 N       6  --  L3 K3 L4 L5

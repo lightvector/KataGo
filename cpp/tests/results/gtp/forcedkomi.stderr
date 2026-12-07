@@ -44,7 +44,7 @@ C16 : T   5.07c W   4.52c S   0.50c ( +1.4 L  +1.3) LCB    0.30c P  8.25% WF  12
 R4  : T   4.77c W   4.63c S   0.38c ( +1.2 L  +1.2) LCB   -1.56c P  8.98% WF  11.0 PSV      11 N      11  --  R4 D3 C16 Q17 E16
 R16 : T   4.92c W   4.39c S   0.53c ( +1.4 L  +1.3) LCB   -0.95c P  7.47% WF  11.0 PSV      11 N      11  --  R16 D3 C16 Q3 E16
 C4  : T   4.44c W   4.34c S   0.49c ( +1.4 L  +1.3) LCB   -3.43c P  8.65% WF  10.0 PSV      10 N      10  --  C4 R16 C16 Q3 E16
-D3  : T   4.23c W   4.39c S   0.48c ( +1.4 L  +1.4) LCB   -2.52c P  8.46% WF  11.0 PSV       9 N      11  --  D3 R16 C16 Q3 E16
+D3  : T   4.23c W   4.39c S   0.48c ( +1.4 L  +1.4) LCB   -2.52c P  8.46% WF  11.0 PSV       9 N      11  --  D3 R16 Q3 D17 Q5
 D17 : T   4.21c W   3.58c S   0.41c ( +1.2 L  +1.2) LCB   -7.44c P  8.16% WF   8.0 PSV       8 N       8  --  D17 R16 D3 Q3 D5
 Q4  : T   3.75c W   2.76c S   0.27c ( +1.0 L  +1.1) LCB  -39.48c P  5.54% WF   4.0 PSV       4 N       4  --  Q4 D3 D17
 D16 : T   2.08c W   1.93c S   0.15c ( +0.9 L  +0.8) LCB -147.56c P  4.74% WF   2.0 PSV       2 N       2  --  D16 D3
@@ -130,7 +130,7 @@ C16 : T   5.07c W   4.52c S   0.50c ( +1.4 L  +1.3) LCB    0.30c P  8.25% WF  12
 R4  : T   4.77c W   4.63c S   0.38c ( +1.2 L  +1.2) LCB   -1.56c P  8.98% WF  11.0 PSV      11 N      11  --  R4 D3 C16 Q17 E16
 R16 : T   4.92c W   4.39c S   0.53c ( +1.4 L  +1.3) LCB   -0.95c P  7.47% WF  11.0 PSV      11 N      11  --  R16 D3 C16 Q3 E16
 C4  : T   4.44c W   4.34c S   0.49c ( +1.4 L  +1.3) LCB   -3.43c P  8.65% WF  10.0 PSV      10 N      10  --  C4 R16 C16 Q3 E16
-D3  : T   4.23c W   4.39c S   0.48c ( +1.4 L  +1.4) LCB   -2.52c P  8.46% WF  11.0 PSV       9 N      11  --  D3 R16 C16 Q3 E16
+D3  : T   4.23c W   4.39c S   0.48c ( +1.4 L  +1.4) LCB   -2.52c P  8.46% WF  11.0 PSV       9 N      11  --  D3 R16 Q3 D17 Q5
 D17 : T   4.21c W   3.58c S   0.41c ( +1.2 L  +1.2) LCB   -7.44c P  8.16% WF   8.0 PSV       8 N       8  --  D17 R16 D3 Q3 D5
 Q4  : T   3.75c W   2.76c S   0.27c ( +1.0 L  +1.1) LCB  -39.48c P  5.54% WF   4.0 PSV       4 N       4  --  Q4 D3 D17
 D16 : T   2.08c W   1.93c S   0.15c ( +0.9 L  +0.8) LCB -147.56c P  4.74% WF   2.0 PSV       2 N       2  --  D16 D3
