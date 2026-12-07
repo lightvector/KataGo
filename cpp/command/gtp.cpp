@@ -374,6 +374,9 @@ struct GTPEngine {
   //for undo, whereas the one in search does.
   Board initialBoard;
   Player initialPla;
+  //The cleanup phase the game starts in. Nonzero only for a game loaded from an sgf that starts in one.
+  //Kept here rather than read from the bot, since a move out of turn starts the bot's history over in the phase of that move.
+  int initialEncorePhase;
   vector<Move> moveHistory;
 
   //Root winLoss values from white's perspective of the genmove-style searches done since the position was last set,
@@ -432,6 +435,7 @@ struct GTPEngine {
      wTimeControls(),
      initialBoard(),
      initialPla(P_BLACK),
+     initialEncorePhase(0),
      moveHistory(),
      recentWinLossValues(),
      recentWinLossValuePlas(),
@@ -594,6 +598,8 @@ struct GTPEngine {
     bot->setPosition(pla,board,hist);
     initialBoard = newInitialBoard;
     initialPla = newInitialPla;
+    //Every caller passes a history that starts at newInitialBoard.
+    initialEncorePhase = hist.initialEncorePhase;
     moveHistory = newMoveHistory;
     recentWinLossValues.clear();
     recentWinLossValuePlas.clear();
@@ -672,7 +678,7 @@ struct GTPEngine {
     vector<Move> moveHistoryCopy = moveHistory;
 
     Board undoneBoard = initialBoard;
-    BoardHistory undoneHist(undoneBoard,initialPla,currentRules,0,Search::resolveHistoryModes(genmoveParams,nnEval));
+    BoardHistory undoneHist(undoneBoard,initialPla,currentRules,initialEncorePhase,Search::resolveHistoryModes(genmoveParams,nnEval));
     undoneHist.setInitialTurnNumber(bot->getRootHist().initialTurnNumber);
     vector<Move> emptyMoveHistory;
     setPositionAndRules(initialPla,undoneBoard,undoneHist,initialBoard,initialPla,emptyMoveHistory);
@@ -701,7 +707,9 @@ struct GTPEngine {
     vector<Move> moveHistoryCopy = moveHistory;
 
     Board board = initialBoard;
-    BoardHistory hist(board,initialPla,newRules,0,Search::resolveHistoryModes(genmoveParams,nnEval));
+    //As when an sgf is loaded (CompactSgf::setupInitialBoardAndHist), there are cleanup phases only under territory scoring.
+    int newInitialEncorePhase = newRules.scoringRule == Rules::SCORING_TERRITORY ? initialEncorePhase : 0;
+    BoardHistory hist(board,initialPla,newRules,newInitialEncorePhase,Search::resolveHistoryModes(genmoveParams,nnEval));
     hist.setInitialTurnNumber(bot->getRootHist().initialTurnNumber);
     vector<Move> emptyMoveHistory;
     setPositionAndRules(initialPla,board,hist,initialBoard,initialPla,emptyMoveHistory);
@@ -734,7 +742,7 @@ struct GTPEngine {
     vector<Move> moveHistoryCopy = moveHistory;
 
     Board board = initialBoard;
-    BoardHistory hist(board,initialPla,currentRules,0,Search::resolveHistoryModes(genmoveParams,nnEval));
+    BoardHistory hist(board,initialPla,currentRules,initialEncorePhase,Search::resolveHistoryModes(genmoveParams,nnEval));
     hist.setInitialTurnNumber(bot->getRootHist().initialTurnNumber);
     vector<Move> emptyMoveHistory;
     setPositionAndRules(initialPla,board,hist,initialBoard,initialPla,emptyMoveHistory);
