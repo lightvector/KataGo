@@ -21555,7 +21555,7 @@ HASH: 4E897CED7872F917B675930D29AA872E
  1 X . X . X
 
 
-: T  -0.31c W   0.74c S  -0.16c ( -0.0 L  -0.0) N      57  --  B1 A5 pass C5 E5 C3 E4
+: T   0.06c W   1.02c S  -0.04c ( +0.0 L  +0.0) N      57  --  B1 A5 pass C5 E5 C3 E4
 ---Black(v)---
 B1  : T  -0.50c W  -0.28c S  -0.16c ( -0.0 L  -0.0) LCB    7.44c P 15.68% WF  12.7 PSV      14 N      28  --  B1 A5 pass C5 E5 C3 E4 pass
 A2  : T  -0.89c W   2.42c S  -0.15c ( -0.0 L  -0.0) LCB   11.57c P 47.53% WF   8.1 PSV       9 N      18  --  A2 C5 D1 pass pass A5 pass B1
@@ -21725,7 +21725,7 @@ HASH: 4E897CED7872F917B675930D29AA872E
  1 X . X . X
 
 
-: T  -0.31c W   0.74c S  -0.16c ( -0.0 L  -0.0) N      57  --  B1 A5 pass C5 E5 C3 E4
+: T   0.06c W   1.02c S  -0.04c ( +0.0 L  +0.0) N      57  --  B1 A5 pass C5 E5 C3 E4
 ---Black(v)---
 B1  : T  -0.50c W  -0.28c S  -0.16c ( -0.0 L  -0.0) LCB    7.44c P 15.68% WF  12.7 PSV      14 N      28  --  B1 A5 pass C5 E5 C3 E4 pass
 A2  : T  -0.89c W   2.42c S  -0.15c ( -0.0 L  -0.0) LCB   11.57c P 47.53% WF   8.1 PSV       9 N      18  --  A2 C5 D1 pass pass A5 pass B1

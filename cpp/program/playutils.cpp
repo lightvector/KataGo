@@ -387,6 +387,7 @@ static SearchParams getNoiselessParams(const SearchParams& oldParams, int64_t nu
   newParams.rootNumSymmetriesToSample = 1;
   newParams.searchFactorAfterOnePass = 1.0;
   newParams.searchFactorAfterTwoPass = 1.0;
+  newParams.visitCapContempt = 0;
   if(newParams.numThreads > (numVisits+7)/8)
     newParams.numThreads = (int)((numVisits+7)/8);
   return newParams;

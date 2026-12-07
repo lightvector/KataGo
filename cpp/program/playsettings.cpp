@@ -131,5 +131,16 @@ PlaySettings PlaySettings::loadForSelfplay(ConfigParser& cfg, bool isDistributed
   if(playSettings.policySurpriseDataWeight + playSettings.valueSurpriseDataWeight > 1.0)
     throw StringError("policySurpriseDataWeight + valueSurpriseDataWeight > 1.0");
 
+  //In an asymmetric game, the side without the advantage searches with as little as 2/(maxAsymmetricRatio+1) of the
+  //visits it otherwise would, and self-play requires every search to have at least 5. Check the smallest searches
+  //here rather than failing partway through a run. Full searches use maxVisits, which is not known here.
+  if(playSettings.handicapAsymmetricPlayoutProb > 0.0 || playSettings.normalAsymmetricPlayoutProb > 0.0) {
+    const double minFactor = 2.0 / (playSettings.maxAsymmetricRatio + 1.0);
+    if(playSettings.cheapSearchProb > 0.0 && round(playSettings.cheapSearchVisits * minFactor) < 5)
+      throw StringError("cheapSearchVisits is too small for maxAsymmetricRatio: asymmetric games could search with fewer than 5 visits");
+    if(playSettings.reduceVisits && round(playSettings.reducedVisitsMin * minFactor) < 5)
+      throw StringError("reducedVisitsMin is too small for maxAsymmetricRatio: asymmetric games could search with fewer than 5 visits");
+  }
+
   return playSettings;
 }

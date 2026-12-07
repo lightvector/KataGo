@@ -88,6 +88,10 @@ namespace Setup {
     bool warmupForTiming = false
   );
 
+  //Throws if the neural net's buffer cannot fit the largest board size the run uses (from bSizes, start positions,
+  //and hint positions), which can happen if maxBoardSizeForNNBuffer is set too small.
+  void checkNNBufferFitsBoardSize(const NNEvaluator* nnEval, int maxBoardXSizeUsed, int maxBoardYSizeUsed);
+
   struct LoadedNNEvaluators {
     //One evaluator per distinct model file, in order of first use. The caller must delete each of these once.
     std::vector<NNEvaluator*> distinct;

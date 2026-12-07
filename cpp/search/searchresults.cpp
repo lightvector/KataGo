@@ -369,7 +369,7 @@ bool Search::getPlaySelectionValues(
           humanProb = 0.0;
 
         shiftedPolicy[moveLoc] = humanProb;
-        selfUtilities[moveLoc] = (rootPla == P_WHITE ? 1 : -1) * child->stats.utilityAvg.load(std::memory_order_acquire);
+        selfUtilities[moveLoc] = (node.nextPla == P_WHITE ? 1 : -1) * child->stats.utilityAvg.load(std::memory_order_acquire);
         selfUtilityMax = std::max(selfUtilityMax, selfUtilities[moveLoc]);
         selfUtilitySum += selfUtilities[moveLoc];
       }

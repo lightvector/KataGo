@@ -648,7 +648,7 @@ void Search::runWholeSearch(
         }
 
         double upperBoundVisitsLeft = 1e30;
-        if(hasTc)
+        if(hasTc || hasMaxTime)
           upperBoundVisitsLeft = upperBoundVisitsLeftDueToTime.load(std::memory_order_acquire);
         upperBoundVisitsLeft = std::min(upperBoundVisitsLeft, (double)maxPlayouts - numPlayouts);
         upperBoundVisitsLeft = std::min(upperBoundVisitsLeft, (double)maxVisits - numPlayouts - numNonPlayoutVisits);
@@ -687,10 +687,13 @@ void Search::runWholeSearch(
       const int threadIdx = 0;
       const bool isRoot = true;
       SearchThread thread(threadIdx,*this);
-      maybeRecomputeExistingNNOutput(thread,*rootNode,isRoot);
+      bool recomputeHappened = maybeRecomputeExistingNNOutput(thread,*rootNode,isRoot);
       //Hand off the replaced root output instead of letting this thread free it, since other threads
       //(e.g. an analysis callback) may still be reading it.
       transferOldNNOutputs(thread);
+      //Normally the next playout through the root updates its stats to use the new output, but there was none.
+      if(recomputeHappened && rootNode->getChildren().iterateAndCountChildren() > 0)
+        recomputeNodeStats(*rootNode, thread, 0, isRoot);
     }
   }
 

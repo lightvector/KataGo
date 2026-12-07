@@ -1984,8 +1984,9 @@ FinishedGameData* Play::runGame(
         }
       }
 
-      //If enabled, also record subtree positions from the search as training positions
-      if(playSettings.recordTreePositions && playSettings.recordTreeTargetWeight > 0.0f) {
+      //If enabled, also record subtree positions from the search as training positions. Not in asymmetric games, since
+      //these positions are written as side positions without playout doubling advantage, but the search used it.
+      if(playSettings.recordTreePositions && playSettings.recordTreeTargetWeight > 0.0f && otherGameProps.playoutDoublingAdvantage == 0.0) {
         if(playSettings.recordTreeTargetWeight > 1.0f)
           throw StringError("playSettings.recordTreeTargetWeight > 1.0f");
 
@@ -2141,7 +2142,8 @@ FinishedGameData* Play::runGame(
     gameData->whiteValueTargetsByTurn.push_back(finalValueTargets);
 
     //If we had a hintloc, then don't trust the first value, it will be corrupted a bit by the forced playouts.
-    //Just copy the next turn's value.
+    //Just copy the next turn's value. With useSearchValueSurprise, the first turn's value surprise is then computed
+    //from this copied value, so unlike every other turn it uses information from a later search.
     if(otherGameProps.hintLoc != Board::NULL_LOC) {
       gameData->whiteValueTargetsByTurn[0] = gameData->whiteValueTargetsByTurn[std::min((size_t)1,gameData->whiteValueTargetsByTurn.size()-1)];
     }

@@ -224,12 +224,7 @@ int MainCmds::selfplay(const vector<string>& args) {
       Setup::SETUP_FOR_OTHER
     );
     logger.write("Loaded latest neural net " + modelName + " from: " + modelFile);
-    if(nnEval->getNNXLen() < maxBoardXSizeUsed || nnEval->getNNYLen() < maxBoardYSizeUsed)
-      throw StringError(
-        "Neural net buffer size " + Global::intToString(nnEval->getNNXLen()) + "x" + Global::intToString(nnEval->getNNYLen()) +
-        " is smaller than the largest board size " + Global::intToString(maxBoardXSizeUsed) + "x" + Global::intToString(maxBoardYSizeUsed) +
-        " in bSizes, start positions, or hint positions. Increase maxBoardSizeForNNBuffer or remove it from the config."
-      );
+    Setup::checkNNBufferFitsBoardSize(nnEval, maxBoardXSizeUsed, maxBoardYSizeUsed);
 
     {
       ofstream out;

@@ -425,6 +425,8 @@ int MainCmds::gatekeeper(const vector<string>& args) {
       Setup::SETUP_FOR_OTHER
     );
     logger.write("Loaded accepted neural net " + acceptedModelName + " from: " + acceptedModelFile);
+    Setup::checkNNBufferFitsBoardSize(testNNEval, maxBoardXSizeUsed, maxBoardYSizeUsed);
+    Setup::checkNNBufferFitsBoardSize(acceptedNNEval, maxBoardXSizeUsed, maxBoardYSizeUsed);
 
     string sgfOutputDirThisModel = sgfOutputDir + "/" + testModelName;
     MakeDir::make(sgfOutputDirThisModel);
