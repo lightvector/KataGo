@@ -1895,6 +1895,25 @@ xo.o.
     cout << "Sgf pass for ko and cleanup phase tests passed" << endl;
   }
 
+  {
+    //Start position weights must be in the ranges self-play requires.
+    auto isValid = [](const string& extraFields) {
+      Sgf::PositionSample sample = Sgf::PositionSample::ofJsonLine(
+        "{\"xSize\":9,\"ySize\":9,\"board\":\"" + Board::toStringSimple(Board(9,9),'/') + "\",\"nextPla\":\"B\",\"moveLocs\":[],\"movePlas\":[],"
+        "\"initialTurnNumber\":0,\"hintLoc\":\"\"" + extraFields + "}"
+      );
+      string errorMessage;
+      return sample.hasValidWeights(errorMessage);
+    };
+    testAssert(isValid(""));
+    testAssert(isValid(",\"weight\":0,\"trainingWeight\":4.99"));
+    testAssert(!isValid(",\"weight\":-1"));
+    testAssert(!isValid(",\"trainingWeight\":0"));
+    testAssert(!isValid(",\"trainingWeight\":5"));
+    testAssert(!isValid(",\"trainingWeight\":-0.5"));
+    cout << "Sgf position sample weight validation tests passed" << endl;
+  }
+
 }
 
 

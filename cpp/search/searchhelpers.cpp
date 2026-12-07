@@ -61,7 +61,9 @@ uint32_t Search::chooseIndexWithTemperature(
         double logRelProb = log(relativeProbs[i]) - logMaxRelProb;
         double logRelProbThreshold = std::min(0.0, logOnlyBelowProb + logSumRelProb - logMaxRelProb);
         double newLogRelProb;
-        if(logRelProb > logRelProbThreshold)
+        //Values at the threshold must take this branch too: at temperature 0 the formula below would be 0/0. Values below
+        //the threshold give -infinity there, so exp makes them 0, which is the correct limit.
+        if(logRelProb >= logRelProbThreshold)
           newLogRelProb = logRelProb;
         else
           newLogRelProb = (logRelProb - logRelProbThreshold) / temperature + logRelProbThreshold;

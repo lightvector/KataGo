@@ -135,7 +135,7 @@ namespace {
         double whitePoints;
         double blackPoints;
         if(data->endHist.isGameFinished && data->endHist.isNoResult) {
-          whitePoints = drawEquivalentWinsForWhite;
+          whitePoints = 0.5 * noResultUtilityForWhite + 0.5;
           blackPoints = 1.0 - whitePoints;
           logger.write("Game " + Global::intToString(numGamesTallied) + ": noresult");
         }
@@ -159,7 +159,7 @@ namespace {
             logger.write("Game " + Global::intToString(numGamesTallied) + ": winner white " + data->wName + " " + oresult.str());
           }
           else {
-            whitePoints = 0.5 * noResultUtilityForWhite + 0.5;
+            whitePoints = drawEquivalentWinsForWhite;
             blackPoints = 1.0 - whitePoints;
             logger.write("Game " + Global::intToString(numGamesTallied) + ": draw " + oresult.str());
           }

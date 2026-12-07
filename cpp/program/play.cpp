@@ -342,6 +342,8 @@ void GameInitializer::initShared(ConfigParser& cfg, Logger& logger) {
           string errorMessage;
           if(!tryGetStartPosRules(posSample, Rules(), rulesBuf, encorePhaseBuf, errorMessage))
             throw StringError("Invalid rules, encorePhase, or exactStart in " + files[i] + ": " + errorMessage + "\n" + line);
+          if(!posSample.hasValidWeights(errorMessage))
+            throw StringError("Invalid weight in " + files[i] + ": " + errorMessage + "\n" + line);
           hintPoses.push_back(posSample);
         }
       }
@@ -1802,6 +1804,9 @@ FinishedGameData* Play::runGame(
       }
       bool shouldCompensate =
         playSettings.compensateAfterPolicyInitProb > 0.0 && gameRand.nextBool(playSettings.compensateAfterPolicyInitProb);
+      //The only games that reach here with a mode other than normal are handicap, asymmetric, and start position games.
+      //Each of those already decided at setup whether to make komi fair, with its own probability, so keep that decision.
+      //For example, the handicap games that decided not to are the ones that keep black's advantage.
       if(gameData->mode != FinishedGameData::MODE_NORMAL)
         shouldCompensate = extraBlackAndKomi.makeGameFair;
       if(shouldCompensate) {
@@ -1816,6 +1821,7 @@ FinishedGameData* Play::runGame(
   if(
     playSettings.forSelfPlay &&
     !otherGameProps.isHintPos &&
+    !otherGameProps.isHintFork &&
     !otherGameProps.isExactStart &&
     hist.rules.scoringRule == Rules::SCORING_TERRITORY &&
     hist.encorePhase == 0 &&
@@ -1846,7 +1852,6 @@ FinishedGameData* Play::runGame(
 
       gameData->mode = FinishedGameData::MODE_CLEANUP_TRAINING;
       gameData->beganInEncorePhase = encorePhase;
-      gameData->usedInitialPosition = 0;
     }
   }
 
@@ -2560,7 +2565,9 @@ void Play::maybeForkGame(
   if(!earlyFork && !lateFork)
     return;
 
-  //Pick a random move to fork from near the start
+  //Pick a random move to fork from near the start. moveIdx indexes the whole replayed history, which for a game from
+  //a start position or a fork includes the moves before this game began. So forks of such games may branch from
+  //within those earlier moves rather than from this game's own opening.
   int moveIdx;
   if(earlyFork) {
     moveIdx = (int)floor(
@@ -2676,6 +2683,7 @@ void Play::maybeSekiForkGame(
       //Just in case if somehow the game is over now, don't actually do anything
       if(hist.isGameFinished)
         continue;
+      //Like other forks, a seki fork keeps the trainingWeight of the game it came from.
       forkData->addSeki(new InitialPosition(board,hist,pla,false,true,false,finishedGameData->trainingWeight),gameRand);
     }
   }
@@ -2885,8 +2893,7 @@ FinishedGameData* GameRunner::runGame(
     testAssert(finishedGameData->trainingWeight == startPosSample->trainingWeight);
   }
 
-  testAssert(finishedGameData->trainingWeight > 0.0);
-  testAssert(finishedGameData->trainingWeight < 5.0);
+  testAssert(Sgf::PositionSample::isValidTrainingWeight(finishedGameData->trainingWeight));
 
   //Make sure not to write the game if we terminated in the middle of this game!
   if(shouldStop != nullptr && shouldStop()) {

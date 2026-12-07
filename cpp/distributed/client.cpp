@@ -13,6 +13,7 @@
 #include "../search/searchparams.h"
 #include "../program/playsettings.h"
 #include "../program/setup.h"
+#include "../program/play.h"
 #include "../dataio/sgf.h"
 #include "../external/nlohmann_json/json.hpp"
 #include "../main.h"
@@ -732,7 +733,11 @@ void Connection::parseTask(
     if(!startPoses.is_array())
       throw StringError("start_poses was not array in response: " + response.dump());
     for(auto& elt : startPoses) {
-      startPosesList.push_back(Sgf::PositionSample::ofJsonLine(elt.dump()));
+      Sgf::PositionSample sample = Sgf::PositionSample::ofJsonLine(elt.dump());
+      string errorMessage;
+      if(!sample.hasValidWeights(errorMessage))
+        throw StringError("Invalid start position from server: " + errorMessage + "\n" + elt.dump());
+      startPosesList.push_back(sample);
     }
   }
 
@@ -795,10 +800,13 @@ void Connection::parseTask(
     throw StringError("kind was neither 'selfplay' or 'rating' in json response: " + response.dump());
   }
 
-  //Go ahead and try to parse most of the normal fields out of the task config, so as to catch errors early
-  try {
+  //Go ahead and try to parse most of the normal fields out of the task config, both as is and with each of the
+  //per-rep overrides applied, so as to catch errors early
+  auto checkTaskConfig = [&](const string& overrides) {
     istringstream taskCfgIn(task.config);
     ConfigParser taskCfg(taskCfgIn);
+    if(overrides.size() > 0)
+      taskCfg.overrideKeys(ConfigParser::parseCommaSeparated(overrides));
     SearchParams baseParams = Setup::loadSingleParams(taskCfg,Setup::SETUP_FOR_DISTRIBUTED);
     PlaySettings playSettings;
     const bool isDistributed = true;
@@ -806,11 +814,27 @@ void Connection::parseTask(
       playSettings = PlaySettings::loadForGatekeeper(taskCfg);
     else
       playSettings = PlaySettings::loadForSelfplay(taskCfg, isDistributed);
+    //Constructing a GameRunner reads the game-level settings, such as komi, board sizes, and rules. Task configs
+    //have no position files, so it has nothing to log.
+    Logger silentLogger(nullptr, false, false);
+    GameRunner gameRunner(taskCfg, playSettings, silentLogger);
     (void)baseParams;
-    (void)playSettings;
+  };
+  try {
+    checkTaskConfig(string());
   }
   catch(StringError& e) {
     throw StringError(string("Error parsing task config from server: ") + e.what() + "\nConfig was:\n" + task.config);
+  }
+  for(const string& overrides: task.overrides) {
+    try {
+      checkTaskConfig(overrides);
+    }
+    catch(StringError& e) {
+      throw StringError(
+        string("Error parsing task config from server with overrides ") + overrides + ": " + e.what() + "\nConfig was:\n" + task.config
+      );
+    }
   }
 }
 

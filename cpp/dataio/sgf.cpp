@@ -1343,6 +1343,22 @@ Sgf::PositionSample Sgf::PositionSample::previousPosition(double newWeight) cons
   return other;
 }
 
+bool Sgf::PositionSample::isValidTrainingWeight(double trainingWeight) {
+  return std::isfinite(trainingWeight) && trainingWeight > 0.0 && trainingWeight < 5.0;
+}
+
+bool Sgf::PositionSample::hasValidWeights(string& errorMessage) const {
+  if(!std::isfinite(weight) || weight < 0.0) {
+    errorMessage = "weight must be finite and nonnegative, got " + Global::doubleToString(weight);
+    return false;
+  }
+  if(!isValidTrainingWeight(trainingWeight)) {
+    errorMessage = "trainingWeight must be greater than 0 and less than 5, got " + Global::doubleToString(trainingWeight);
+    return false;
+  }
+  return true;
+}
+
 bool Sgf::PositionSample::tryGetRulesAndEncorePhase(
   const Rules& defaultRules, Rules& rulesOut, int& encorePhaseOut, string& errorMessage
 ) const {

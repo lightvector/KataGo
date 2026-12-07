@@ -154,6 +154,11 @@ struct Sgf {
     //Since all users of the optional fields run this check, it also returns false if exactStart is invalid.
     bool tryGetRulesAndEncorePhase(const Rules& defaultRules, Rules& rulesOut, int& encorePhaseOut, std::string& errorMessage) const;
 
+    //Self-play requires the trainingWeight of every game it plays to be finite and strictly between 0 and 5.
+    static bool isValidTrainingWeight(double trainingWeight);
+    //Returns false and sets errorMessage unless weight is finite and nonnegative and isValidTrainingWeight(trainingWeight).
+    bool hasValidWeights(std::string& errorMessage) const;
+
     //Replays the moves under histRules, starting from encorePhase if histRules has territory scoring.
     //Returns false if a move is illegal or encorePhase is invalid.
     bool tryGetCurrentBoardHistory(const Rules& histRules, Player& nextPlaToMove, BoardHistory& hist, const BoardHistoryModes& modes) const;

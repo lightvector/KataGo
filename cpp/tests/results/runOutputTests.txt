@@ -21825,6 +21825,18 @@ Temperature 1e-05 onlyBelowProb 0.2
 0.5
 0
 0
+Temperature 0 onlyBelowProb 0.2
+0
+0
+1
+0.5
+0
+0
+Temperature 0 onlyBelowProb 0.5
+1
+1
+1
+1
 ===================================================================
 Uninitialized search params
 ===================================================================

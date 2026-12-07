@@ -2477,6 +2477,19 @@ x.x.x
       const double onlyBelowProb = 0.2;
       testRelativeProbs(relativeProbs, temperature, onlyBelowProb);
     }
+    {
+      const std::vector<double> relativeProbs({40,20,160,80,10,10});
+      const double temperature = 0.0;
+      const double onlyBelowProb = 0.2;
+      testRelativeProbs(relativeProbs, temperature, onlyBelowProb);
+    }
+    {
+      //Every probability is exactly at the threshold
+      const std::vector<double> relativeProbs({1,1,1,1});
+      const double temperature = 0.0;
+      const double onlyBelowProb = 0.5;
+      testRelativeProbs(relativeProbs, temperature, onlyBelowProb);
+    }
   }
 
   {

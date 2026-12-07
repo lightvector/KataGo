@@ -270,7 +270,14 @@ class Features:
             whiteSelfKomi = whiteKomi + board.num_non_pass_moves_made[Board.BLACK] - board.num_non_pass_moves_made[Board.WHITE]
             selfKomi = (whiteSelfKomi if pla == Board.WHITE else -whiteSelfKomi)
         else:
-            selfKomi = (whiteKomi if pla == Board.WHITE else -whiteKomi)
+            whiteSelfKomi = whiteKomi
+            #Under button rules, the first pass of the game takes the button, worth half a point to that player.
+            if "hasButton" in rules and rules["hasButton"]:
+                for (movePla, moveLoc) in moves[:move_idx]:
+                    if moveLoc == Board.PASS_LOC:
+                        whiteSelfKomi += (0.5 if movePla == Board.WHITE else -0.5)
+                        break
+            selfKomi = (whiteSelfKomi if pla == Board.WHITE else -whiteSelfKomi)
 
         komiClipRadius = 20.0
         if selfKomi > bArea+komiClipRadius:
@@ -321,7 +328,7 @@ class Features:
         global_input_data[idx,15] = 1.0 if rules["asymPowersOfTwo"] != 0 else 0.0
         global_input_data[idx,16] = 0.5 * rules["asymPowersOfTwo"]
 
-        if "hasButton" in rules and rules["hasButton"] and Board.PASS_LOC not in [move[1] for move in moves]:
+        if "hasButton" in rules and rules["hasButton"] and Board.PASS_LOC not in [move[1] for move in moves[:move_idx]]:
             global_input_data[idx,17] = 1.0
 
         if rules["scoringRule"] == "SCORING_AREA" or rules["encorePhase"] > 1:

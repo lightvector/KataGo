@@ -106,9 +106,11 @@ struct FinishedGameData {
   int numExtraBlack;
   int mode;
   int beganInEncorePhase;
+  //1 if the game was started from a fork (an InitialPosition from ForkData), including a fork that then became a
+  //cleanup-training game.
   int usedInitialPosition;
-  //This differs from numExtraBlack in that numExtraBlack counts number of extra black stones
-  //played following the start of startHist, whereas handicapForSgf counts from startBoard.
+  //This differs from numExtraBlack in that numExtraBlack is the number of extra black stones this game was
+  //set up with, which is 0 for forks and start positions, whereas handicapForSgf counts from startBoard.
   //So on things like forked handicap games this one will be larger. Also this one does the
   //whole +1 thing, skipping 1H.
   int handicapForSgf;
