@@ -199,6 +199,39 @@ def test_pop_records_usage_order(tmp_path):
     assert len(served) == len(set(served)) == 5       # all five, no dups
 
 
+def test_unpop_serves_files_again_in_order(tmp_path):
+    """unpop() of the most recent pops removes them from data_files_used and serves them again next, in order."""
+    td = make_data_dir(tmp_path, [1000] * 5)
+    ts = fresh_state()
+    g = TrainingDataGenerator(ts, True)
+    g.set_data_dir_if_has_remaining_files(td)
+    first = serve_n(g, 1)
+    popped = serve_n(g, 3)
+    g.unpop(popped)
+    assert ts["data_files_used"] == first
+    assert serve_n(g, 3) == popped
+    rest = serve_n(g, 5)
+    assert sorted(first + popped + rest) == sorted(all_npz(td))
+
+
+def test_unpop_rejects_files_that_are_not_the_latest_pops(tmp_path):
+    """unpop() raises without changing anything when the files are not exactly the latest pops in pop order."""
+    td = make_data_dir(tmp_path, [1000] * 5)
+    ts = fresh_state()
+    g = TrainingDataGenerator(ts, True)
+    g.set_data_dir_if_has_remaining_files(td)
+    popped = serve_n(g, 3)
+    used_before = list(ts["data_files_used"])
+    queue_before = list(ts["rev_data_files_remaining"])
+    for bad in (list(reversed(popped)), popped[:2], popped + popped[:1]):
+        with pytest.raises(ValueError):
+            g.unpop(bad)
+        assert ts["data_files_used"] == used_before
+        assert ts["rev_data_files_remaining"] == queue_before
+    g.unpop([])
+    assert ts["data_files_used"] == used_before
+
+
 # ---- queue persistence / reconciliation -------------------------------------------------------------
 
 def test_queue_persisted_in_train_state(tmp_path):

@@ -226,3 +226,18 @@ class TrainingDataGenerator:
         logging.info("Yielding training file for dataset: " + filename)
         self.train_state["data_files_used"].append(filename)
         return filename
+
+    def unpop(self, filenames: List[str]) -> None:
+        """
+        Undo the most recent pop() calls. filenames must be the most recently popped files, in pop order. They are
+        removed from data_files_used and served again next, in the same order. Raises ValueError if they do not match.
+        """
+        if len(filenames) <= 0:
+            return
+        used = self.train_state["data_files_used"]
+        num = len(filenames)
+        if num > len(used) or used[-num:] != list(filenames):
+            raise ValueError(f"unpop: the {num} files given are not the most recently popped files")
+        del used[-num:]
+        self.train_state["rev_data_files_remaining"].extend(reversed(filenames))
+        logging.info(f"Returned {num} popped training files to the front of the queue")
