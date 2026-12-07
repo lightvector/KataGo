@@ -6,7 +6,7 @@ PlaySettings::PlaySettings()
   :initGamesWithPolicy(false),policyInitAreaProp(0.0),startPosesPolicyInitAreaProp(0.0),
    compensateAfterPolicyInitProb(0.0),policyInitGammaShape(1.0),sidePositionProb(0.0),
    policyInitAreaTemperature(1.0),handicapTemperature(1.0),
-   compensateKomiVisits(20),flipKomiProbWhenNoCompensate(0.0),
+   compensateKomiVisits(20),komiBidding(false),flipKomiProbWhenNoCompensate(0.0),
    estimateLeadVisits(10),estimateLeadProb(0.0),
    earlyForkGameProb(0.0),earlyForkGameExpectedMoveProp(0.0),forkGameProb(0.0),forkGameMinChoices(1),earlyForkGameMaxChoices(1),forkGameMaxChoices(1),
    sekiForkHackProb(0.0),fancyKomiVarying(false),
@@ -37,6 +37,7 @@ PlaySettings PlaySettings::loadForMatch(ConfigParser& cfg) {
   playSettings.resignThreshold = cfg.getDouble("resignThreshold",-1.0,0.0); //Threshold on [-1,1], regardless of winLossUtilityFactor
   playSettings.resignConsecTurns = cfg.getInt("resignConsecTurns",1,100);
   playSettings.compensateKomiVisits = cfg.contains("compensateKomiVisits") ? cfg.getInt("compensateKomiVisits",1,10000) : 100;
+  playSettings.komiBidding = cfg.contains("komiBidding") ? cfg.getBool("komiBidding") : false;
   playSettings.initGamesWithPolicy =  cfg.contains("initGamesWithPolicy") ? cfg.getBool("initGamesWithPolicy") : false;
   if(playSettings.initGamesWithPolicy) {
     playSettings.policyInitAreaProp = cfg.getDouble("policyInitAreaProp",0.0,1.0);
@@ -61,6 +62,8 @@ PlaySettings PlaySettings::loadForMatch(ConfigParser& cfg) {
 
 PlaySettings PlaySettings::loadForGatekeeper(ConfigParser& cfg) {
   PlaySettings playSettings;
+  if(cfg.contains("komiBidding") && cfg.getBool("komiBidding"))
+    throw StringError("komiBidding is only supported for matches");
   playSettings.allowResignation = cfg.getBool("allowResignation");
   playSettings.resignThreshold = cfg.getDouble("resignThreshold",-1.0,0.0); //Threshold on [-1,1], regardless of winLossUtilityFactor
   playSettings.resignConsecTurns = cfg.getInt("resignConsecTurns",1,100);
@@ -71,6 +74,8 @@ PlaySettings PlaySettings::loadForGatekeeper(ConfigParser& cfg) {
 
 PlaySettings PlaySettings::loadForSelfplay(ConfigParser& cfg, bool isDistributed) {
   PlaySettings playSettings;
+  if(cfg.contains("komiBidding") && cfg.getBool("komiBidding"))
+    throw StringError("komiBidding is only supported for matches");
   playSettings.initGamesWithPolicy = cfg.getBool("initGamesWithPolicy");
   playSettings.policyInitAreaProp = cfg.contains("policyInitAreaProp") ? cfg.getDouble("policyInitAreaProp",0.0,1.0) : 0.04;
   playSettings.startPosesPolicyInitAreaProp = cfg.contains("startPosesPolicyInitAreaProp") ? cfg.getDouble("startPosesPolicyInitAreaProp",0.0,1.0) : 0.0;

@@ -186,10 +186,13 @@ void GameInitializer::initShared(ConfigParser& cfg, Logger& logger) {
       throw IOError("bSizeRelProbs must sum to a positive value");
   }
 
-  if(!cfg.contains("komiMean") && !(cfg.contains("komiAuto") && cfg.getBool("komiAuto")))
-    throw IOError("Must specify either komiMean=<komi value> or komiAuto=True in config");
-  if(cfg.contains("komiMean") && (cfg.contains("komiAuto") && cfg.getBool("komiAuto")))
-    throw IOError("Must specify only one of komiMean=<komi value> or komiAuto=True in config");
+  const bool cfgKomiAuto = cfg.contains("komiAuto") && cfg.getBool("komiAuto");
+  const bool cfgKomiBidding = cfg.contains("komiBidding") && cfg.getBool("komiBidding");
+  const int numKomiModes = (cfg.contains("komiMean") ? 1 : 0) + (cfgKomiAuto ? 1 : 0) + (cfgKomiBidding ? 1 : 0);
+  if(numKomiModes == 0)
+    throw IOError("Must specify one of komiMean=<komi value>, komiAuto=True or komiBidding=True in config");
+  if(numKomiModes > 1)
+    throw IOError("Must specify only one of komiMean=<komi value>, komiAuto=True or komiBidding=True in config");
 
   komiMean = cfg.contains("komiMean") ? cfg.getFloat("komiMean",Rules::MIN_USER_KOMI,Rules::MAX_USER_KOMI) : 7.5f;
   komiStdev = cfg.contains("komiStdev") ? cfg.getFloat("komiStdev",0.0f,60.0f) : 0.0f;
@@ -201,7 +204,8 @@ void GameInitializer::initShared(ConfigParser& cfg, Logger& logger) {
   komiBiggerStdev = cfg.contains("komiBiggerStdev") ? cfg.getFloat("komiBiggerStdev",0.0f,120.0f) : 30.0f;
   handicapKomiInterpZeroProb = cfg.contains("handicapKomiInterpZeroProb") ? cfg.getDouble("handicapKomiInterpZeroProb",0.0,1.0) : 0.0;
   sgfKomiInterpZeroProb = cfg.contains("sgfKomiInterpZeroProb") ? cfg.getDouble("sgfKomiInterpZeroProb",0.0,1.0) : 0.0;
-  komiAuto = cfg.contains("komiAuto") ? cfg.getBool("komiAuto") : false;
+  //komiBidding makes komi fair in the same games as komiAuto.
+  komiAuto = cfgKomiAuto || cfgKomiBidding;
 
   forkCompensateKomiProb = cfg.contains("forkCompensateKomiProb") ? cfg.getDouble("forkCompensateKomiProb",0.0,1.0) : handicapCompensateKomiProb;
   sgfCompensateKomiProb = cfg.contains("sgfCompensateKomiProb") ? cfg.getDouble("sgfCompensateKomiProb",0.0,1.0) : forkCompensateKomiProb;
@@ -1597,6 +1601,46 @@ static void reanalyzeCheapSearchPositions(
   }
 }
 
+namespace {
+  struct KomiBid {
+    double bidB;
+    double bidW;
+    bool swappedColors;
+  };
+}
+
+//Each bot bids a fair komi using only its own searches. The higher bidder plays black, with ties broken at random.
+//Komi is the average bid, with quarter points rounded at random. hist should have the baseline komi without noise.
+//Swaps the bots and their specs if needed, and sets extraBlackAndKomi.komiMean.
+static KomiBid bidKomi(
+  Search*& botB, Search*& botW,
+  MatchPairer::BotSpec& botSpecB, MatchPairer::BotSpec& botSpecW,
+  const Board& board, const BoardHistory& hist, Player pla,
+  ExtraBlackAndKomi& extraBlackAndKomi,
+  const PlaySettings& playSettings, const OtherGameProperties& otherGameProps,
+  Rand& gameRand
+) {
+  BoardHistory histB(hist);
+  BoardHistory histW(hist);
+  PlayUtils::adjustKomiToEven(botB,NULL,board,histB,pla,playSettings.compensateKomiVisits,otherGameProps,gameRand);
+  PlayUtils::adjustKomiToEven(botW,NULL,board,histW,pla,playSettings.compensateKomiVisits,otherGameProps,gameRand);
+  KomiBid bid;
+  bid.bidB = histB.rules.komi;
+  bid.bidW = histW.rules.komi;
+  bid.swappedColors = bid.bidW > bid.bidB || (bid.bidW == bid.bidB && gameRand.nextBool(0.5));
+  if(bid.swappedColors) {
+    std::swap(botB,botW);
+    std::swap(botSpecB,botSpecW);
+    std::swap(bid.bidB,bid.bidW);
+  }
+  double komi = 0.5 * (bid.bidB + bid.bidW);
+  double lower = floor(komi * 2.0) * 0.5;
+  if(komi != lower)
+    komi = gameRand.nextBool(0.5) ? lower + 0.5 : lower;
+  extraBlackAndKomi.komiMean = (float)komi;
+  return bid;
+}
+
 
 //Run a game between two bots. It is OK if both bots are the same bot.
 FinishedGameData* Play::runGame(
@@ -1677,6 +1721,9 @@ FinishedGameData* Play::runGame(
   testAssert(!(extraBlackAndKomi.makeGameFair && extraBlackAndKomi.makeGameFairForEmptyBoard));
   testAssert(!(playSettings.forSelfPlay && !clearBotBeforeSearch));
 
+  const bool useKomiBidding = playSettings.komiBidding && botB != botW;
+  bool didKomiBid = false;
+  KomiBid komiBid = {0.0, 0.0, false};
   if(extraBlackAndKomi.makeGameFairForEmptyBoard) {
     Board b(startBoard.x_size,startBoard.y_size);
     Player makeFairPla = P_BLACK;
@@ -1687,8 +1734,14 @@ FinishedGameData* Play::runGame(
     BoardHistory h(b,makeFairPla,startHist.rules,0,hist.modes);
     //Restore baseline on empty hist, adjust empty hist to fair, then apply to real history.
     PlayUtils::setKomiWithoutNoise(extraBlackAndKomi,h);
-    PlayUtils::adjustKomiToEven(botB,botW,b,h,makeFairPla,playSettings.compensateKomiVisits,otherGameProps,gameRand);
-    extraBlackAndKomi.komiMean = h.rules.komi;
+    if(useKomiBidding) {
+      komiBid = bidKomi(botB,botW,botSpecB,botSpecW,b,h,makeFairPla,extraBlackAndKomi,playSettings,otherGameProps,gameRand);
+      didKomiBid = true;
+    }
+    else {
+      PlayUtils::adjustKomiToEven(botB,botW,b,h,makeFairPla,playSettings.compensateKomiVisits,otherGameProps,gameRand);
+      extraBlackAndKomi.komiMean = h.rules.komi;
+    }
     PlayUtils::setKomiWithNoise(extraBlackAndKomi,hist,gameRand);
   }
   if(extraBlackAndKomi.extraBlack > 0 && !hist.isGameFinished) {
@@ -1700,8 +1753,14 @@ FinishedGameData* Play::runGame(
   if(extraBlackAndKomi.makeGameFair) {
     //Restore baseline on hist, adjust hist to fair, then apply it with noise.
     PlayUtils::setKomiWithoutNoise(extraBlackAndKomi,hist);
-    PlayUtils::adjustKomiToEven(botB,botW,board,hist,pla,playSettings.compensateKomiVisits,otherGameProps,gameRand);
-    extraBlackAndKomi.komiMean = hist.rules.komi;
+    if(useKomiBidding) {
+      komiBid = bidKomi(botB,botW,botSpecB,botSpecW,board,hist,pla,extraBlackAndKomi,playSettings,otherGameProps,gameRand);
+      didKomiBid = true;
+    }
+    else {
+      PlayUtils::adjustKomiToEven(botB,botW,board,hist,pla,playSettings.compensateKomiVisits,otherGameProps,gameRand);
+      extraBlackAndKomi.komiMean = hist.rules.komi;
+    }
     PlayUtils::setKomiWithNoise(extraBlackAndKomi,hist,gameRand);
   }
   else if((extraBlackAndKomi.extraBlack > 0 || otherGameProps.isFork) &&
@@ -1735,6 +1794,15 @@ FinishedGameData* Play::runGame(
 
   gameData->gameHash.hash0 = gameRand.nextUInt64();
   gameData->gameHash.hash1 = gameRand.nextUInt64();
+  if(didKomiBid) {
+    //Same hash format as the SGF's gameHash.
+    logger.write(
+      "Komi bid: black " + botSpecB.botName + " bid " + Global::doubleToString(komiBid.bidB) +
+      ", white " + botSpecW.botName + " bid " + Global::doubleToString(komiBid.bidW) +
+      ", komi " + Global::floatToString(hist.rules.komi) + (komiBid.swappedColors ? ", colors swapped" : "") +
+      ", gameHash " + gameData->gameHash.toString()
+    );
+  }
 
   gameData->drawEquivalentWinsForWhite = botSpecB.baseParams.drawEquivalentWinsForWhite;
   gameData->playoutDoublingAdvantagePla = otherGameProps.playoutDoublingAdvantagePla;

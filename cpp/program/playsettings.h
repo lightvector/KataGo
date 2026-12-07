@@ -20,6 +20,8 @@ struct PlaySettings {
 
   //Use this many visits in a short search to estimate the score, for adjusting komi
   int compensateKomiVisits;
+  //Matches only, instead of komiAuto. Each bot bids a fair komi, the higher bidder plays black, and komi is the average bid.
+  bool komiBidding;
   //When NOT compensating komi, set the fair komi for white playing first rather than black playing first.
   double flipKomiProbWhenNoCompensate;
 
