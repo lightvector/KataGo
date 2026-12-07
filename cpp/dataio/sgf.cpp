@@ -492,7 +492,9 @@ float SgfNode::getKomiOrDefault(float defaultKomi) const {
   if(!suc)
     propertyFail("Could not parse komi in sgf");
   //Also rejects NaN. Checked before anything converts komi to an integer, which would be undefined for huge values.
-  if(!(komi >= Rules::MIN_USER_KOMI && komi <= Rules::MAX_USER_KOMI))
+  //Only a coarse bound here: foxwq and SGFC files write komi such as 7.5 as KM[750], which is decoded below, so the
+  //range accepted elsewhere is checked at the end, on the decoded komi.
+  if(!(komi >= -1e6f && komi <= 1e6f))
     propertyFail("Komi in sgf is out of range: " + getSingleProperty("KM"));
 
   if(!Rules::komiIsIntOrHalfInt(komi)) {
@@ -529,6 +531,9 @@ float SgfNode::getKomiOrDefault(float defaultKomi) const {
         propertyFail("Currently no case implemented for foxwq or SGFC komi: " + Global::floatToString(komi));
     }
   }
+
+  if(!(komi >= Rules::MIN_USER_KOMI && komi <= Rules::MAX_USER_KOMI))
+    propertyFail("Komi in sgf is out of range: " + getSingleProperty("KM"));
 
   return komi;
 }

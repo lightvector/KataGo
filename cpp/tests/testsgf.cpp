@@ -1931,6 +1931,19 @@ xo.o.
     testAssert(komiFails("1e20"));
     testAssert(komiFails("-500"));
     testAssert(komiFails("nan"));
+
+    //foxwq and SGFC files write komi such as 7.5 as KM[750]. The range is that of the decoded komi.
+    auto foxKomi = [](const string& km) {
+      std::unique_ptr<CompactSgf> sgf = CompactSgf::parse("(;FF[4]GM[1]SZ[9]AP[foxwq]KM[" + km + "])");
+      return sgf->getRulesOrFailAllowUnspecified(Rules()).komi;
+    };
+    testAssert(foxKomi("275") == 5.5f);
+    testAssert(foxKomi("375") == 7.5f);
+    testAssert(foxKomi("550") == 5.5f);
+    testAssert(foxKomi("650") == 6.5f);
+    testAssert(foxKomi("700") == 7.0f);
+    testAssert(foxKomi("750") == 7.5f);
+    testAssert(foxKomi("7.5") == 7.5f);
     cout << "Sgf komi range tests passed" << endl;
   }
 
