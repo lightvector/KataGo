@@ -105,7 +105,7 @@ namespace {
 
       //Initialize object for randomly pairing bots. Actually since this is only selfplay, this only
       //ever gives is the trivial base-vs-candidate pairing, but we use it also for keeping the game count and some logging.
-      int64_t numGamesTotal = cfg.getInt64("numGamesPerGating",0,((int64_t)1) << 24);
+      int64_t numGamesTotal = cfg.getInt64("numGamesPerGating",1,((int64_t)1) << 24);
       matchPairer = new MatchPairer(
         cfg,
         2,
@@ -288,6 +288,8 @@ int MainCmds::gatekeeper(const vector<string>& args) {
     rejectedModelsDir = rejectedModelsDirArg.getValue();
     selfplayDir = selfplayDirArg.getValue();
     requiredCandidateWinProp = requiredCandidateWinPropArg.getValue();
+    if(!(requiredCandidateWinProp >= 0.0 && requiredCandidateWinProp <= 1.0))
+      throw StringError("-required-candidate-win-prop must be between 0 and 1");
     noAutoRejectOldModels = noAutoRejectOldModelsArg.getValue();
     quitIfNoNetsToTest = quitIfNoNetsToTestArg.getValue();
 

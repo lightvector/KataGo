@@ -1934,6 +1934,52 @@ xo.o.
     cout << "Sgf komi range tests passed" << endl;
   }
 
+  {
+    //SGFs written without self-play game data still read back with the right first player and starting phase.
+    auto roundTrip = [](const BoardHistory& hist, string& sgfStr) {
+      ostringstream out;
+      WriteSgf::writeSgf(out,"foo","bar",hist,NULL,false,false);
+      sgfStr = out.str();
+      std::unique_ptr<CompactSgf> sgf = CompactSgf::parse(sgfStr);
+      Board board;
+      Player nextPla;
+      BoardHistory hist2;
+      sgf->setupBoardAndHistTolerant(sgf->getRulesOrFail(),board,nextPla,hist2,sgf->moves.size(),false,BoardHistoryModes());
+      return hist2;
+    };
+    string sgfStr;
+
+    //White to move, no moves, and setup stones of both colors.
+    Board board = Board::parseBoard(5,5,R"%%(
+.x...
+.o...
+.....
+.....
+.....
+)%%");
+    BoardHistory hist(board,P_WHITE,Rules::parseRules("chinese"),0,BoardHistoryModes());
+    BoardHistory hist2 = roundTrip(hist,sgfStr);
+    testAssert(sgfStr.find("PL[W]") != string::npos);
+    testAssert(hist2.initialPla == P_WHITE);
+
+    //An ordinary game needs no PL.
+    Board emptyBoard(5,5);
+    BoardHistory normalHist(emptyBoard,P_BLACK,Rules::parseRules("chinese"),0,BoardHistoryModes());
+    normalHist.makeBoardMoveAssumeLegal(emptyBoard,Location::getLoc(2,2,5),P_BLACK,NULL);
+    roundTrip(normalHist,sgfStr);
+    testAssert(sgfStr.find("PL[") == string::npos);
+
+    //A history that starts in a cleanup phase.
+    Board encoreBoard = board;
+    BoardHistory encoreHist(encoreBoard,P_BLACK,Rules::parseRules("japanese"),1,BoardHistoryModes());
+    encoreHist.makeBoardMoveAssumeLegal(encoreBoard,Location::getLoc(3,3,5),P_BLACK,NULL);
+    hist2 = roundTrip(encoreHist,sgfStr);
+    testAssert(sgfStr.find("beganInEncorePhase=1") != string::npos);
+    testAssert(hist2.initialEncorePhase == 1);
+    testAssert(hist2.encorePhase == encoreHist.encorePhase);
+    cout << "Sgf first player and starting phase round trip tests passed" << endl;
+  }
+
 }
 
 

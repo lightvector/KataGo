@@ -573,6 +573,11 @@ void Search::selectBestChildToDescend(
       const SearchNode* child = childPointer.getIfAllocated();
       if(child == NULL)
         break;
+      Loc moveLoc = childPointer.getMoveLocRelaxed();
+      int movePos = getPos(moveLoc);
+      float nnPolicyProb = policyProbs[movePos];
+      if(nnPolicyProb < 0)
+        continue;
       double childWeight = child->stats.weightSum.load(std::memory_order_acquire);
       totalChildWeight += childWeight;
       if(childWeight > maxChildWeight)

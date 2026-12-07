@@ -801,8 +801,10 @@ bool MatchPairer::getMatchup(
     logger.write("Started " + Global::int64ToString(numGamesStartedSoFar) + " games");
   int64_t logNNEvery = logGamesEvery*100 > 1000 ? logGamesEvery*100 : 1000;
   if(numGamesStartedSoFar % logNNEvery == 0) {
+    //Bots may share a neural net, so log each one once.
+    std::set<const NNEvaluator*> logged;
     for(int i = 0; i<nnEvals.size(); i++) {
-      if(nnEvals[i] != NULL) {
+      if(nnEvals[i] != NULL && logged.insert(nnEvals[i]).second) {
         logger.write(nnEvals[i]->getModelFileName());
         logger.write("NN rows: " + Global::int64ToString(nnEvals[i]->numRowsProcessed()));
         logger.write("NN batches: " + Global::int64ToString(nnEvals[i]->numBatchesProcessed()));

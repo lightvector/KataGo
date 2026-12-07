@@ -2225,6 +2225,21 @@ void WriteSgf::writeSgf(
     }
   }
 
+  //Readers take the first player from the first move, or if there are no moves, assume white if the setup stones
+  //are all black and black otherwise. Record it explicitly only when that would be wrong.
+  {
+    const bool firstMoveIsOmittedResign =
+      omitResignPlayerMove && endHist.moveHistory.size() == 1 && endHist.isGameFinished && endHist.isResignation &&
+      endHist.winner == getOpp(endHist.moveHistory[0].pla);
+    Player inferredPla;
+    if(endHist.moveHistory.size() > 0 && !firstMoveIsOmittedResign)
+      inferredPla = endHist.moveHistory[0].pla;
+    else
+      inferredPla = (hasAB && !hasAW) ? P_WHITE : P_BLACK;
+    if(inferredPla != endHist.initialPla)
+      out << "PL[" << (endHist.initialPla == P_WHITE ? "W" : "B") << "]";
+  }
+
   size_t startTurnIdx = 0;
   ostringstream commentOut;
   if(gameData != NULL) {
@@ -2269,6 +2284,13 @@ void WriteSgf::writeSgf(
       commentOut << "," << "wTimeUsed=" << gameData->wTimeUsed;
     }
     testAssert(endHist.moveHistory.size() <= startTurnIdx + gameData->whiteValueTargetsByTurn.size());
+  }
+
+  //Self-play game data records this above. Otherwise record it here, so that reading the SGF back starts in that phase.
+  if(gameData == NULL && endHist.initialEncorePhase != 0) {
+    if(commentOut.str().length() > 0)
+      commentOut << ",";
+    commentOut << "beganInEncorePhase=" << endHist.initialEncorePhase;
   }
 
   if(extraComments.size() > 0) {
