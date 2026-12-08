@@ -2258,6 +2258,67 @@ void Tests::runBoardHandicapTest() {
     }
   }
 
+  //Consecutive moves by the same player restart the history, as engines do for moves out of turn.
+  //The restart keeps the handicap count, as one history containing all the moves would count it.
+  auto makeMoveRestartingIfOutOfTurn = [](Board& board, BoardHistory& hist, int x, int y, Player pla) {
+    if(pla != hist.presumedNextMovePla)
+      hist.restartWithPlayerToMove(board,pla);
+    hist.makeBoardMoveAssumeLegal(board, Location::getLoc(x,y,board.x_size), pla, NULL);
+  };
+  {
+    //Handicap stones as consecutive black moves, then later moves out of turn by both players.
+    Board board = Board(19,19);
+    BoardHistory hist(board,P_BLACK,Rules::parseRules("chinese"),0,BoardHistoryModes(false,false));
+    hist.setAssumeMultipleStartingBlackMovesAreHandicap(true);
+    makeMoveRestartingIfOutOfTurn(board,hist,3,3,P_BLACK);
+    makeMoveRestartingIfOutOfTurn(board,hist,15,15,P_BLACK);
+    makeMoveRestartingIfOutOfTurn(board,hist,3,15,P_BLACK);
+    makeMoveRestartingIfOutOfTurn(board,hist,15,3,P_BLACK);
+    makeMoveRestartingIfOutOfTurn(board,hist,16,13,P_WHITE);
+    testAssert(hist.assumeMultipleStartingBlackMovesAreHandicap);
+    testAssert(hist.computeNumHandicapStones() == 4);
+    testAssert(hist.whiteHandicapBonusScore == 4.0f);
+    makeMoveRestartingIfOutOfTurn(board,hist,9,9,P_BLACK);
+    makeMoveRestartingIfOutOfTurn(board,hist,2,16,P_WHITE);
+    makeMoveRestartingIfOutOfTurn(board,hist,16,16,P_WHITE);
+    testAssert(hist.computeNumHandicapStones() == 4);
+    testAssert(hist.whiteHandicapBonusScore == 4.0f);
+    makeMoveRestartingIfOutOfTurn(board,hist,9,10,P_WHITE);
+    testAssert(hist.computeNumHandicapStones() == 4);
+    testAssert(hist.whiteHandicapBonusScore == 4.0f);
+    //The turn number counts every move, including the ones before the restarts.
+    testAssert(hist.getCurrentTurnNumber() == 9);
+  }
+  {
+    //A white move out of turn right after white's first move means a problem setup rather than a handicap game,
+    //same as when counting over a single history with all the moves.
+    Board board = Board(19,19);
+    BoardHistory hist(board,P_BLACK,Rules::parseRules("chinese"),0,BoardHistoryModes(false,false));
+    hist.setAssumeMultipleStartingBlackMovesAreHandicap(true);
+    Board board2 = board;
+    BoardHistory hist2(hist);
+    const int xs[6] = {3,15,3,16,16,2};
+    const int ys[6] = {3,15,15,13,3,2};
+    const Player plas[6] = {P_BLACK,P_BLACK,P_BLACK,P_WHITE,P_WHITE,P_WHITE};
+    for(int i = 0; i<6; i++) {
+      makeMoveRestartingIfOutOfTurn(board,hist,xs[i],ys[i],plas[i]);
+      hist2.makeBoardMoveAssumeLegal(board2, Location::getLoc(xs[i],ys[i],board2.x_size), plas[i], NULL);
+    }
+    testAssert(hist2.computeNumHandicapStones() == 0);
+    testAssert(hist.computeNumHandicapStones() == 0);
+    testAssert(hist.whiteHandicapBonusScore == 0.0f);
+  }
+  {
+    //A restart keeps the cleanup phase.
+    Board board = Board(9,9);
+    BoardHistory hist(board,P_BLACK,Rules::parseRules("japanese"),1,BoardHistoryModes(false,false));
+    makeMoveRestartingIfOutOfTurn(board,hist,4,4,P_BLACK);
+    makeMoveRestartingIfOutOfTurn(board,hist,2,2,P_BLACK);
+    testAssert(hist.encorePhase == 1 && hist.initialEncorePhase == 1);
+    testAssert(hist.getCurrentTurnNumber() == 2);
+    testAssert(hist.moveHistory.size() == 1);
+  }
+
 }
 
 void Tests::runBoardStressTest() {

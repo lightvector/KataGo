@@ -1,0 +1,53 @@
+loadsgf tests/data/cleanuppassforko.sgf
+showboard
+undo
+showboard
+printsgf
+kata-set-rules chinese
+showboard
+printsgf
+kata-set-rules japanese
+showboard
+printsgf
+loadsgf tests/data/cleanupkocapturechinese.sgf
+showboard
+kata-set-rules japanese
+showboard
+loadsgf tests/data/cleanupoutofturnontostone.sgf
+showboard
+loadsgf tests/data/cleanupkojusttaken.sgf
+kata-search B
+play W D5
+showboard
+printsgf
+play B J9
+undo
+showboard
+kata-set-rules chinese
+kata-set-rules japanese
+printsgf
+loadsgf tests/data/cleanupkojusttaken.sgf
+play B J9
+play W D5
+play B J8
+showboard
+undo
+showboard
+kata-set-param excludeTerritoryAdjacentToAtari true
+kata-set-param excludeTerritoryAdjacentToAtari false
+play B J8
+showboard
+printsgf tests/results/gtp/cleanupallowed_roundtrip.sgf
+loadsgf tests/results/gtp/cleanupallowed_roundtrip.sgf
+showboard
+printsgf
+boardsize 9
+clear_board
+kata-set-rules japanese
+play B E5
+play W C3
+play B pass
+kata-search B
+play W pass
+showboard
+printsgf

@@ -1,0 +1,283 @@
+: Running with following config:
+allowResignation = true
+cudaUseFP16 = false
+cudaUseNHWC = false
+forDeterministicTesting = true
+lagBuffer = 1.0
+logAllGTPCommunication = true
+logFile = tests/results/gtp/cleanupsgf.txt.log
+logSearchInfo = true
+logSearchInfoForChosenMove = false
+logTimeStamp = false
+logToStderr = false
+maxPlayouts = 10000
+maxTimePondering = 60.0
+maxVisits = 100
+nnRandSeed = forTesting
+nnRandomize = false
+numSearchThreads = 1
+openclUseFP16 = false
+ponderingEnabled = false
+resignConsecTurns = 3
+resignThreshold = -0.90
+rootSymmetryPruning = false
+rules = tromp-taylor
+searchFactorAfterOnePass = 0.50
+searchFactorAfterTwoPass = 0.25
+searchFactorWhenWinning = 0.40
+searchFactorWhenWinningThreshold = 0.95
+searchRandSeed = forTesting
+trtUseFP16 = false
+
+: GTP Engine starting...
+: KataGo v1.18.2
+: Using TrompTaylor rules initially, unless GTP/GUI overrides this
+: Using 1 CPU thread(s) for search
+: nnRandSeed0 = forTesting
+: After dedups: nnModelFile0 = tests/models/g170-b6c96-s175395328-d26788732.bin.gz useFP16 false
+: Initializing neural net buffer to be size 19 * 19 exactly
+: Cuda backend thread 0: Found GPU NVIDIA RTX A5000 memory 25285623808 compute capability major 8 minor 6
+: Cuda backend thread 0: Model version 8 useFP16 = false useNHWC = false
+: Cuda backend thread 0: Model name: g170-b6c96-s175395328-d26788732 (convnet, 1027911 params)
+: Loaded neural net with nnXLen 19 nnYLen 19
+: Initializing board with boardXSize 19 boardYSize 19
+: Loaded config configs/gtp_example.cfg and/or command-line and query overrides
+: Loaded model tests/models/g170-b6c96-s175395328-d26788732.bin.gz
+: Config override: cudaUseFP16 = false
+: Config override: cudaUseNHWC = false
+: Config override: forDeterministicTesting = true
+: Config override: logDir = 
+: Config override: logFile = tests/results/gtp/cleanupsgf.txt.log
+: Config override: logTimeStamp = false
+: Config override: maxPlayouts = 10000
+: Config override: maxVisits = 100
+: Config override: nnRandSeed = forTesting
+: Config override: nnRandomize = false
+: Config override: numSearchThreads = 1
+: Config override: openclUseFP16 = false
+: Config override: rootSymmetryPruning = false
+: Config override: searchRandSeed = forTesting
+: Config override: trtUseFP16 = false
+: Model name: g170-b6c96-s175395328-d26788732
+: GTP ready, beginning main protocol loop
+: Controller: loadsgf tests/data/cleanuppassforko.sgf
+: Changing rules to {"friendlyPassOk":false,"hasButton":false,"ko":"SIMPLE","scoring":"TERRITORY","suicide":false,"tax":"SEKI","whiteHandicapBonus":"0"}
+: Sgf records that the game began in a cleanup phase, but starting in the main phase instead because preventCleanupPhase is enabled
+: GPU -1 finishing, processed 0 rows 0 batches
+: Cleaned up old neural net and bot
+: nnRandSeed0 = forTesting
+: After dedups: nnModelFile0 = tests/models/g170-b6c96-s175395328-d26788732.bin.gz useFP16 false
+: Initializing neural net buffer to be size 9 * 9 exactly
+: Cuda backend thread 0: Found GPU NVIDIA RTX A5000 memory 25285623808 compute capability major 8 minor 6
+: Cuda backend thread 0: Model version 8 useFP16 = false useNHWC = false
+: Cuda backend thread 0: Model name: g170-b6c96-s175395328-d26788732 (convnet, 1027911 params)
+: Loaded neural net with nnXLen 9 nnYLen 9
+: Initializing board with boardXSize 9 boardYSize 9
+: Changing komi to 6.5
+: = 
+: Controller: showboard
+: = MoveNum: 4 HASH: D49369B90CEE79F906DC301465D28B1E
+   A B C D E F G H J
+ 9 . . . . . . . . X2
+ 8 . . . . . . . . .
+ 7 . . . . . . . . .
+ 6 . . . X O . . . .
+ 5 . . X O3. O . . .
+ 4 . . . X O . . . .
+ 3 . . . . . . . . .
+ 2 . . . . . . . . .
+ 1 . . . . . . . . .
+Next player: Black
+Rules: {"friendlyPassOk":false,"hasButton":false,"ko":"SIMPLE","komi":6.5,"scoring":"TERRITORY","suicide":false,"tax":"SEKI","whiteHandicapBonus":"0"}
+B stones captured: 1
+W stones captured: 1
+: Controller: printsgf
+: = (;FF[4]GM[1]SZ[9]PB[]PW[]HA[0]KM[6.5]RU[Japanese]AB[dd][ce][df]AW[ed][de][fe][ef];B[ee];W[];B[ia];W[de])
+: Controller: undo
+: = 
+: Controller: showboard
+: = MoveNum: 3 HASH: 4952F32C39403C0EB25FB22C775FB3A9
+   A B C D E F G H J
+ 9 . . . . . . . . X3
+ 8 . . . . . . . . .
+ 7 . . . . . . . . .
+ 6 . . . X O . . . .
+ 5 . . X . X1O . . .
+ 4 . . . X O . . . .
+ 3 . . . . . . . . .
+ 2 . . . . . . . . .
+ 1 . . . . . . . . .
+Next player: White
+Rules: {"friendlyPassOk":false,"hasButton":false,"ko":"SIMPLE","komi":6.5,"scoring":"TERRITORY","suicide":false,"tax":"SEKI","whiteHandicapBonus":"0"}
+B stones captured: 0
+W stones captured: 1
+: Controller: play W D5
+: = 
+: Controller: showboard
+: = MoveNum: 4 HASH: D49369B90CEE79F906DC301465D28B1E
+   A B C D E F G H J
+ 9 . . . . . . . . X2
+ 8 . . . . . . . . .
+ 7 . . . . . . . . .
+ 6 . . . X O . . . .
+ 5 . . X O3. O . . .
+ 4 . . . X O . . . .
+ 3 . . . . . . . . .
+ 2 . . . . . . . . .
+ 1 . . . . . . . . .
+Next player: Black
+Rules: {"friendlyPassOk":false,"hasButton":false,"ko":"SIMPLE","komi":6.5,"scoring":"TERRITORY","suicide":false,"tax":"SEKI","whiteHandicapBonus":"0"}
+B stones captured: 1
+W stones captured: 1
+: Controller: printsgf
+: = (;FF[4]GM[1]SZ[9]PB[]PW[]HA[0]KM[6.5]RU[Japanese]AB[dd][ce][df]AW[ed][de][fe][ef];B[ee];W[];B[ia];W[de])
+: Controller: loadsgf tests/data/handicapasmoves.sgf
+: Changing rules to {"friendlyPassOk":true,"hasButton":false,"ko":"SIMPLE","scoring":"AREA","suicide":false,"tax":"NONE","whiteHandicapBonus":"N"}
+: GPU -1 finishing, processed 0 rows 0 batches
+: Cleaned up old neural net and bot
+: nnRandSeed0 = forTesting
+: After dedups: nnModelFile0 = tests/models/g170-b6c96-s175395328-d26788732.bin.gz useFP16 false
+: Initializing neural net buffer to be size 19 * 19 exactly
+: Cuda backend thread 0: Found GPU NVIDIA RTX A5000 memory 25285623808 compute capability major 8 minor 6
+: Cuda backend thread 0: Model version 8 useFP16 = false useNHWC = false
+: Cuda backend thread 0: Model name: g170-b6c96-s175395328-d26788732 (convnet, 1027911 params)
+: Loaded neural net with nnXLen 19 nnYLen 19
+: Initializing board with boardXSize 19 boardYSize 19
+: Changing komi to 0.5
+: = 
+: Controller: showboard
+: = MoveNum: 2 HASH: 517AB2FBC85C1C3DBD9A8770B65E9009
+   A B C D E F G H J K L M N O P Q R S T
+19 . . . . . . . . . . . . . . . . . . .
+18 . . . . . . . . . . . . . . . . . . .
+17 . . . . . . . . . . . . . . . . . . .
+16 . . . X . . . . . . . . . . . X1. . .
+15 . . . . . . . . . . . . . . . . . . .
+14 . . . . . . . . . . . . . . . . O2. .
+13 . . . . . . . . . . . . . . . . . . .
+12 . . . . . . . . . . . . . . . . . . .
+11 . . . . . . . . . . . . . . . . . . .
+10 . . . . . . . . . . . . . . . . . . .
+ 9 . . . . . . . . . . . . . . . . . . .
+ 8 . . . . . . . . . . . . . . . . . . .
+ 7 . . . . . . . . . . . . . . . . . . .
+ 6 . . . . . . . . . . . . . . . . . . .
+ 5 . . . . . . . . . . . . . . . . . . .
+ 4 . . . X . . . . . . . . . . . X . . .
+ 3 . . . . . . . . . . . . . . . . . . .
+ 2 . . . . . . . . . . . . . . . . . . .
+ 1 . . . . . . . . . . . . . . . . . . .
+Next player: Black
+Rules: {"friendlyPassOk":true,"hasButton":false,"ko":"SIMPLE","komi":0.5,"scoring":"AREA","suicide":false,"tax":"NONE","whiteHandicapBonus":"N"}
+Handicap bonus score: 4
+B stones captured: 0
+W stones captured: 0
+: Controller: play B K10
+: = 
+: Controller: play W C3
+: = 
+: Controller: play W R3
+: = 
+: Controller: showboard
+: = MoveNum: 1 HASH: F343DFCE7BE60FBD24CDFBBD04116AD0
+   A B C D E F G H J K L M N O P Q R S T
+19 . . . . . . . . . . . . . . . . . . .
+18 . . . . . . . . . . . . . . . . . . .
+17 . . . . . . . . . . . . . . . . . . .
+16 . . . X . . . . . . . . . . . X . . .
+15 . . . . . . . . . . . . . . . . . . .
+14 . . . . . . . . . . . . . . . . O . .
+13 . . . . . . . . . . . . . . . . . . .
+12 . . . . . . . . . . . . . . . . . . .
+11 . . . . . . . . . . . . . . . . . . .
+10 . . . . . . . . . X . . . . . . . . .
+ 9 . . . . . . . . . . . . . . . . . . .
+ 8 . . . . . . . . . . . . . . . . . . .
+ 7 . . . . . . . . . . . . . . . . . . .
+ 6 . . . . . . . . . . . . . . . . . . .
+ 5 . . . . . . . . . . . . . . . . . . .
+ 4 . . . X . . . . . . . . . . . X . . .
+ 3 . . O . . . . . . . . . . . . . O1. .
+ 2 . . . . . . . . . . . . . . . . . . .
+ 1 . . . . . . . . . . . . . . . . . . .
+Next player: Black
+Rules: {"friendlyPassOk":true,"hasButton":false,"ko":"SIMPLE","komi":0.5,"scoring":"AREA","suicide":false,"tax":"NONE","whiteHandicapBonus":"N"}
+Handicap bonus score: 4
+B stones captured: 0
+W stones captured: 0
+: Controller: printsgf
+: = (;FF[4]GM[1]SZ[19]PB[]PW[]HA[4]KM[0.5]RU[Chinese];B[dd];B[pp];B[dp];B[pd];W[qf];B[jj];W[cq];W[qq])
+: Controller: loadsgf tests/data/problemsetupasmoves.sgf
+: = 
+: Controller: showboard
+: = MoveNum: 1 HASH: 73607A282F61133D3B179A8E76CA3C89
+   A B C D E F G H J K L M N O P Q R S T
+19 . . . . . . . . . . . . . . . . . . .
+18 . . . . . . . . . . . . . . . . . . .
+17 . . . . . . . . . . . . . . . . O1. .
+16 . . . X . . . . . . . . . . . . O . .
+15 . . . . . . . . . . . . . . . . . . .
+14 . . . . . . . . . . . . . . . . O . .
+13 . . . . . . . . . . . . . . . . . . .
+12 . . . . . . . . . . . . . . . . . . .
+11 . . . . . . . . . . . . . . . . . . .
+10 . . . . . . . . . . . . . . . . . . .
+ 9 . . . . . . . . . . . . . . . . . . .
+ 8 . . . . . . . . . . . . . . . . . . .
+ 7 . . . . . . . . . . . . . . . . . . .
+ 6 . . . . . . . . . . . . . . . . . . .
+ 5 . . . . . . . . . . . . . . . . . . .
+ 4 . . . X . . . . . . . . . . . X . . .
+ 3 . . . . . . . . . . . . . . . . . . .
+ 2 . . . . . . . . . . . . . . . . . . .
+ 1 . . . . . . . . . . . . . . . . . . .
+Next player: Black
+Rules: {"friendlyPassOk":true,"hasButton":false,"ko":"SIMPLE","komi":0.5,"scoring":"AREA","suicide":false,"tax":"NONE","whiteHandicapBonus":"N"}
+B stones captured: 0
+W stones captured: 0
+: Controller: boardsize 9
+: GPU -1 finishing, processed 0 rows 0 batches
+: Cleaned up old neural net and bot
+: nnRandSeed0 = forTesting
+: After dedups: nnModelFile0 = tests/models/g170-b6c96-s175395328-d26788732.bin.gz useFP16 false
+: Initializing neural net buffer to be size 9 * 9 exactly
+: Cuda backend thread 0: Found GPU NVIDIA RTX A5000 memory 25285623808 compute capability major 8 minor 6
+: Cuda backend thread 0: Model version 8 useFP16 = false useNHWC = false
+: Cuda backend thread 0: Model name: g170-b6c96-s175395328-d26788732 (convnet, 1027911 params)
+: Loaded neural net with nnXLen 9 nnYLen 9
+: Initializing board with boardXSize 9 boardYSize 9
+: = 
+: Controller: clear_board
+: = 
+: Controller: kata-set-rules japanese
+: Changed rules to Japanese
+: = 
+: Controller: set_position B E5 W C3
+: = 
+: Controller: play W G7
+: = 
+: Controller: play B G3
+: = 
+: Controller: printsgf
+: = (;FF[4]GM[1]SZ[9]PB[]PW[]HA[0]KM[0.5]RU[Japanese]AB[ee]AW[cg]PL[B];W[gc];B[gg])
+: Controller: loadsgf tests/data/cleanupoutofturnontostone.sgf
+: Sgf records that the game began in a cleanup phase, but starting in the main phase instead because preventCleanupPhase is enabled
+: ? Could not load sgf: Illegal move in tests/data/cleanupoutofturnontostone.sgf turn 2 move E5
+: Controller: showboard
+: = MoveNum: 2 HASH: EB61D6C841FA615812E2B2A2F6202895
+   A B C D E F G H J
+ 9 . . . . . . . . .
+ 8 . . . . . . . . .
+ 7 . . . . . . O1. .
+ 6 . . . . . . . . .
+ 5 . . . . X . . . .
+ 4 . . . . . . . . .
+ 3 . . O . . . X2. .
+ 2 . . . . . . . . .
+ 1 . . . . . . . . .
+Next player: White
+Rules: {"friendlyPassOk":false,"hasButton":false,"ko":"SIMPLE","komi":0.5,"scoring":"TERRITORY","suicide":false,"tax":"SEKI","whiteHandicapBonus":"0"}
+B stones captured: 0
+W stones captured: 0
+: GPU -1 finishing, processed 0 rows 0 batches
+: All cleaned up, quitting

@@ -2015,6 +2015,61 @@ xo.o.
     cout << "Sgf first player and starting phase round trip tests passed" << endl;
   }
 
+  {
+    //Writing a game given by its moves rather than by one history, as GTP does for its game record.
+    Board board = Board::parseBoard(9,9,R"%%(
+.........
+.........
+.........
+.........
+....x....
+.........
+..o......
+.........
+.........
+)%%");
+    auto loc = [](int x, int y) { return Location::getLoc(x,y,9); };
+    //White moves first although black was to move, and black later moves twice in a row.
+    vector<Move> moves = {
+      Move(loc(6,2),P_WHITE), Move(loc(6,6),P_BLACK), Move(loc(3,5),P_BLACK), Move(Board::PASS_LOC,P_WHITE), Move(loc(2,2),P_BLACK)
+    };
+    vector<Loc> passForKoLocs = {Board::NULL_LOC, Board::NULL_LOC, Board::NULL_LOC, loc(3,4), Board::NULL_LOC};
+    //Only the rules and the result come from endHist.
+    BoardHistory endHist(board,P_BLACK,Rules::parseRules("japanese"),0,BoardHistoryModes());
+
+    ostringstream sgfOut;
+    WriteSgf::writeSgfForMoves(sgfOut,"","",endHist,board,P_BLACK,1,moves,passForKoLocs,false,std::numeric_limits<double>::quiet_NaN());
+    string sgfStr = sgfOut.str();
+    testAssert(sgfStr.find("PL[B]") != string::npos);
+    testAssert(sgfStr.find("HA[0]") != string::npos);
+    testAssert(sgfStr.find("beganInEncorePhase=1") != string::npos);
+    testAssert(sgfStr.find(";B[gg];B[df];W[]TR[de]") != string::npos);
+
+    std::unique_ptr<CompactSgf> sgf = CompactSgf::parse(sgfStr);
+    testAssert(sgf->getBeganInEncorePhase() == 1);
+    testAssert(sgf->moves.size() == moves.size());
+    for(size_t i = 0; i<moves.size(); i++) {
+      testAssert(sgf->moves[i].loc == moves[i].loc && sgf->moves[i].pla == moves[i].pla);
+      testAssert(sgf->passForKoLocs[i] == passForKoLocs[i]);
+    }
+
+    //Handicap stones played as consecutive black moves are counted from the moves, even if endHist has none.
+    Board emptyBoard(9,9);
+    vector<Move> handicapMoves = {
+      Move(loc(2,2),P_BLACK), Move(loc(6,6),P_BLACK), Move(loc(2,6),P_BLACK), Move(loc(6,2),P_WHITE)
+    };
+    vector<Loc> noPassForKoLocs(handicapMoves.size(),Board::NULL_LOC);
+    ostringstream handicapSgfOut;
+    WriteSgf::writeSgfForMoves(
+      handicapSgfOut,"","",endHist,emptyBoard,P_BLACK,0,handicapMoves,noPassForKoLocs,false,std::numeric_limits<double>::quiet_NaN()
+    );
+    testAssert(handicapSgfOut.str().find("HA[3]") != string::npos);
+    testAssert(handicapSgfOut.str().find("PL[") == string::npos);
+    testAssert(handicapSgfOut.str().find("TR[") == string::npos);
+    testAssert(handicapSgfOut.str().find("beganInEncorePhase") == string::npos);
+    cout << "Sgf writing a game from its moves tests passed" << endl;
+  }
+
 }
 
 

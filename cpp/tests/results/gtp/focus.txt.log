@@ -1,0 +1,343 @@
+: Running with following config:
+allowResignation = true
+cudaUseFP16 = false
+cudaUseNHWC = false
+forDeterministicTesting = true
+lagBuffer = 1.0
+logAllGTPCommunication = true
+logFile = tests/results/gtp/focus.txt.log
+logSearchInfo = true
+logSearchInfoForChosenMove = false
+logTimeStamp = false
+logToStderr = false
+maxPlayouts = 10000
+maxTimePondering = 60.0
+maxVisits = 100
+nnRandSeed = forTesting
+nnRandomize = false
+numSearchThreads = 1
+openclUseFP16 = false
+ponderingEnabled = false
+resignConsecTurns = 3
+resignThreshold = -0.90
+rootSymmetryPruning = false
+rules = tromp-taylor
+searchFactorAfterOnePass = 0.50
+searchFactorAfterTwoPass = 0.25
+searchFactorWhenWinning = 0.40
+searchFactorWhenWinningThreshold = 0.95
+searchRandSeed = forTesting
+trtUseFP16 = false
+
+: GTP Engine starting...
+: KataGo v1.18.2
+: Using TrompTaylor rules initially, unless GTP/GUI overrides this
+: Using 1 CPU thread(s) for search
+: nnRandSeed0 = forTesting
+: After dedups: nnModelFile0 = tests/models/g170-b6c96-s175395328-d26788732.bin.gz useFP16 false
+: Initializing neural net buffer to be size 19 * 19 exactly
+: Cuda backend thread 0: Found GPU NVIDIA RTX A5000 memory 25285623808 compute capability major 8 minor 6
+: Cuda backend thread 0: Model version 8 useFP16 = false useNHWC = false
+: Cuda backend thread 0: Model name: g170-b6c96-s175395328-d26788732 (convnet, 1027911 params)
+: Loaded neural net with nnXLen 19 nnYLen 19
+: Initializing board with boardXSize 19 boardYSize 19
+: Loaded config configs/gtp_example.cfg and/or command-line and query overrides
+: Loaded model tests/models/g170-b6c96-s175395328-d26788732.bin.gz
+: Config override: cudaUseFP16 = false
+: Config override: cudaUseNHWC = false
+: Config override: forDeterministicTesting = true
+: Config override: logDir = 
+: Config override: logFile = tests/results/gtp/focus.txt.log
+: Config override: logTimeStamp = false
+: Config override: maxPlayouts = 10000
+: Config override: maxVisits = 100
+: Config override: nnRandSeed = forTesting
+: Config override: nnRandomize = false
+: Config override: numSearchThreads = 1
+: Config override: openclUseFP16 = false
+: Config override: rootSymmetryPruning = false
+: Config override: searchRandSeed = forTesting
+: Config override: trtUseFP16 = false
+: Model name: g170-b6c96-s175395328-d26788732
+: GTP ready, beginning main protocol loop
+: Controller: boardsize 9
+: GPU -1 finishing, processed 0 rows 0 batches
+: Cleaned up old neural net and bot
+: nnRandSeed0 = forTesting
+: After dedups: nnModelFile0 = tests/models/g170-b6c96-s175395328-d26788732.bin.gz useFP16 false
+: Initializing neural net buffer to be size 9 * 9 exactly
+: Cuda backend thread 0: Found GPU NVIDIA RTX A5000 memory 25285623808 compute capability major 8 minor 6
+: Cuda backend thread 0: Model version 8 useFP16 = false useNHWC = false
+: Cuda backend thread 0: Model name: g170-b6c96-s175395328-d26788732 (convnet, 1027911 params)
+: Loaded neural net with nnXLen 9 nnYLen 9
+: Initializing board with boardXSize 9 boardYSize 9
+: = 
+: Controller: kata-search_analyze b rootInfo true focus C3,G7 0.9
+: =
+: MoveNum: 0 HASH: 9F0B2D702FC8448C75410E097F089AEB
+   A B C D E F G H J
+ 9 . . . . . . . . .
+ 8 . . . . . . . . .
+ 7 . . . . . . . . .
+ 6 . . . . . . . . .
+ 5 . . . . @ . . . .
+ 4 . . . . . . . . .
+ 3 . . . . . . . . .
+ 2 . . . . . . . . .
+ 1 . . . . . . . . .
+
+koPOSITIONALscoreAREAtaxNONEsui1komi7.5
+Time taken: ###
+Root visits: 100
+New playouts: 100
+NN rows: 830
+NN batches: 830
+NN avg batch size: 1
+PV: E4 E6 C5 C6 B6 D5 D4
+Tree:
+: T -10.58c W  -8.50c S  -1.34c ( -0.9 L  -0.5) N     100  --  E4 E6 C5 C6 B6 D5 D4
+---Black(^)---
+E4  : T  -9.15c W  -7.27c S  -1.05c ( -0.7 L  -0.3) LCB  -15.28c P  9.67% WF  20.1 PSV      34 N      20  --  E4 E6 C5 C6 B6 D5 D4
+F5  : T  -9.38c W  -7.26c S  -0.99c ( -0.6 L  -0.4) LCB  -16.70c P 11.20% WF  19.1 PSV      19 N      19  --  F5 D5 E3 D3 D2 E4 F4
+E5  : T -12.14c W -10.98c S  -2.07c ( -1.4 L  -0.5) LCB  -18.60c P 26.93% WF  17.9 PSV      18 N      18  --  E5 E3 G4 C4
+E6  : T  -9.67c W  -8.38c S  -1.19c ( -0.8 L  -0.5) LCB  -18.24c P 12.50% WF  12.0 PSV      12 N      12  --  E6 E4 C5 C4 B4 D5 D6
+D5  : T -11.76c W  -8.75c S  -1.28c ( -0.8 L  -0.4) LCB  -32.17c P  7.66% WF   6.0 PSV       6 N       6  --  D5 F5 E7 F7 F8
+F4  : T -11.84c W  -8.55c S  -1.55c ( -1.0 L  -0.6) LCB  -32.48c P  6.99% WF   5.9 PSV       5 N       6  --  F4 D6 C4 G6
+F6  : T -13.13c W  -9.84c S  -1.54c ( -1.0 L  -0.7) LCB  -34.30c P  7.41% WF   5.9 PSV       4 N       6  --  F6 D4 F4 D7
+D4  : T -11.34c W  -8.28c S  -1.38c ( -0.9 L  -0.6) LCB  -32.07c P  5.48% WF   6.0 PSV       4 N       6  --  D4 F6 D7 F4
+D6  : T -11.92c W  -8.99c S  -1.35c ( -0.8 L  -0.7) LCB  -32.90c P  5.22% WF   6.0 PSV       4 N       6  --  D6 F4 F6 C4
+G7  : T -31.20c W -26.29c S  -3.37c ( -2.2 L  -2.1) LCB -1400.00c P  0.05% WF   0.0 PSV       0 N     381  --  G7 F6 C4 G6 F7 E6 D7 E7
+
+: play E5
+: Controller: kata-search_analyze b rootInfo true focus C3 0.5
+: =
+: MoveNum: 0 HASH: 9F0B2D702FC8448C75410E097F089AEB
+   A B C D E F G H J
+ 9 . . . . . . . . .
+ 8 . . . . . . . . .
+ 7 . . . . . . . . .
+ 6 . . . . . . . . .
+ 5 . . . . . . . . .
+ 4 . . . . @ . . . .
+ 3 . . . . . . . . .
+ 2 . . . . . . . . .
+ 1 . . . . . . . . .
+
+koPOSITIONALscoreAREAtaxNONEsui1komi7.5
+Time taken: ###
+Root visits: 100
+New playouts: 0
+NN rows: 0
+NN batches: 0
+NN avg batch size: -nan
+PV: E4 E6 C5 C6 B6 D5 D4
+Tree:
+: T  -9.67c W  -8.50c S  -0.44c ( -0.9 L  -0.5) N     100  --  E4 E6 C5 C6 B6 D5 D4
+---Black(^)---
+E4  : T  -8.25c W  -7.27c S  -0.16c ( -0.7 L  -0.3) LCB  -14.39c P  9.67% WF  20.1 PSV      34 N      20  --  E4 E6 C5 C6 B6 D5 D4
+F5  : T  -8.48c W  -7.26c S  -0.10c ( -0.6 L  -0.4) LCB  -15.79c P 11.20% WF  19.1 PSV      19 N      19  --  F5 D5 E3 D3 D2 E4 F4
+E5  : T -11.25c W -10.98c S  -1.17c ( -1.4 L  -0.5) LCB  -17.73c P 26.93% WF  17.9 PSV      18 N      18  --  E5 E3 G4 C4
+E6  : T  -8.78c W  -8.38c S  -0.30c ( -0.8 L  -0.5) LCB  -17.36c P 12.50% WF  12.0 PSV      12 N      12  --  E6 E4 C5 C4 B4 D5 D6
+D5  : T -10.86c W  -8.75c S  -0.38c ( -0.8 L  -0.4) LCB  -31.27c P  7.66% WF   6.0 PSV       6 N       6  --  D5 F5 E7 F7 F8
+F4  : T -10.91c W  -8.55c S  -0.63c ( -1.0 L  -0.6) LCB  -31.54c P  6.99% WF   5.9 PSV       5 N       6  --  F4 D6 C4 G6
+F6  : T -12.20c W  -9.84c S  -0.61c ( -1.0 L  -0.7) LCB  -33.35c P  7.41% WF   5.9 PSV       4 N       6  --  F6 D4 F4 D7
+D4  : T -10.41c W  -8.28c S  -0.46c ( -0.9 L  -0.6) LCB  -31.12c P  5.48% WF   6.0 PSV       4 N       6  --  D4 F6 D7 F4
+D6  : T -11.00c W  -8.99c S  -0.44c ( -0.8 L  -0.7) LCB  -31.97c P  5.22% WF   6.0 PSV       4 N       6  --  D6 F4 F6 C4
+G7  : T -30.27c W -26.29c S  -2.49c ( -2.2 L  -2.1) LCB -1400.00c P  0.05% WF   0.0 PSV       0 N     381  --  G7 F6 C4 G6 F7 E6 D7 E7
+
+: play E4
+: Controller: kata-search_analyze b rootInfo true
+: =
+: MoveNum: 0 HASH: 9F0B2D702FC8448C75410E097F089AEB
+   A B C D E F G H J
+ 9 . . . . . . . . .
+ 8 . . . . . . . . .
+ 7 . . . . . . . . .
+ 6 . . . . . . . . .
+ 5 . . . . . . . . .
+ 4 . . . . @ . . . .
+ 3 . . . . . . . . .
+ 2 . . . . . . . . .
+ 1 . . . . . . . . .
+
+koPOSITIONALscoreAREAtaxNONEsui1komi7.5
+Time taken: ###
+Root visits: 100
+New playouts: 0
+NN rows: 0
+NN batches: 0
+NN avg batch size: -nan
+PV: E4 E6 C5 C6 B6 D5 D4
+Tree:
+: T  -9.67c W  -8.50c S  -0.44c ( -0.9 L  -0.5) N     100  --  E4 E6 C5 C6 B6 D5 D4
+---Black(^)---
+E4  : T  -8.25c W  -7.27c S  -0.16c ( -0.7 L  -0.3) LCB  -14.39c P  9.67% WF  20.1 PSV      34 N      20  --  E4 E6 C5 C6 B6 D5 D4
+F5  : T  -8.48c W  -7.26c S  -0.10c ( -0.6 L  -0.4) LCB  -15.79c P 11.20% WF  19.1 PSV      19 N      19  --  F5 D5 E3 D3 D2 E4 F4
+E5  : T -11.25c W -10.98c S  -1.17c ( -1.4 L  -0.5) LCB  -17.73c P 26.93% WF  17.9 PSV      18 N      18  --  E5 E3 G4 C4
+E6  : T  -8.78c W  -8.38c S  -0.30c ( -0.8 L  -0.5) LCB  -17.36c P 12.50% WF  12.0 PSV      12 N      12  --  E6 E4 C5 C4 B4 D5 D6
+D5  : T -10.86c W  -8.75c S  -0.38c ( -0.8 L  -0.4) LCB  -31.27c P  7.66% WF   6.0 PSV       6 N       6  --  D5 F5 E7 F7 F8
+F4  : T -10.91c W  -8.55c S  -0.63c ( -1.0 L  -0.6) LCB  -31.54c P  6.99% WF   5.9 PSV       5 N       6  --  F4 D6 C4 G6
+F6  : T -12.20c W  -9.84c S  -0.61c ( -1.0 L  -0.7) LCB  -33.35c P  7.41% WF   5.9 PSV       4 N       6  --  F6 D4 F4 D7
+D4  : T -10.41c W  -8.28c S  -0.46c ( -0.9 L  -0.6) LCB  -31.12c P  5.48% WF   6.0 PSV       4 N       6  --  D4 F6 D7 F4
+D6  : T -11.00c W  -8.99c S  -0.44c ( -0.8 L  -0.7) LCB  -31.97c P  5.22% WF   6.0 PSV       4 N       6  --  D6 F4 F6 C4
+G7  : T -30.27c W -26.29c S  -2.49c ( -2.2 L  -2.1) LCB -1400.00c P  0.05% WF   0.0 PSV       0 N     381  --  G7 F6 C4 G6 F7 E6 D7 E7
+
+: play E4
+: Controller: clear_board
+: = 
+: Controller: kata-search_analyze b rootInfo true focus C3 1.5
+: ? Could not parse genmove_analyze arguments or arguments out of range: 'b rootInfo true focus C3 1.5'
+: Controller: kata-search_analyze b rootInfo true focus Z9 0.5
+: ? Could not parse genmove_analyze arguments or arguments out of range: 'b rootInfo true focus Z9 0.5'
+: Controller: kata-search_analyze b rootInfo true focus C3
+: ? Could not parse genmove_analyze arguments or arguments out of range: 'b rootInfo true focus C3'
+: Controller: kata-search_analyze b rootInfo true focus C3:0,G7 0.5
+: ? Could not parse genmove_analyze arguments or arguments out of range: 'b rootInfo true focus C3:0,G7 0.5'
+: Controller: kata-search_analyze b rootInfo true focus C3:abc 0.5
+: ? Could not parse genmove_analyze arguments or arguments out of range: 'b rootInfo true focus C3:abc 0.5'
+: Controller: kata-search_analyze b rootInfo true focus C3 0.5 focus G7 0.5
+: ? Could not parse genmove_analyze arguments or arguments out of range: 'b rootInfo true focus C3 0.5 focus G7 0.5'
+: Controller: kata-search_analyze b rootInfo true focus C3:3,G7:1,C7 0.9
+: =
+: MoveNum: 0 HASH: 9F0B2D702FC8448C75410E097F089AEB
+   A B C D E F G H J
+ 9 . . . . . . . . .
+ 8 . . . . . . . . .
+ 7 . . . . . . . . .
+ 6 . . . . . . . . .
+ 5 . . . . . . . . .
+ 4 . . . . @ . . . .
+ 3 . . . . . . . . .
+ 2 . . . . . . . . .
+ 1 . . . . . . . . .
+
+koPOSITIONALscoreAREAtaxNONEsui1komi7.5
+Time taken: ###
+Root visits: 100
+New playouts: 100
+NN rows: 289
+NN batches: 289
+NN avg batch size: 1
+PV: E4 E6 C5 C6 B6 D5 D4
+Tree:
+: T -10.58c W  -8.50c S  -1.34c ( -0.9 L  -0.5) N     100  --  E4 E6 C5 C6 B6 D5 D4
+---Black(^)---
+E4  : T  -9.15c W  -7.27c S  -1.05c ( -0.7 L  -0.3) LCB  -15.28c P  9.67% WF  20.1 PSV      34 N      20  --  E4 E6 C5 C6 B6 D5 D4
+F5  : T  -9.38c W  -7.26c S  -0.99c ( -0.6 L  -0.4) LCB  -16.70c P 11.20% WF  19.1 PSV      19 N      19  --  F5 D5 E3 D3 D2 E4 F4
+E5  : T -12.14c W -10.98c S  -2.07c ( -1.4 L  -0.5) LCB  -18.60c P 26.93% WF  17.9 PSV      18 N      18  --  E5 E3 G4 C4
+E6  : T  -9.67c W  -8.38c S  -1.19c ( -0.8 L  -0.5) LCB  -18.24c P 12.50% WF  12.0 PSV      12 N      12  --  E6 E4 C5 C4 B4 D5 D6
+D5  : T -11.76c W  -8.75c S  -1.28c ( -0.8 L  -0.4) LCB  -32.17c P  7.66% WF   6.0 PSV       6 N       6  --  D5 F5 E7 F7 F8
+F4  : T -11.84c W  -8.55c S  -1.55c ( -1.0 L  -0.6) LCB  -32.48c P  6.99% WF   5.9 PSV       5 N       6  --  F4 D6 C4 G6
+F6  : T -13.13c W  -9.84c S  -1.54c ( -1.0 L  -0.7) LCB  -34.30c P  7.41% WF   5.9 PSV       4 N       6  --  F6 D4 F4 D7
+D4  : T -11.34c W  -8.28c S  -1.38c ( -0.9 L  -0.6) LCB  -32.07c P  5.48% WF   6.0 PSV       4 N       6  --  D4 F6 D7 F4
+D6  : T -11.92c W  -8.99c S  -1.35c ( -0.8 L  -0.7) LCB  -32.90c P  5.22% WF   6.0 PSV       4 N       6  --  D6 F4 F6 C4
+G7  : T -27.35c W -23.65c S  -2.65c ( -1.6 L  -1.6) LCB -1400.00c P  0.05% WF   0.0 PSV       0 N     131  --  G7 D4 F4 D7 D3 C3 E3 C4
+
+: play E4
+: Controller: clear_board
+: = 
+: Controller: kata-search_analyze b rootInfo true focus E5 1.0 avoid b E5 1
+: =
+: MoveNum: 0 HASH: 9F0B2D702FC8448C75410E097F089AEB
+   A B C D E F G H J
+ 9 . . . . . . . . .
+ 8 . . . . . . . . .
+ 7 . . . . . . . . .
+ 6 . . . . @ . . . .
+ 5 . . . . . . . . .
+ 4 . . . . . . . . .
+ 3 . . . . . . . . .
+ 2 . . . . . . . . .
+ 1 . . . . . . . . .
+
+koPOSITIONALscoreAREAtaxNONEsui1komi7.5
+Time taken: ###
+Root visits: 100
+New playouts: 100
+NN rows: 18
+NN batches: 18
+NN avg batch size: 1
+PV: F5 D5 E7 D7 D8 C7 E3
+Tree:
+: T -12.28c W  -9.26c S  -1.29c ( -0.8 L  -0.5) N     100  --  F5 D5 E7 D7 D8 C7 E3
+---Black(^)---
+F5  : T -10.92c W  -8.21c S  -1.09c ( -0.7 L  -0.4) LCB  -18.03c P 11.20% WF  25.2 PSV      25 N      25  --  F5 D5 E7 D7 D8 C7 E3
+E6  : T -12.23c W -10.07c S  -1.31c ( -0.8 L  -0.5) LCB  -21.88c P 12.50% WF  15.0 PSV      15 N      15  --  E6 E4 C5 C4 B4 D5 D6 B5
+E4  : T -11.99c W  -8.71c S  -1.20c ( -0.8 L  -0.4) LCB  -22.85c P  9.67% WF  22.0 PSV      13 N      22  --  E4 E6 C5 C6 B6 D5 D4
+D5  : T -13.43c W -10.23c S  -1.47c ( -0.9 L  -0.5) LCB  -24.01c P  7.66% WF   9.0 PSV       6 N       9  --  D5 F5 E7 F7 F8
+F6  : T -14.59c W -10.92c S  -1.61c ( -1.0 L  -0.9) LCB  -30.98c P  7.41% WF   6.9 PSV       5 N       7  --  F6 D4 D6 G4
+F4  : T -13.67c W  -9.81c S  -1.66c ( -1.0 L  -0.8) LCB  -29.75c P  6.99% WF   6.9 PSV       5 N       7  --  F4 D6 C4 G6
+D6  : T -13.02c W  -9.75c S  -1.36c ( -0.8 L  -0.7) LCB  -28.65c P  5.22% WF   7.0 PSV       5 N       7  --  D6 F4 D3 F7
+D4  : T -13.65c W -10.02c S  -1.53c ( -1.0 L  -0.8) LCB  -31.24c P  5.48% WF   7.0 PSV       4 N       7  --  D4 F6 D7 F4
+
+: play E6
+: Controller: clear_board
+: = 
+: Controller: play b D4
+: = 
+: Controller: kata-search_analyze w rootInfo true focus F6 0.9
+: =
+: MoveNum: 1 HASH: 5A923CA831EC9443E2ACC23691D8092E
+   A B C D E F G H J
+ 9 . . . . . . . . .
+ 8 . . . . . . . . .
+ 7 . . . . . . . . .
+ 6 . . . . . @ . . .
+ 5 . . . . . . . . .
+ 4 . . . X1. . . . .
+ 3 . . . . . . . . .
+ 2 . . . . . . . . .
+ 1 . . . . . . . . .
+
+koPOSITIONALscoreAREAtaxNONEsui1komi7.5
+Time taken: ###
+Root visits: 100
+New playouts: 100
+NN rows: 783
+NN batches: 783
+NN avg batch size: 1
+PV: F6 F5 G5 E6 F7 G4 E5 F4 D6 D5 E7 C6 C7 B6 H5 H4 B7 A7
+Tree:
+: T  14.19c W  13.11c S   0.47c ( +0.9 L  +0.6) N     100  --  F6 F5 G5 E6 F7 G4 E5
+---White(^)---
+F6  : T  14.93c W  13.75c S   0.55c ( +0.9 L  +0.7) LCB   11.74c P 70.12% WF  94.1 PSV      94 N     801  --  F6 F5 G5 E6 F7 G4 E5 F4
+F5  : T   3.22c W   3.07c S  -0.36c ( +0.3 L  +0.0) LCB -145.73c P  7.89% WF   1.9 PSV       2 N       2  --  F5 E6
+E6  : T  -0.12c W   1.47c S  -1.59c ( -0.5 L  -0.5) LCB -350.12c P  4.29% WF   1.0 PSV       1 N       1  --  E6
+F4  : T   0.51c W   1.74c S  -1.23c ( -0.3 L  -0.5) LCB -349.49c P  3.73% WF   1.0 PSV       1 N       1  --  F4
+D6  : T  -0.12c W   1.05c S  -1.17c ( -0.2 L  -0.5) LCB -350.12c P  2.94% WF   1.0 PSV       0 N       1  --  D6
+
+: play F6
+: Controller: kata-search_analyze w rootInfo true focus F6 0.0
+: =
+: MoveNum: 1 HASH: 5A923CA831EC9443E2ACC23691D8092E
+   A B C D E F G H J
+ 9 . . . . . . . . .
+ 8 . . . . . . . . .
+ 7 . . . . . . . . .
+ 6 . . . . . @ . . .
+ 5 . . . . . . . . .
+ 4 . . . X1. . . . .
+ 3 . . . . . . . . .
+ 2 . . . . . . . . .
+ 1 . . . . . . . . .
+
+koPOSITIONALscoreAREAtaxNONEsui1komi7.5
+Time taken: ###
+Root visits: 100
+New playouts: 0
+NN rows: 0
+NN batches: 0
+NN avg batch size: -nan
+PV: F6 F5 G5 E6 F7 G4 E5 F4 D6 D5 E7 C6 C7 B6 H5 H4 B7 A7
+Tree:
+: T  14.19c W  13.07c S   0.47c ( +0.9 L  +0.6) N     100  --  F6 F5 G5 E6 F7 G4 E5
+---White(^)---
+F6  : T  14.93c W  13.72c S   0.55c ( +0.9 L  +0.7) LCB   11.75c P 70.12% WF  94.0 PSV      94 N     801  --  F6 F5 G5 E6 F7 G4 E5 F4
+F5  : T   3.23c W   3.07c S  -0.35c ( +0.3 L  +0.0) LCB -145.72c P  7.89% WF   1.9 PSV       2 N       2  --  F5 E6
+E6  : T  -0.11c W   1.47c S  -1.58c ( -0.5 L  -0.5) LCB -350.11c P  4.29% WF   1.0 PSV       1 N       1  --  E6
+F4  : T   0.51c W   1.74c S  -1.22c ( -0.3 L  -0.5) LCB -349.49c P  3.73% WF   1.0 PSV       1 N       1  --  F4
+D6  : T  -0.11c W   1.05c S  -1.17c ( -0.2 L  -0.5) LCB -350.11c P  2.94% WF   1.0 PSV       0 N       1  --  D6
+
+: play F6
+: GPU -1 finishing, processed 1920 rows 1920 batches
+: All cleaned up, quitting

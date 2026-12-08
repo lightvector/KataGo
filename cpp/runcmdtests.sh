@@ -9,6 +9,15 @@ do
     ./katago gtp -config configs/gtp_example.cfg -model tests/models/g170-b6c96-s175395328-d26788732.bin.gz -override-config "logFile=tests/results/gtp/$BASENAME.log, logDir=, logTimeStamp=false, maxVisits=100, maxPlayouts=10000, numSearchThreads=1, nnRandomize=false, rootSymmetryPruning=false, nnRandSeed=forTesting, searchRandSeed=forTesting, forDeterministicTesting=true, cudaUseFP16 = false, trtUseFP16 = false, openclUseFP16 = false, cudaUseNHWC = false" < $CMDFILE 1> tests/results/gtp/$BASENAME.stdout 2> tests/results/gtp/$BASENAME.stderr
 done
 
+# Same as above, but allowing the cleanup phases, for passes for ko, games that begin in a cleanup phase, and how
+# rule changes, undo and moves or searches out of turn treat them.
+for CMDFILE in tests/gtpcleanupallowed/*
+do
+    echo $CMDFILE
+    BASENAME=$(basename "$CMDFILE")
+    ./katago gtp -config configs/gtp_example.cfg -model tests/models/g170-b6c96-s175395328-d26788732.bin.gz -override-config "logFile=tests/results/gtp/$BASENAME.log, logDir=, logTimeStamp=false, maxVisits=100, maxPlayouts=10000, numSearchThreads=1, nnRandomize=false, rootSymmetryPruning=false, nnRandSeed=forTesting, searchRandSeed=forTesting, forDeterministicTesting=true, cudaUseFP16 = false, trtUseFP16 = false, openclUseFP16 = false, cudaUseNHWC = false, preventCleanupPhase=false" < $CMDFILE 1> tests/results/gtp/$BASENAME.stdout 2> tests/results/gtp/$BASENAME.stderr
+done
+
 # Territory scoring only reaches a real game end (rather than a search-estimated score) when the
 # cleanup phases are allowed, so this one needs preventCleanupPhase=false and cannot be a plain
 # tests/gtp/ file sharing the config above. Scores a seki whose ko mouth at F6 is a point for black

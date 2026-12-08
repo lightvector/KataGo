@@ -1,0 +1,95 @@
+: GTP Engine starting...
+: KataGo v1.18.2
+: Using Japanese rules initially, unless GTP/GUI overrides this
+: Using 1 CPU thread(s) for search
+: nnRandSeed0 = forTesting
+: After dedups: nnModelFile0 = models/b18c384nbt-uec.bin.gz useFP16 false
+: Initializing neural net buffer to be size 19 * 19 exactly
+: Cuda backend thread 0: Found GPU NVIDIA RTX A5000 memory 25285623808 compute capability major 8 minor 6
+: Cuda backend thread 0: Model version 11 useFP16 = false useNHWC = false
+: Cuda backend thread 0: Model name: b18c384nbt-uec-20221121b (nbt convnet, 26326793 params)
+: Loaded neural net with nnXLen 19 nnYLen 19
+: nnRandSeed0 = forTesting
+: After dedups: nnModelFile0 = models/b18c384nbt-humanv0.bin.gz useFP16 false
+: Initializing neural net buffer to be size 19 * 19 exactly
+: Cuda backend thread 0: Found GPU NVIDIA RTX A5000 memory 25285623808 compute capability major 8 minor 6
+: Cuda backend thread 0: Model version 15 useFP16 = false useNHWC = false
+: Cuda backend thread 0: Model name: b18c384nbt-humanv0 (nbt convnet, 26740121 params)
+: Loaded human SL net with nnXLen 19 nnYLen 19
+: Initializing board with boardXSize 19 boardYSize 19
+: Loaded config configs/gtp_human5k_example.cfg and/or command-line and query overrides
+: Loaded model models/b18c384nbt-uec.bin.gz
+: Loaded human SL model models/b18c384nbt-humanv0.bin.gz
+: Config override: cudaUseFP16 = false
+: Config override: cudaUseNHWC = false
+: Config override: defaultBoardSize = 19
+: Config override: forDeterministicTesting = true
+: Config override: humanSLCpuctPermanent = 2.0
+: Config override: humanSLProfile = preaz_12k
+: Config override: humanSLRootExploreProbWeightless = 0.8
+: Config override: logConfigContents = false
+: Config override: logDir = 
+: Config override: logFile = tests/results/gtp/humansl2.log
+: Config override: logTimeStamp = false
+: Config override: maxVisits = 30
+: Config override: nnRandSeed = forTesting
+: Config override: nnRandomize = false
+: Config override: numSearchThreads = 1
+: Config override: openclUseFP16 = false
+: Config override: searchRandSeed = forTesting
+: Config override: trtUseFP16 = false
+: Model name: b18c384nbt-uec-20221121b
+: Human SL model name: b18c384nbt-humanv0
+: GTP ready, beginning main protocol loop
+: Controller: loadsgf tests/data/humanslbigdiff.sgf
+: Sgf has no rules, using default rules with SGF-specified komi: koSIMPLEscoreTERRITORYtaxSEKIsui0komi7.5
+: Changing komi to 7.5
+: = 
+: Controller: kata-search_analyze w
+: =
+: MoveNum: 91 HASH: 7C3EA13775959FA409A2D2A8D5377659
+   A B C D E F G H J K L M N O P Q R S T
+19 . . . . . . . . . . . . . . . . X . .
+18 . . . . . . . . . . O . O X X X O X .
+17 . . . O . X . . O . O . O X O O O O .
+16 . . . O . . . . . . X X X O X X X X .
+15 . . . . . . . . . . . . . O . . . . .
+14 . . . O . . . . . . . . . . . . . . .
+13 . . . . . . . . . . . . . . . . . . .
+12 . . . . . . . . . . . . . . . . . . .
+11 . . . . . . . . . . . . . . . . . . .
+10 . . . . . . . . . . . . . . . . . . .
+ 9 . . . . . . . . . . . . . . . X . . .
+ 8 . O O . . O X1. . . . . . . . . . . .
+ 7 O O O O . . . . . . . . . . . . . . .
+ 6 X X X X O O X . . . . . . . . . . . .
+ 5 X O O O X X X . . . . . . . . . . . .
+ 4 X X X O X . . . . . . . . . . @ O2. .
+ 3 X . X O O X X X X X . X . . . X X3. .
+ 2 . O X O O O O O O X O X . . . . . . .
+ 1 X X X X O . . . . O . . . . . . . . .
+
+koSIMPLEscoreTERRITORYtaxSEKIsui0komi7.5
+Time taken: ###
+Root visits: 10
+New playouts: 30
+NN rows: 32
+NN batches: 32
+NN avg batch size: 1
+PV: Q4 J16 H17 R6
+Tree:
+: T  24.80c W  23.96c S   0.84c ( +1.9 L  +1.4) N      10  --  Q4 J16 H17 R6
+---White(^)---
+K16 : T  24.81c W  23.99c S   0.82c ( +1.9 L  +1.4) LCB  -25.96c P 25.40% WF   4.0 PSV       0 N       4  --  K16 F9 F7
+J15 : T  25.86c W  24.94c S   0.92c ( +2.1 L  +1.5) LCB  -17.06c P 19.39% WF   5.0 PSV       0 N       5  --  J15 F9 F7
+Q4  : T  -9.75c W  -9.27c S  -0.49c ( -1.1 L  -0.7) LCB -1300.00c P  2.07% WF   0.0 PSV       4 N      11  --  Q4 J16 H17 R6
+R7  : T   1.43c W   1.51c S  -0.08c ( -0.2 L  -0.0) LCB -1300.00c P  8.94% WF   0.0 PSV       2 N       4  --  R7 R8 Q7
+S3  : T -14.60c W -13.87c S  -0.74c ( -1.7 L  -1.2) LCB -1300.00c P  0.88% WF   0.0 PSV       1 N       2  --  S3 F9
+S4  : T -77.28c W -73.91c S  -3.38c ( -8.0 L  -7.6) LCB -1300.00c P  0.00% WF   0.0 PSV       1 N       1  --  S4
+R6  : T -28.99c W -27.95c S  -1.04c ( -2.4 L  -1.7) LCB -1300.00c P  0.17% WF   0.0 PSV       1 N       1  --  R6
+R8  : T -20.98c W -20.27c S  -0.71c ( -1.6 L  -1.1) LCB -1300.00c P  6.20% WF   0.0 PSV       0 N       1  --  R8
+
+: play Q4
+: GPU -1 finishing, processed 32 rows 32 batches
+: GPU -1 finishing, processed 2 rows 2 batches
+: All cleaned up, quitting
