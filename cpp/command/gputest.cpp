@@ -150,6 +150,14 @@ int MainCmds::testgpuerror(const vector<string>& args) {
     }
   }
 
+#ifndef USE_EIGEN_BACKEND
+  if(nnEval32 == nnEval && referenceFileName == "")
+    logger.write(
+      "NOTE: this config does not use FP16, so only batched vs unbatched consistency is tested. For an "
+      "absolute check, use testbackendreference (nets from KataGo's main training run only), or -reference-file."
+    );
+#endif
+
   const double policyOptimismForTest = cfg.contains("policyOptimism") ? cfg.getDouble("policyOptimism") : 0.0;
   const double pdaForTest = cfg.contains("playoutDoublingAdvantage") ? cfg.getDouble("playoutDoublingAdvantage") : 0.0;
   const double nnPolicyTemperatureForTest = cfg.contains("rootPolicyTemperature") ? cfg.getDouble("rootPolicyTemperature") : 1.0;

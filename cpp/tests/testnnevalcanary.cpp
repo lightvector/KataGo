@@ -773,11 +773,14 @@ bool Tests::runBackendErrorTest(
       threads[i].join();
   };
 
+  //When the backend has no separate fp32 evaluator, the "fp32" pass is the current config itself.
+  const string refEvalDesc = (nnEval32 != nnEval) ? "fp32" : "current cfg";
+
   Rand seedRand;
   const uint64_t fp32Seed = seedRand.nextUInt64();
   const uint64_t currentSeed = seedRand.nextUInt64();
   if(nnEval32 == nnEval) {
-    runUnbatchedAndBatched(nnEval32,"in fp32",fp32,fp32Batched,fp32Seed);
+    runUnbatchedAndBatched(nnEval32,"using current config",fp32,fp32Batched,fp32Seed);
   }
   else {
     //The two configurations are separate evaluators, so running them concurrently still leaves each
@@ -826,7 +829,7 @@ bool Tests::runBackendErrorTest(
     }
   }
   else {
-    logger.write("Using unbatched fp32 as the reference values");
+    logger.write("Using unbatched " + refEvalDesc + " as the reference values");
     referenceValues = fp32;
   }
 
@@ -852,28 +855,35 @@ bool Tests::runBackendErrorTest(
       stats.reportStats(name, logger);
   };
 
+  //Without a reference file, the first comparison below is the reference against itself and is zero by
+  //construction, and the second only measures batched vs unbatched consistency.
+  const string fp32Label = loadedReferenceValuesFromFile ?
+    (refEvalDesc + " error vs reference file") : (refEvalDesc + " vs itself, no external reference");
+  const string batchedFp32Label = loadedReferenceValuesFromFile ?
+    ("batched " + refEvalDesc + " error vs reference file") : ("batched vs unbatched " + refEvalDesc);
+
   fp32BatchSuccessBuf = true;
   bool success = true;
 
   const double f = fp32ToleranceFactor;
   {
     GpuErrorStats stats;
-    computeStats("fp32 error vs reference", fp32, stats);
+    computeStats(fp32Label, fp32, stats);
     // 99% score limit is looser than max/4 would give: leadError/scoreMeanError run a touch noisier on
     // some backends (notably TensorRT, whose "fp32" uses TF32/fused tensor-core GEMMs) on rectangle boards.
     fp32BatchSuccessBuf = fp32BatchSuccessBuf && stats.checkStats99( 0.45*f, 0.34*f, 0.45*f, 0.0006*f);
     fp32BatchSuccessBuf = fp32BatchSuccessBuf && stats.checkStatsMax(1.35*f, 0.900*f, 1.35*f, 0.0012*f);
     if(verbose)
-      stats.reportClosestMargin("fp32 error vs reference", logger, 0.45*f, 0.34*f, 0.45*f, 0.0006*f, 1.35*f, 0.900*f, 1.35*f, 0.0012*f);
+      stats.reportClosestMargin(fp32Label, logger, 0.45*f, 0.34*f, 0.45*f, 0.0006*f, 1.35*f, 0.900*f, 1.35*f, 0.0012*f);
   }
 
   {
     GpuErrorStats stats;
-    computeStats("batched fp32 error vs reference", fp32Batched, stats);
+    computeStats(batchedFp32Label, fp32Batched, stats);
     fp32BatchSuccessBuf = fp32BatchSuccessBuf && stats.checkStats99( 0.45*f, 0.34*f, 0.45*f, 0.0006*f);
     fp32BatchSuccessBuf = fp32BatchSuccessBuf && stats.checkStatsMax(1.35*f, 0.900*f, 1.35*f, 0.0012*f);
     if(verbose)
-      stats.reportClosestMargin("batched fp32 error vs reference", logger, 0.45*f, 0.34*f, 0.45*f, 0.0006*f, 1.35*f, 0.900*f, 1.35*f, 0.0012*f);
+      stats.reportClosestMargin(batchedFp32Label, logger, 0.45*f, 0.34*f, 0.45*f, 0.0006*f, 1.35*f, 0.900*f, 1.35*f, 0.0012*f);
   }
 
   if(nnEval32 != nnEval) {
