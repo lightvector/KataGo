@@ -276,6 +276,9 @@ struct KoHashTable {
   size_t size() const;
 
   void recompute(const BoardHistory& history);
+  //Same as recompute, but faster when the table was computed for history without its latest move and that move
+  //only appended one ko hash, since then that hash can be inserted without sorting everything again.
+  void updateAfterMove(const BoardHistory& history);
   bool containsHash(Hash128 hash) const;
   int numberOfOccurrencesOfHash(Hash128 hash) const;
 

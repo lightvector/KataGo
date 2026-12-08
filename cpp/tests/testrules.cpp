@@ -5387,6 +5387,10 @@ Last moves pass pass pass pass H7 G9 F9 H7
         Board board2 = boards[i];
         BoardHistory hist2(board2,nextPla,rules[j],0,BoardHistoryModes(false,false));
         KoHashTable* table = new KoHashTable();
+        //Updating a table after every move must give exactly what a full recompute gives.
+        KoHashTable* updatedTable = new KoHashTable();
+        updatedTable->recompute(hist2);
+        KoHashTable* recomputedTable = new KoHashTable();
 
         Rand rand(baseRand.nextUInt64());
         int k;
@@ -5423,6 +5427,12 @@ Last moves pass pass pass pass H7 G9 F9 H7
           makeMoveAssertLegal(hist2, board2, move, nextPla, __LINE__, table);
           nextPla = getOpp(nextPla);
 
+          updatedTable->updateAfterMove(hist2);
+          recomputedTable->recompute(hist2);
+          testAssert(updatedTable->firstTurnIdxWithKoHistory == recomputedTable->firstTurnIdxWithKoHistory);
+          testAssert(updatedTable->koHashHistorySortedByLowBits == recomputedTable->koHashHistorySortedByLowBits);
+          testAssert(std::equal(updatedTable->idxTable, updatedTable->idxTable + KoHashTable::TABLE_SIZE, recomputedTable->idxTable));
+
           bool justRecomputed = false;
           if(rand.nextBool(0.10)) {
             table->recompute(hist2);
@@ -5444,6 +5454,8 @@ Last moves pass pass pass pass H7 G9 F9 H7
           }
         }
         delete table;
+        delete updatedTable;
+        delete recomputedTable;
       }
     }
   }

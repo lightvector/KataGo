@@ -409,7 +409,7 @@ bool Search::makeMove(Loc moveLoc, Player movePla, bool preventEncore) {
   //Compute these first so we can know if we need to set forceNonTerminal below.
   rootHistory.makeBoardMoveAssumeLegal(rootBoard,moveLoc,rootPla,rootKoHashTable,preventEncore);
   rootPla = getOpp(rootPla);
-  rootKoHashTable->recompute(rootHistory);
+  rootKoHashTable->updateAfterMove(rootHistory);
 
   if(rootNode != NULL) {
     SearchNode* child = NULL;
