@@ -175,6 +175,8 @@ resignConsecTurns = 3
 # cleanup. For example, if you are testing it against itself, or against
 # another bot that has precisely implemented the rules documented at
 # https://lightvector.github.io/KataGo/rules.html
+# Pass-for-ko during cleanup can be represented as either a move in the ko mouth
+# that is blocked from recapture, OR on top of the stone itself that has the mark.
 # preventCleanupPhase = true
 
 # ------------------------------

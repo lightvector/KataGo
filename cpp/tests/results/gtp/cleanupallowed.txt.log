@@ -63,7 +63,6 @@ trtUseFP16 = false
 : Model name: g170-b6c96-s175395328-d26788732
 : GTP ready, beginning main protocol loop
 : Controller: loadsgf tests/data/cleanuppassforko.sgf
-: Changing rules to {"friendlyPassOk":false,"hasButton":false,"ko":"SIMPLE","scoring":"TERRITORY","suicide":false,"tax":"SEKI","whiteHandicapBonus":"0"}
 : GPU -1 finishing, processed 0 rows 0 batches
 : Cleaned up old neural net and bot
 : nnRandSeed0 = forTesting
@@ -74,6 +73,7 @@ trtUseFP16 = false
 : Cuda backend thread 0: Model name: g170-b6c96-s175395328-d26788732 (convnet, 1027911 params)
 : Loaded neural net with nnXLen 9 nnYLen 9
 : Initializing board with boardXSize 9 boardYSize 9
+: Changing rules to {"friendlyPassOk":false,"hasButton":false,"ko":"SIMPLE","scoring":"TERRITORY","suicide":false,"tax":"SEKI","whiteHandicapBonus":"0"}
 : Changing komi to 6.5
 : = 
 : Controller: showboard
@@ -178,7 +178,6 @@ Rules: {"friendlyPassOk":true,"hasButton":false,"ko":"SIMPLE","komi":6.5,"scorin
 B stones captured: 1
 W stones captured: 1
 : Controller: kata-set-rules japanese
-: Changed rules to Japanese
 : ? Could not make the rules change, because under the new rules move 4 of the game (W D5) would be a pass for ko instead of a ko capture
 : Controller: showboard
 : = MoveNum: 4 HASH: C195D34DF5ED71EB5D0999ADAECE532A
@@ -197,8 +196,7 @@ Rules: {"friendlyPassOk":true,"hasButton":false,"ko":"SIMPLE","komi":6.5,"scorin
 B stones captured: 1
 W stones captured: 1
 : Controller: loadsgf tests/data/cleanupoutofturnontostone.sgf
-: Changing rules to {"friendlyPassOk":false,"hasButton":false,"ko":"SIMPLE","scoring":"TERRITORY","suicide":false,"tax":"SEKI","whiteHandicapBonus":"0"}
-: ? Could not load sgf: Illegal move in tests/data/cleanupoutofturnontostone.sgf turn 2 move E5
+: ? Could not load sgf tests/data/cleanupoutofturnontostone.sgf, because move 3 of the game (W E5) is illegal
 : Controller: showboard
 : = MoveNum: 4 HASH: C195D34DF5ED71EB5D0999ADAECE532A
    A B C D E F G H J
@@ -457,5 +455,102 @@ B stones captured: 0
 W stones captured: 0
 : Controller: printsgf
 : = (;FF[4]GM[1]SZ[9]PB[]PW[]HA[0]KM[6.5]RU[Japanese];B[ee];W[cg];B[];W[])
+: Controller: loadsgf tests/data/cleanuptwoko.sgf
 : GPU -1 finishing, processed 200 rows 200 batches
+: Cleaned up old neural net and bot
+: nnRandSeed0 = forTesting
+: After dedups: nnModelFile0 = tests/models/g170-b6c96-s175395328-d26788732.bin.gz useFP16 false
+: Initializing neural net buffer to be size 19 * 19 exactly
+: Cuda backend thread 0: Found GPU NVIDIA RTX A5000 memory 25285623808 compute capability major 8 minor 6
+: Cuda backend thread 0: Model version 8 useFP16 = false useNHWC = false
+: Cuda backend thread 0: Model name: g170-b6c96-s175395328-d26788732 (convnet, 1027911 params)
+: Loaded neural net with nnXLen 19 nnYLen 19
+: Initializing board with boardXSize 19 boardYSize 19
+: = 
+: Controller: showboard
+: = MoveNum: 2 HASH: 82AEA1646D6A934010F722BAE6018444
+   A B C D E F G H J K L M N O P Q R S T
+19 . . . . . . . . . . . . . . . . . . .
+18 . . . . . . . . . . . . . . . . . . .
+17 . . . . . . . . . . . . . . . . . . .
+16 . . . X O . . . . . . . . . . . . . .
+15 . . X . X2O . . . . . . . . . . . . .
+14 . . . X O . . . . . . . . . . . . . .
+13 . . . . . . . . . . . . . . . . . . .
+12 . . . . . . . . . . . . . . . . . . .
+11 . . . . . . . . . . . . . . . . . . .
+10 . . . . . . . . . . . . . . . . . . .
+ 9 . . . . . . . . . . . . . . . . . . .
+ 8 . . . . . . . . . . . . . . . . . . .
+ 7 . . . . . . . . . . . . . . . . . . .
+ 6 . . . O X . . . . . . . . . . . . . .
+ 5 . . O . O1X . . . . . . . . . . . . .
+ 4 . . . O X . . . . . . . . . . . . . .
+ 3 . . . . . . . . . . . . . . . . . . .
+ 2 . . . . . . . . . . . . . . . . . . .
+ 1 . . . . . . . . . . . . . . . . . . .
+Next player: White
+Game phase: 1
+Rules: {"friendlyPassOk":false,"hasButton":false,"ko":"SIMPLE","komi":6.5,"scoring":"TERRITORY","suicide":false,"tax":"SEKI","whiteHandicapBonus":"0"}
+B stones captured: 1
+W stones captured: 1
+: Controller: play B E5
+: ? illegal move
+: Controller: showboard
+: = MoveNum: 2 HASH: 82AEA1646D6A934010F722BAE6018444
+   A B C D E F G H J K L M N O P Q R S T
+19 . . . . . . . . . . . . . . . . . . .
+18 . . . . . . . . . . . . . . . . . . .
+17 . . . . . . . . . . . . . . . . . . .
+16 . . . X O . . . . . . . . . . . . . .
+15 . . X . X2O . . . . . . . . . . . . .
+14 . . . X O . . . . . . . . . . . . . .
+13 . . . . . . . . . . . . . . . . . . .
+12 . . . . . . . . . . . . . . . . . . .
+11 . . . . . . . . . . . . . . . . . . .
+10 . . . . . . . . . . . . . . . . . . .
+ 9 . . . . . . . . . . . . . . . . . . .
+ 8 . . . . . . . . . . . . . . . . . . .
+ 7 . . . . . . . . . . . . . . . . . . .
+ 6 . . . O X . . . . . . . . . . . . . .
+ 5 . . O . O1X . . . . . . . . . . . . .
+ 4 . . . O X . . . . . . . . . . . . . .
+ 3 . . . . . . . . . . . . . . . . . . .
+ 2 . . . . . . . . . . . . . . . . . . .
+ 1 . . . . . . . . . . . . . . . . . . .
+Next player: White
+Game phase: 1
+Rules: {"friendlyPassOk":false,"hasButton":false,"ko":"SIMPLE","komi":6.5,"scoring":"TERRITORY","suicide":false,"tax":"SEKI","whiteHandicapBonus":"0"}
+B stones captured: 1
+W stones captured: 1
+: Controller: loadsgf tests/data/cleanuptwokooutofturn.sgf
+: ? Could not load sgf tests/data/cleanuptwokooutofturn.sgf, because move 3 of the game (B E5) is illegal
+: Controller: showboard
+: = MoveNum: 2 HASH: 82AEA1646D6A934010F722BAE6018444
+   A B C D E F G H J K L M N O P Q R S T
+19 . . . . . . . . . . . . . . . . . . .
+18 . . . . . . . . . . . . . . . . . . .
+17 . . . . . . . . . . . . . . . . . . .
+16 . . . X O . . . . . . . . . . . . . .
+15 . . X . X2O . . . . . . . . . . . . .
+14 . . . X O . . . . . . . . . . . . . .
+13 . . . . . . . . . . . . . . . . . . .
+12 . . . . . . . . . . . . . . . . . . .
+11 . . . . . . . . . . . . . . . . . . .
+10 . . . . . . . . . . . . . . . . . . .
+ 9 . . . . . . . . . . . . . . . . . . .
+ 8 . . . . . . . . . . . . . . . . . . .
+ 7 . . . . . . . . . . . . . . . . . . .
+ 6 . . . O X . . . . . . . . . . . . . .
+ 5 . . O . O1X . . . . . . . . . . . . .
+ 4 . . . O X . . . . . . . . . . . . . .
+ 3 . . . . . . . . . . . . . . . . . . .
+ 2 . . . . . . . . . . . . . . . . . . .
+ 1 . . . . . . . . . . . . . . . . . . .
+Next player: White
+Game phase: 1
+Rules: {"friendlyPassOk":false,"hasButton":false,"ko":"SIMPLE","komi":6.5,"scoring":"TERRITORY","suicide":false,"tax":"SEKI","whiteHandicapBonus":"0"}
+B stones captured: 1
+W stones captured: 1
+: GPU -1 finishing, processed 0 rows 0 batches
 : All cleaned up, quitting

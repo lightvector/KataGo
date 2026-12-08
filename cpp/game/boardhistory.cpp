@@ -56,6 +56,7 @@ BoardHistory::BoardHistory()
    assumeMultipleStartingBlackMovesAreHandicap(false),
    handicapBonusIsFinal(false),
    overrideNumHandicapStones(-1),
+   numOpeningBlackMovesOnInitialBoard(0),
    modes(),
    recentBoards(),
    currentRecentBoardIdx(0),
@@ -71,6 +72,8 @@ BoardHistory::BoardHistory()
    whiteBonusScore(0.0f),
    whiteHandicapBonusScore(0.0f),
    hasButton(false),
+   initialWhiteBonusScore(0.0f),
+   initialHasButton(false),
    isPastNormalPhaseEnd(false),
    isGameFinished(false),winner(C_EMPTY),finalWhiteMinusBlackScore(0.0f),
    isScored(false),isNoResult(false),isResignation(false)
@@ -97,6 +100,7 @@ BoardHistory::BoardHistory(const Board& board, Player pla, const Rules& r, int e
    assumeMultipleStartingBlackMovesAreHandicap(false),
    handicapBonusIsFinal(false),
    overrideNumHandicapStones(-1),
+   numOpeningBlackMovesOnInitialBoard(0),
    modes(modes_),
    recentBoards(),
    currentRecentBoardIdx(0),
@@ -112,6 +116,8 @@ BoardHistory::BoardHistory(const Board& board, Player pla, const Rules& r, int e
    whiteBonusScore(0.0f),
    whiteHandicapBonusScore(0.0f),
    hasButton(false),
+   initialWhiteBonusScore(0.0f),
+   initialHasButton(false),
    isPastNormalPhaseEnd(false),
    isGameFinished(false),winner(C_EMPTY),finalWhiteMinusBlackScore(0.0f),
    isScored(false),isNoResult(false),isResignation(false)
@@ -137,6 +143,7 @@ BoardHistory::BoardHistory(const BoardHistory& other)
    assumeMultipleStartingBlackMovesAreHandicap(other.assumeMultipleStartingBlackMovesAreHandicap),
    handicapBonusIsFinal(other.handicapBonusIsFinal),
    overrideNumHandicapStones(other.overrideNumHandicapStones),
+   numOpeningBlackMovesOnInitialBoard(other.numOpeningBlackMovesOnInitialBoard),
    modes(other.modes),
    recentBoards(),
    currentRecentBoardIdx(other.currentRecentBoardIdx),
@@ -152,6 +159,8 @@ BoardHistory::BoardHistory(const BoardHistory& other)
    whiteBonusScore(other.whiteBonusScore),
    whiteHandicapBonusScore(other.whiteHandicapBonusScore),
    hasButton(other.hasButton),
+   initialWhiteBonusScore(other.initialWhiteBonusScore),
+   initialHasButton(other.initialHasButton),
    isPastNormalPhaseEnd(other.isPastNormalPhaseEnd),
    isGameFinished(other.isGameFinished),winner(other.winner),finalWhiteMinusBlackScore(other.finalWhiteMinusBlackScore),
    isScored(other.isScored),isNoResult(other.isNoResult),isResignation(other.isResignation)
@@ -180,6 +189,7 @@ BoardHistory& BoardHistory::operator=(const BoardHistory& other)
   assumeMultipleStartingBlackMovesAreHandicap = other.assumeMultipleStartingBlackMovesAreHandicap;
   handicapBonusIsFinal = other.handicapBonusIsFinal;
   overrideNumHandicapStones = other.overrideNumHandicapStones;
+  numOpeningBlackMovesOnInitialBoard = other.numOpeningBlackMovesOnInitialBoard;
   modes = other.modes;
   std::copy(other.recentBoards, other.recentBoards+NUM_RECENT_BOARDS, recentBoards);
   currentRecentBoardIdx = other.currentRecentBoardIdx;
@@ -200,6 +210,8 @@ BoardHistory& BoardHistory::operator=(const BoardHistory& other)
   whiteBonusScore = other.whiteBonusScore;
   whiteHandicapBonusScore = other.whiteHandicapBonusScore;
   hasButton = other.hasButton;
+  initialWhiteBonusScore = other.initialWhiteBonusScore;
+  initialHasButton = other.initialHasButton;
   isPastNormalPhaseEnd = other.isPastNormalPhaseEnd;
   isGameFinished = other.isGameFinished;
   winner = other.winner;
@@ -224,6 +236,7 @@ BoardHistory::BoardHistory(BoardHistory&& other) noexcept
   assumeMultipleStartingBlackMovesAreHandicap(other.assumeMultipleStartingBlackMovesAreHandicap),
   handicapBonusIsFinal(other.handicapBonusIsFinal),
   overrideNumHandicapStones(other.overrideNumHandicapStones),
+  numOpeningBlackMovesOnInitialBoard(other.numOpeningBlackMovesOnInitialBoard),
   modes(other.modes),
   recentBoards(),
   currentRecentBoardIdx(other.currentRecentBoardIdx),
@@ -239,6 +252,8 @@ BoardHistory::BoardHistory(BoardHistory&& other) noexcept
   whiteBonusScore(other.whiteBonusScore),
   whiteHandicapBonusScore(other.whiteHandicapBonusScore),
   hasButton(other.hasButton),
+   initialWhiteBonusScore(other.initialWhiteBonusScore),
+   initialHasButton(other.initialHasButton),
   isPastNormalPhaseEnd(other.isPastNormalPhaseEnd),
   isGameFinished(other.isGameFinished),winner(other.winner),finalWhiteMinusBlackScore(other.finalWhiteMinusBlackScore),
   isScored(other.isScored),isNoResult(other.isNoResult),isResignation(other.isResignation)
@@ -264,6 +279,7 @@ BoardHistory& BoardHistory::operator=(BoardHistory&& other) noexcept
   assumeMultipleStartingBlackMovesAreHandicap = other.assumeMultipleStartingBlackMovesAreHandicap;
   handicapBonusIsFinal = other.handicapBonusIsFinal;
   overrideNumHandicapStones = other.overrideNumHandicapStones;
+  numOpeningBlackMovesOnInitialBoard = other.numOpeningBlackMovesOnInitialBoard;
   modes = other.modes;
   std::copy(other.recentBoards, other.recentBoards+NUM_RECENT_BOARDS, recentBoards);
   currentRecentBoardIdx = other.currentRecentBoardIdx;
@@ -284,6 +300,8 @@ BoardHistory& BoardHistory::operator=(BoardHistory&& other) noexcept
   whiteBonusScore = other.whiteBonusScore;
   whiteHandicapBonusScore = other.whiteHandicapBonusScore;
   hasButton = other.hasButton;
+  initialWhiteBonusScore = other.initialWhiteBonusScore;
+  initialHasButton = other.initialHasButton;
   isPastNormalPhaseEnd = other.isPastNormalPhaseEnd;
   isGameFinished = other.isGameFinished;
   winner = other.winner;
@@ -309,6 +327,7 @@ void BoardHistory::clear(const Board& board, Player pla, const Rules& r, int ePh
   assumeMultipleStartingBlackMovesAreHandicap = false;
   handicapBonusIsFinal = false;
   overrideNumHandicapStones = -1;
+  numOpeningBlackMovesOnInitialBoard = 0;
   //Deliberately does NOT reset modes - see boardhistory.h.
 
   //This makes it so that if we ask for recent boards with a lookback beyond what we have a history for,
@@ -377,8 +396,12 @@ void BoardHistory::clear(const Board& board, Player pla, const Rules& r, int ePh
     int netWhiteCaptures = board.numWhiteCaptures - board.numBlackCaptures;
     whiteBonusScore -= (float)netWhiteCaptures;
   }
+  initialWhiteBonusScore = whiteBonusScore;
+  initialHasButton = hasButton;
   whiteHandicapBonusScore = (float)computeWhiteHandicapBonus();
 }
+
+static int numHandicapStonesOnBoardHelper(const Board& board, int blackStonesNotHandicap, int blackNonPassTurnsToStart);
 
 void BoardHistory::restartWithPlayerToMove(Board& board, Player pla) {
   testAssert(pla != presumedNextMovePla);
@@ -386,13 +409,45 @@ void BoardHistory::restartWithPlayerToMove(Board& board, Player pla) {
   const int encorePhaseToKeep = encorePhase;
   const int64_t turnNumber = getCurrentTurnNumber();
   const bool assumeMultipleStartingBlackMovesAreHandicapToKeep = assumeMultipleStartingBlackMovesAreHandicap;
-  //Once final, the count would otherwise be lost, since the restarted history starts from a board that may also
-  //have white stones. Before that, the handicap stones played so far are on the board and are still counted.
-  const int numHandicapStonesToKeep = (overrideNumHandicapStones >= 0 || handicapBonusIsFinal) ? computeNumHandicapStones() : -1;
+  //The game continues, so its scoring state stays as it is rather than being recomputed from the board by clear():
+  //the points from moves under territory scoring, the button and its point, and the board at the start of the
+  //second cleanup phase.
+  const float whiteBonusScoreToKeep = whiteBonusScore;
+  const bool hasButtonToKeep = hasButton;
+  Color secondEncoreStartColorsToKeep[Board::MAX_ARR_SIZE];
+  std::copy(secondEncoreStartColors, secondEncoreStartColors+Board::MAX_ARR_SIZE, secondEncoreStartColorsToKeep);
+
+  //Keep the handicap count that computeNumHandicapStones would give for one history with all the moves.
+  int numHandicapStonesToKeep = -1;
+  int numOpeningBlackMovesToKeep = 0;
+  if(overrideNumHandicapStones >= 0 || handicapBonusIsFinal) {
+    //Later moves cannot change the count, so fix it, since the new initial board may have white stones.
+    numHandicapStonesToKeep = computeNumHandicapStones();
+  }
+  else if(pla == P_WHITE && moveHistory.size() > 0) {
+    //White moves twice in a row before the count is final, so black's opening moves are not handicap and only the
+    //setup stones count, as computeNumHandicapStones does for two white moves in a row.
+    numHandicapStonesToKeep = numHandicapStonesOnBoardHelper(initialBoard,numOpeningBlackMovesOnInitialBoard,0);
+  }
+  else {
+    //Black is still making its opening moves, which may yet count as handicap stones. They become stones on the new
+    //initial board. Until the count is final, the moves so far are only black moves and white passes.
+    numOpeningBlackMovesToKeep = numOpeningBlackMovesOnInitialBoard;
+    for(const Move& move: moveHistory) {
+      if(move.pla == P_BLACK && move.loc != Board::PASS_LOC)
+        numOpeningBlackMovesToKeep += 1;
+    }
+  }
 
   board.clearSimpleKoLoc();
   clear(board,pla,rulesToKeep,encorePhaseToKeep);
   setInitialTurnNumber(turnNumber);
+  whiteBonusScore = whiteBonusScoreToKeep;
+  hasButton = hasButtonToKeep;
+  initialWhiteBonusScore = whiteBonusScore;
+  initialHasButton = hasButton;
+  std::copy(secondEncoreStartColorsToKeep, secondEncoreStartColorsToKeep+Board::MAX_ARR_SIZE, secondEncoreStartColors);
+  numOpeningBlackMovesOnInitialBoard = numOpeningBlackMovesToKeep;
   setAssumeMultipleStartingBlackMovesAreHandicap(assumeMultipleStartingBlackMovesAreHandicapToKeep);
   if(numHandicapStonesToKeep >= 0)
     setOverrideNumHandicapStones(numHandicapStonesToKeep);
@@ -401,6 +456,15 @@ void BoardHistory::restartWithPlayerToMove(Board& board, Player pla) {
 BoardHistory BoardHistory::copyToInitial() const {
   BoardHistory hist(initialBoard, initialPla, rules, initialEncorePhase, modes);
   hist.setInitialTurnNumber(initialTurnNumber);
+  //State that restartWithPlayerToMove keeps rather than recomputing it from initialBoard.
+  hist.whiteBonusScore = initialWhiteBonusScore;
+  hist.hasButton = initialHasButton;
+  hist.initialWhiteBonusScore = initialWhiteBonusScore;
+  hist.initialHasButton = initialHasButton;
+  //A history that starts in the second cleanup phase keeps the board from that phase's start throughout.
+  if(initialEncorePhase == 2)
+    std::copy(secondEncoreStartColors, secondEncoreStartColors+Board::MAX_ARR_SIZE, hist.secondEncoreStartColors);
+  hist.numOpeningBlackMovesOnInitialBoard = numOpeningBlackMovesOnInitialBoard;
   hist.setAssumeMultipleStartingBlackMovesAreHandicap(assumeMultipleStartingBlackMovesAreHandicap);
   hist.setOverrideNumHandicapStones(overrideNumHandicapStones);
   return hist;
@@ -428,7 +492,9 @@ bool BoardHistory::suicideLegalForPassAlive() const {
   return rules.multiStoneSuicideLegal || modes.alwaysComputePassAliveUnderSuicideRules;
 }
 
-static int numHandicapStonesOnBoardHelper(const Board& board, int blackNonPassTurnsToStart) {
+//Black stones on board count as handicap stones, except for blackStonesNotHandicap of them, and so do
+//blackNonPassTurnsToStart further black moves.
+static int numHandicapStonesOnBoardHelper(const Board& board, int blackStonesNotHandicap, int blackNonPassTurnsToStart) {
   int startBoardNumBlackStones = 0;
   int startBoardNumWhiteStones = 0;
   for(int y = 0; y<board.y_size; y++) {
@@ -444,7 +510,7 @@ static int numHandicapStonesOnBoardHelper(const Board& board, int blackNonPassTu
   if(startBoardNumWhiteStones != 0)
     return 0;
   //Add in additional counted stones
-  int blackTurnAdvantage = startBoardNumBlackStones + blackNonPassTurnsToStart;
+  int blackTurnAdvantage = startBoardNumBlackStones - blackStonesNotHandicap + blackNonPassTurnsToStart;
 
   //If there was only one black move/stone to start, then it was a regular game
   if(blackTurnAdvantage <= 1)
@@ -453,13 +519,16 @@ static int numHandicapStonesOnBoardHelper(const Board& board, int blackNonPassTu
 }
 
 int BoardHistory::numHandicapStonesOnBoard(const Board& b) {
-  return numHandicapStonesOnBoardHelper(b,0);
+  return numHandicapStonesOnBoardHelper(b,0,0);
 }
 
 int BoardHistory::computeNumHandicapStones() const {
   if(overrideNumHandicapStones >= 0)
     return overrideNumHandicapStones;
 
+  //Whether black's opening moves count as handicap stones, including the ones that are stones on initialBoard
+  //because the history was restarted after them.
+  bool openingMovesAreHandicap = assumeMultipleStartingBlackMovesAreHandicap;
   int blackNonPassTurnsToStart = 0;
   if(assumeMultipleStartingBlackMovesAreHandicap) {
     //Find the length of the initial sequence of black moves - treat a string of consecutive black
@@ -474,6 +543,7 @@ int BoardHistory::computeNumHandicapStones() const {
       if(movePla != P_BLACK) {
         //Two white moves in a row? Re-set count and quit out.
         if(i+1 < moveHistory.size() && moveHistory[i+1].pla != P_BLACK) {
+          openingMovesAreHandicap = false;
           blackNonPassTurnsToStart = 0;
           break;
         }
@@ -488,7 +558,8 @@ int BoardHistory::computeNumHandicapStones() const {
         blackNonPassTurnsToStart += 1;
     }
   }
-  return numHandicapStonesOnBoardHelper(initialBoard,blackNonPassTurnsToStart);
+  const int blackStonesNotHandicap = openingMovesAreHandicap ? 0 : numOpeningBlackMovesOnInitialBoard;
+  return numHandicapStonesOnBoardHelper(initialBoard,blackStonesNotHandicap,blackNonPassTurnsToStart);
 }
 
 int BoardHistory::computeWhiteHandicapBonus() const {

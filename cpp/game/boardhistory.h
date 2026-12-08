@@ -66,6 +66,9 @@ struct BoardHistory {
   //True once enough moves have been made that further moves cannot change the handicap count.
   bool handicapBonusIsFinal;
   int overrideNumHandicapStones;
+  //How many black stones on initialBoard come from black's opening moves made before restartWithPlayerToMove
+  //restarted this history, rather than from setup stones. Handicap counting treats them as the moves they were.
+  int numOpeningBlackMovesOnInitialBoard;
 
   //Modes controlling how derived computations are performed (see BoardHistoryModes).
   //Deliberately preserved by clear() - these are modes applying to the whole session of usage of
@@ -117,6 +120,10 @@ struct BoardHistory {
   float whiteHandicapBonusScore;
   //Is there a button to take?
   bool hasButton;
+  //whiteBonusScore and hasButton at the start of this history, for copyToInitial. Usually what clear() computes from
+  //initialBoard, but restartWithPlayerToMove keeps the values from before the restart.
+  float initialWhiteBonusScore;
+  bool initialHasButton;
 
   //Is the game been prolonged to stay in a given phase without proceeding to the next?
   bool isPastNormalPhaseEnd;
@@ -152,9 +159,12 @@ struct BoardHistory {
   //Clears all history and status and bonus points, sets encore phase and rules
   void clear(const Board& board, Player pla, const Rules& rules, int encorePhase);
   //Restarts the history at the current position with pla to move. pla must not be the player to move, as for
-  //consecutive moves by the same player. Like clear(), but keeps the rules, the cleanup phase, the turn number,
-  //assumeMultipleStartingBlackMovesAreHandicap, and the number of handicap stones once later moves can no longer
-  //change it. Also clears the simple ko location on board, since that ko ban was for the other player.
+  //consecutive moves by the same player. Like clear(), this removes the move history and with it ko recapture blocks,
+  //superko history and consecutive passes. Unlike clear(), the game otherwise continues: it keeps the rules, the
+  //cleanup phase and the board at the start of the second one, the turn number, the bonus points from moves and the
+  //button, and assumeMultipleStartingBlackMovesAreHandicap. The handicap count stays what computeNumHandicapStones
+  //would give for one history with all the moves. Also clears the simple ko location on board, since that ko ban
+  //was for the other player.
   void restartWithPlayerToMove(Board& board, Player pla);
   //Set only the komi field of the rules, does not clear history, does recompute game score if game is over.
   void setKomi(float newKomi);

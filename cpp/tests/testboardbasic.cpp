@@ -2319,6 +2319,96 @@ void Tests::runBoardHandicapTest() {
     testAssert(hist.moveHistory.size() == 1);
   }
 
+  {
+    //For every short sequence of moves and passes by either player, restarting at each move out of turn counts the
+    //same handicap as one history with all the moves, from several starting boards, with either player to move first,
+    //and whether or not black's opening moves count as handicap.
+    Rules rules = Rules::parseRules("chinese");
+    vector<Board> startBoards;
+    startBoards.push_back(Board(9,9));
+    for(int numStones = 1; numStones <= 3; numStones++) {
+      Board board(9,9);
+      board.setStone(Location::getLoc(8,0,9),P_BLACK);
+      if(numStones >= 2)
+        board.setStone(Location::getLoc(0,8,9),P_BLACK);
+      if(numStones >= 3)
+        board.setStone(Location::getLoc(8,8,9),P_WHITE);
+      startBoards.push_back(board);
+    }
+    const int maxLen = 6;
+    for(const Board& startBoard: startBoards) {
+      for(Player initialPla: {P_BLACK,P_WHITE}) {
+        for(bool assumeMultiple: {false,true}) {
+          for(int seq = 0; seq < (1 << (2*maxLen)); seq++) {
+            Board board = startBoard;
+            BoardHistory hist(board,initialPla,rules,0,BoardHistoryModes(false,false));
+            hist.setAssumeMultipleStartingBlackMovesAreHandicap(assumeMultiple);
+            Board restartedBoard = startBoard;
+            BoardHistory restartedHist(hist);
+            int code = seq;
+            for(int i = 0; i<maxLen; i++) {
+              Player pla = (code & 1) ? P_WHITE : P_BLACK;
+              Loc loc = (code & 2) ? Board::PASS_LOC : Location::getLoc(i,i,9);
+              code >>= 2;
+              hist.makeBoardMoveAssumeLegal(board, loc, pla, NULL);
+              if(pla != restartedHist.presumedNextMovePla)
+                restartedHist.restartWithPlayerToMove(restartedBoard,pla);
+              restartedHist.makeBoardMoveAssumeLegal(restartedBoard, loc, pla, NULL);
+              testAssert(hist.computeNumHandicapStones() == restartedHist.computeNumHandicapStones());
+              testAssert(hist.whiteHandicapBonusScore == restartedHist.whiteHandicapBonusScore);
+              //Rebuilding the restarted history from its initial state gives the same situation, as graph search
+              //checks at the start of every search.
+              GraphHash::getGraphHashFromScratch(restartedHist,restartedHist.presumedNextMovePla,11,0.5);
+            }
+          }
+        }
+      }
+    }
+  }
+
+  {
+    //A restart keeps the scoring state that clear() would recompute from the board: the button and its point, the
+    //points from moves under territory scoring, and the board at the start of the second cleanup phase.
+    auto checkSameScoringState = [](const vector<Move>& moves, const Rules& rules, int encorePhase) {
+      Board startBoard = Board::parseBoard(9,9,R"%%(
+.........
+.........
+..x...o..
+.........
+.........
+.........
+..x...o..
+.........
+.........
+)%%");
+      Board board = startBoard;
+      BoardHistory hist(board,P_BLACK,rules,encorePhase,BoardHistoryModes(false,false));
+      Board restartedBoard = startBoard;
+      BoardHistory restartedHist(hist);
+      for(const Move& move: moves) {
+        hist.makeBoardMoveAssumeLegal(board, move.loc, move.pla, NULL);
+        if(move.pla != restartedHist.presumedNextMovePla)
+          restartedHist.restartWithPlayerToMove(restartedBoard,move.pla);
+        restartedHist.makeBoardMoveAssumeLegal(restartedBoard, move.loc, move.pla, NULL);
+        testAssert(hist.whiteBonusScore == restartedHist.whiteBonusScore);
+        testAssert(hist.hasButton == restartedHist.hasButton);
+        testAssert(hist.encorePhase == restartedHist.encorePhase);
+        testAssert(std::equal(hist.secondEncoreStartColors, hist.secondEncoreStartColors+Board::MAX_ARR_SIZE, restartedHist.secondEncoreStartColors));
+        GraphHash::getGraphHashFromScratch(restartedHist,restartedHist.presumedNextMovePla,11,0.5);
+      }
+    };
+    auto loc = [](int x, int y) { return Location::getLoc(x,y,9); };
+    //Black takes the button, then moves twice in a row. White must not be able to take the button again.
+    Rules buttonRules = Rules::parseRules("aga-button");
+    testAssert(buttonRules.hasButton);
+    checkSameScoringState({Move(Board::PASS_LOC,P_BLACK), Move(loc(4,4),P_BLACK), Move(Board::PASS_LOC,P_WHITE), Move(loc(4,5),P_BLACK)}, buttonRules, 0);
+    //Territory scoring, with moves out of turn by both players.
+    Rules territoryRules = Rules::parseRules("japanese");
+    checkSameScoringState({Move(loc(4,4),P_BLACK), Move(loc(4,5),P_BLACK), Move(loc(5,5),P_WHITE), Move(loc(5,4),P_WHITE)}, territoryRules, 0);
+    //The second cleanup phase, where moves earn no points and the board at its start matters for scoring.
+    checkSameScoringState({Move(loc(4,4),P_BLACK), Move(loc(4,5),P_BLACK), Move(loc(5,5),P_WHITE), Move(loc(5,4),P_WHITE)}, territoryRules, 2);
+  }
+
 }
 
 void Tests::runBoardStressTest() {

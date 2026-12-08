@@ -672,6 +672,7 @@ struct GTPEngine {
     const Board& board = bot->getRootBoard();
     const BoardHistory& hist = bot->getRootHist();
     //A move out of turn clears the history, which removes all ko recapture blocks, so it is never a pass for ko.
+    //Search::isLegalTolerant checks its legality accordingly, as an ordinary move.
     const bool isInTurn = pla == bot->getRootPla();
     Loc locToPlay = loc;
     if(passForKoLoc != Board::NULL_LOC)
@@ -863,6 +864,9 @@ struct GTPEngine {
       error = "Rules " + newRules.toJsonStringNoKomi() + " are not supported by this neural net version";
       return false;
     }
+    //Controllers may resend the same rules, which must not clear the search results for the game.
+    if(newRules == currentRules)
+      return true;
 
     //Replay is tolerant of ko and suicide, and passes for ko become ordinary passes under rules without them.
     //The replay can still fail if the new rules have cleanup phases and an earlier ko capture would become a pass
@@ -2767,9 +2771,11 @@ int MainCmds::gtp(const vector<string>& args) {
           responseIsError = true;
           response = error;
         }
-        logger.write("Changed rules to " + newRules.toStringNoKomiMaybeNice());
-        if(!logger.isLoggingToStderr())
-          cerr << "Changed rules to " + newRules.toStringNoKomiMaybeNice() << endl;
+        else {
+          logger.write("Changed rules to " + newRules.toStringNoKomiMaybeNice());
+          if(!logger.isLoggingToStderr())
+            cerr << "Changed rules to " + newRules.toStringNoKomiMaybeNice() << endl;
+        }
       }
     }
 
@@ -2797,9 +2803,11 @@ int MainCmds::gtp(const vector<string>& args) {
             responseIsError = true;
             response = error;
           }
-          logger.write("Changed rules to " + newRules.toStringNoKomiMaybeNice());
-          if(!logger.isLoggingToStderr())
-            cerr << "Changed rules to " + newRules.toStringNoKomiMaybeNice() << endl;
+          else {
+            logger.write("Changed rules to " + newRules.toStringNoKomiMaybeNice());
+            if(!logger.isLoggingToStderr())
+              cerr << "Changed rules to " + newRules.toStringNoKomiMaybeNice() << endl;
+          }
         }
       }
     }
@@ -2841,9 +2849,11 @@ int MainCmds::gtp(const vector<string>& args) {
           responseIsError = true;
           response = error;
         }
-        logger.write("Changed rules to " + newRules.toStringNoKomiMaybeNice());
-        if(!logger.isLoggingToStderr())
-          cerr << "Changed rules to " + newRules.toStringNoKomiMaybeNice() << endl;
+        else {
+          logger.write("Changed rules to " + newRules.toStringNoKomiMaybeNice());
+          if(!logger.isLoggingToStderr())
+            cerr << "Changed rules to " + newRules.toStringNoKomiMaybeNice() << endl;
+        }
       }
     }
 
@@ -3697,6 +3707,8 @@ int MainCmds::gtp(const vector<string>& args) {
           BoardHistory sgfInitialHist;
           Rules sgfRules;
           GTPEngine::GameRecord sgfRecord;
+          //Messages about changes to the game, logged only once the sgf has loaded successfully.
+          vector<string> changeMessages;
 
           bool sgfParseSuccess = false;
           std::unique_ptr<CompactSgf> sgf = nullptr;
@@ -3733,13 +3745,8 @@ int MainCmds::gtp(const vector<string>& args) {
               //See if the rules differ, IGNORING komi differences
               Rules currentRules = engine->getCurrentRules();
               currentRules.komi = sgfRules.komi;
-              if(sgfRules != currentRules) {
-                ostringstream out;
-                out << "Changing rules to " << sgfRules.toJsonStringNoKomi();
-                logger.write(out.str());
-                if(!logger.isLoggingToStderr())
-                  cerr << out.str() << endl;
-              }
+              if(sgfRules != currentRules)
+                changeMessages.push_back("Changing rules to " + sgfRules.toJsonStringNoKomi());
             }
 
             //Start in the cleanup phase recorded in the sgf only if this engine may enter cleanup phases at all.
@@ -3752,9 +3759,7 @@ int MainCmds::gtp(const vector<string>& args) {
             if(sgfRecordedEncorePhase != 0 && sgfInitialHist.initialEncorePhase == 0) {
               string msg = "Sgf records that the game began in a cleanup phase, but starting in the main phase instead";
               msg += preventEncore ? " because preventCleanupPhase is enabled" : " because the rules use area scoring";
-              logger.write(msg);
-              if(!logger.isLoggingToStderr())
-                cerr << msg << endl;
+              changeMessages.push_back(msg);
             }
 
             //The moves are replayed below exactly as if they were entered by play commands, so that undo and rule
@@ -3792,12 +3797,12 @@ int MainCmds::gtp(const vector<string>& args) {
             size_t failedMoveIdx;
             bool failedAsNewPassForKo;
             if(engine->setGameFromRecord(sgfRecord,moveNumber,allowNewPassForKo,failedMoveIdx,failedAsNewPassForKo)) {
-              if(sgfRules.komi != oldRecord.rules.komi) {
-                ostringstream out;
-                out << "Changing komi to " << sgfRules.komi;
-                logger.write(out.str());
+              if(sgfRules.komi != oldRecord.rules.komi)
+                changeMessages.push_back("Changing komi to " + Global::floatToString(sgfRules.komi));
+              for(const string& msg: changeMessages) {
+                logger.write(msg);
                 if(!logger.isLoggingToStderr())
-                  cerr << out.str() << endl;
+                  cerr << msg << endl;
               }
             }
             else {
@@ -3810,9 +3815,11 @@ int MainCmds::gtp(const vector<string>& args) {
               );
               testAssert(restored);
               responseIsError = true;
+              const Move& move = sgfRecord.moves[failedMoveIdx];
               response =
-                "Could not load sgf: Illegal move in " + filename + " turn " + Global::uint64ToString(failedMoveIdx) +
-                " move " + Location::toString(sgfRecord.moves[failedMoveIdx].loc, sgfInitialBoard.x_size, sgfInitialBoard.y_size);
+                "Could not load sgf " + filename + ", because move " + Global::uint64ToString(failedMoveIdx+1) + " of the game (" +
+                PlayerIO::playerToStringShort(move.pla) + " " + Location::toString(move.loc, sgfInitialBoard.x_size, sgfInitialBoard.y_size) +
+                ") is illegal";
             }
           }
         }

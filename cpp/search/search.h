@@ -302,7 +302,8 @@ struct Search {
   bool makeMove(Loc moveLoc, Player movePla);
   bool makeMove(Loc moveLoc, Player movePla, bool preventEncore);
 
-  //isLegalTolerant also specially handles players moving multiple times in a row.
+  //isLegalTolerant also specially handles players moving multiple times in a row: such a move must be legal ignoring
+  //ko on the current board, since the history is restarted before it is made.
   bool isLegalTolerant(Loc moveLoc, Player movePla) const;
   bool isLegalStrict(Loc moveLoc, Player movePla) const;
 

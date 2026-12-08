@@ -5,13 +5,14 @@ Loaded config configs/gtp_example.cfg and/or command-line and query overrides
 Loaded model tests/models/g170-b6c96-s175395328-d26788732.bin.gz
 Model name: g170-b6c96-s175395328-d26788732
 GTP ready, beginning main protocol loop
+Initializing board with boardXSize 9 boardYSize 9
 Changing rules to {"friendlyPassOk":false,"hasButton":false,"ko":"SIMPLE","scoring":"TERRITORY","suicide":false,"tax":"SEKI","whiteHandicapBonus":"0"}
 Sgf records that the game began in a cleanup phase, but starting in the main phase instead because preventCleanupPhase is enabled
-Initializing board with boardXSize 9 boardYSize 9
 Changing komi to 6.5
-Changing rules to {"friendlyPassOk":true,"hasButton":false,"ko":"SIMPLE","scoring":"AREA","suicide":false,"tax":"NONE","whiteHandicapBonus":"N"}
 Initializing board with boardXSize 19 boardYSize 19
+Changing rules to {"friendlyPassOk":true,"hasButton":false,"ko":"SIMPLE","scoring":"AREA","suicide":false,"tax":"NONE","whiteHandicapBonus":"N"}
 Changing komi to 0.5
 Initializing board with boardXSize 9 boardYSize 9
 Changed rules to Japanese
-Sgf records that the game began in a cleanup phase, but starting in the main phase instead because preventCleanupPhase is enabled
+Initializing board with boardXSize 19 boardYSize 19
+Changed rules to Chinese

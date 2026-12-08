@@ -384,6 +384,12 @@ void Search::clearSearch() {
 }
 
 bool Search::isLegalTolerant(Loc moveLoc, Player movePla) const {
+  //A move by the player not to move is made after restarting the history (setPlayerAndClearHistory), which removes
+  //all ko recapture blocks, so it can never be a pass for ko and must be an ordinary legal move.
+  if(movePla != rootPla) {
+    const bool multiStoneSuicideLegal = true;
+    return rootBoard.isLegalIgnoringKo(moveLoc,movePla,multiStoneSuicideLegal);
+  }
   return rootHistory.isLegalTolerant(rootBoard,moveLoc,movePla);
 }
 

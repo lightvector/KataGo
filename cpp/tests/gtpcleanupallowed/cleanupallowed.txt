@@ -51,3 +51,9 @@ kata-search B
 play W pass
 showboard
 printsgf
+loadsgf tests/data/cleanuptwoko.sgf
+showboard
+play B E5
+showboard
+loadsgf tests/data/cleanuptwokooutofturn.sgf
+showboard

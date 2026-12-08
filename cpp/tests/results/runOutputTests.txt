@@ -25903,6 +25903,8 @@ tests/data/cleanupkocapturechinese.sgf
 tests/data/cleanupkojusttaken.sgf
 tests/data/cleanupoutofturnontostone.sgf
 tests/data/cleanuppassforko.sgf
+tests/data/cleanuptwoko.sgf
+tests/data/cleanuptwokooutofturn.sgf
 tests/data/cornermoves.sgf
 tests/data/foxlike.sgf
 tests/data/handicapasmoves.sgf

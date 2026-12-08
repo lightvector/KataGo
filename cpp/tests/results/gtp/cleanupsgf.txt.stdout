@@ -162,7 +162,7 @@ W stones captured: 0
 
 = (;FF[4]GM[1]SZ[9]PB[]PW[]HA[0]KM[0.5]RU[Japanese]AB[ee]AW[cg]PL[B];W[gc];B[gg])
 
-? Could not load sgf: Illegal move in tests/data/cleanupoutofturnontostone.sgf turn 2 move E5
+? Could not load sgf tests/data/cleanupoutofturnontostone.sgf, because move 3 of the game (W E5) is illegal
 
 = MoveNum: 2 HASH: EB61D6C841FA615812E2B2A2F6202895
    A B C D E F G H J
@@ -177,6 +177,47 @@ W stones captured: 0
  1 . . . . . . . . .
 Next player: White
 Rules: {"friendlyPassOk":false,"hasButton":false,"ko":"SIMPLE","komi":0.5,"scoring":"TERRITORY","suicide":false,"tax":"SEKI","whiteHandicapBonus":"0"}
+B stones captured: 0
+W stones captured: 0
+
+= 
+
+= 
+
+= 
+
+= 
+
+= Q16 D4
+
+= 
+
+= 
+
+= MoveNum: 1 HASH: 02D82756B7CE3DC256E856E67502FB98
+   A B C D E F G H J K L M N O P Q R S T
+19 . . . . . . . . . . . . . . . . . . .
+18 . . . . . . . . . . . . . . . . . . .
+17 . . . . . . . . . . . . . . . . . . .
+16 . . . . . . . . . . . . . . . X . . .
+15 . . . . . . . . . . . . . . . . . . .
+14 . . . . . . . . . . . . . . . . . . .
+13 . . . . . . . . . . . . . . . . . . .
+12 . . . . . . . . . . . . . . . . . . .
+11 . . . . . . . . . . . . . . . . . . .
+10 . . . . . . . . . . . . . . . O1. . .
+ 9 . . . . . . . . . . . . . . . . . . .
+ 8 . . . . . . . . . . . . . . . . . . .
+ 7 . . . . . . . . . . . . . . . . . . .
+ 6 . . . . . . . . . . . . . . . . . . .
+ 5 . . . . . . . . . . . . . . . . . . .
+ 4 . . . X . . . . . O . . . . . . . . .
+ 3 . . . . . . . . . . . . . . . . . . .
+ 2 . . . . . . . . . . . . . . . . . . .
+ 1 . . . . . . . . . . . . . . . . . . .
+Next player: Black
+Rules: {"friendlyPassOk":true,"hasButton":false,"ko":"SIMPLE","komi":0.5,"scoring":"AREA","suicide":false,"tax":"NONE","whiteHandicapBonus":"N"}
+Handicap bonus score: 2
 B stones captured: 0
 W stones captured: 0
 

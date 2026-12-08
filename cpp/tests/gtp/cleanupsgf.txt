@@ -24,3 +24,11 @@ play B G3
 printsgf
 loadsgf tests/data/cleanupoutofturnontostone.sgf
 showboard
+boardsize 19
+clear_board
+kata-set-rules chinese
+komi 0.5
+fixed_handicap 2
+play W K4
+play W Q10
+showboard
