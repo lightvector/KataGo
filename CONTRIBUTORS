@@ -67,6 +67,7 @@ Samuel Batissou Tiburcio ("Sagebati") - For faster OpenCL evaluation with multip
 "wimi321" - For fixing search stalls on Metal caused by recompiling the GPU graph for each new batch size.
 "zhen-ke" - For keeping the compiled Core ML model inside the temp directory KataGo was given on Metal.
 Huang Zhaobin ("zhaob1n") - For much faster transformer inference on RDNA2 GPUs in the ROCm backend, later extended to other AMD GPUs, and a ROCm error handling fix.
+"gerryg1957" - For fixing OpenCL FP16 storage kernels failing to compile on Mesa Rusticl.
 
 Separately from the authors of the content in this repo, additional special thanks to:
 Junyan Xu ("alreadydone") - for much testing and troubleshooting for Windows support

@@ -152,7 +152,7 @@ INLINE_FUNC realM GlobalToPrivateA(const __global realstoreM* restrict agm, cons
 
 // Same as above, but now for the B input matrix
 #if SB == 0 && GEMMK == 0
-INLINE_FUNC realN GlobalToPrivateB(const __global realN* restrict bgm, const int _ni,
+INLINE_FUNC realN GlobalToPrivateB(const __global realstoreN* restrict bgm, const int _ni,
                                    const int kSizeN, const int idk) {
   // Computes the indices based on strided/non-strided access
   #if STRN == 0

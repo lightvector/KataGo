@@ -67,9 +67,9 @@ R"(
 // =================================================================================================
 
 #if PRECISION_STORAGE == 16 && PRECISION == 32
-    #define LOADGLOBAL(__buf,__x) vloada_half((__x),(const __global half*)(__buf))
+    #define LOADGLOBAL(__buf,__x) vload_half((__x),(const __global half*)(__buf))
     #define LOADLOCAL(__buf,__x) ((__buf)[(__x)])
-    #define STOREGLOBAL(__buf,__x,__val) vstorea_half((__val),(__x),(__global half*)(__buf))
+    #define STOREGLOBAL(__buf,__x,__val) vstore_half((__val),(__x),(__global half*)(__buf))
     #define SetToZeroStore(a) (a) = 0
 #else
     #define LOADGLOBAL(__buf,__x) ((__buf)[(__x)])
@@ -84,9 +84,9 @@ R"(
     typedef real realMD;
     typedef realstore realstoreMD;
     #if PRECISION_STORAGE == 16 && PRECISION == 32
-        #define LOADGLOBALM(__buf,__x) vloada_half((__x),(const __global half*)(__buf))
+        #define LOADGLOBALM(__buf,__x) vload_half((__x),(const __global half*)(__buf))
         #define LOADLOCALM(__buf,__x) ((__buf)[(__x)])
-        #define STOREGLOBALM(__buf,__x,__val) vstorea_half((__val),(__x),(__global half*)(__buf))
+        #define STOREGLOBALM(__buf,__x,__val) vstore_half((__val),(__x),(__global half*)(__buf))
     #else
         #define LOADGLOBALM(__buf,__x) ((__buf)[(__x)])
         #define LOADLOCALM(__buf,__x) ((__buf)[(__x)])
@@ -147,9 +147,9 @@ R"(
     typedef real realND;
     typedef realstore realstoreND;
     #if PRECISION_STORAGE == 16 && PRECISION == 32
-        #define LOADGLOBALN(__buf,__x) vloada_half((__x),(const __global half*)(__buf))
+        #define LOADGLOBALN(__buf,__x) vload_half((__x),(const __global half*)(__buf))
         #define LOADLOCALN(__buf,__x) ((__buf)[(__x)])
-        #define STOREGLOBALN(__buf,__x,__val) vstorea_half((__val),(__x),(__global half*)(__buf))
+        #define STOREGLOBALN(__buf,__x,__val) vstore_half((__val),(__x),(__global half*)(__buf))
     #else
         #define LOADGLOBALN(__buf,__x) ((__buf)[(__x)])
         #define LOADLOCALN(__buf,__x) ((__buf)[(__x)])
