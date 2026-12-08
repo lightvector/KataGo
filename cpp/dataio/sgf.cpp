@@ -2419,11 +2419,11 @@ void WriteSgf::writeSgf(
   }
 
   //BoardHistory records a pass for ko as a move at the ko. Write it as a marked pass.
-  //Replay faithfully under the same BoardHistoryModes the game was played with.
+  //Replay faithfully from the same initial state the game was played from.
   vector<Move> moves;
   vector<Loc> passForKoLocs;
   Board board(endHist.initialBoard);
-  BoardHistory hist(board,endHist.initialPla,endHist.rules,endHist.initialEncorePhase,endHist.modes);
+  BoardHistory hist = endHist.copyToInitial();
   for(size_t i = 0; i<endHist.moveHistory.size(); i++) {
     Loc loc = endHist.moveHistory[i].loc;
     Player pla = endHist.moveHistory[i].pla;
@@ -2452,19 +2452,15 @@ void WriteSgf::writeSgfForMoves(
   bool tryNicerRulesString,
   double overrideFinishedWhiteScore
 ) {
-  //Count handicap stones from the moves themselves, since endHist may have restarted after the handicap moves.
-  //Counting only looks at the initial moves, so a tolerant replay in the main phase that stops once the count is
-  //final is enough. Replaying the whole game would cost time quadratic in its length under superko rules.
+  //Count handicap stones from the game being written, which may differ from the one endHist was made from. Count them
+  //the way endHist does, so that the handicap agrees with the result.
   int handicapForSgf;
   {
-    Board board(initialBoard);
-    BoardHistory hist(board,initialPla,endHist.rules,0,endHist.modes);
-    hist.setAssumeMultipleStartingBlackMovesAreHandicap(true);
-    const bool preventEncore = true;
-    for(size_t i = 0; i<moves.size() && !hist.handicapBonusIsFinal; i++) {
-      if(!hist.makeBoardMoveTolerant(board,moves[i].loc,moves[i].pla,preventEncore))
-        break;
-    }
+    BoardHistory hist(initialBoard,initialPla,endHist.rules,0,endHist.modes);
+    hist.setAssumeMultipleStartingBlackMovesAreHandicap(endHist.assumeMultipleStartingBlackMovesAreHandicap);
+    hist.setOverrideNumHandicapStones(endHist.overrideNumHandicapStones);
+    for(size_t i = 0; i<moves.size() && !hist.scoringState.handicapCountIsFinal(); i++)
+      hist.scoringState.updateHandicapCountAfterMove(moves[i].loc,moves[i].pla);
     handicapForSgf = hist.computeNumHandicapStones();
   }
 

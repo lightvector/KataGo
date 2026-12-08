@@ -110,6 +110,47 @@ static const vector<string> knownCommands = {
   "stop",
 };
 
+//Commands that do not need the bot to match a replay of the game record when a search for the player not to move has
+//restarted its history (see GTPEngine::botRestartedForPla). Searches and moves handle that state themselves, so that a
+//repeated search for the same player can reuse its tree. The rest never read the game. Every other command starts by
+//rebuilding the bot from the record if it was restarted this way.
+static const vector<string> commandsNotNeedingBotSync = {
+  "genmove",
+  "genmove_debug",
+  "kata-search",
+  "kata-search_cancellable",
+  "kata-search_debug",
+  "genmove_analyze",
+  "lz-genmove_analyze",
+  "kata-genmove_analyze",
+  "kata-search_analyze",
+  "kata-search_analyze_cancellable",
+  "analyze",
+  "lz-analyze",
+  "kata-analyze",
+  "play",
+  "debug_moves",
+  "protocol_version",
+  "name",
+  "version",
+  "known_command",
+  "list_commands",
+  "quit",
+  "kata-list-params",
+  "kata-get-param",
+  "kata-get-params",
+  "kata-get-models",
+  "time_settings",
+  "kata-list_time_settings",
+  "kgs-time_settings",
+  "kata-time_settings",
+  "time_left",
+  "kata-debug-print-tc",
+  "cputime",
+  "gomill-cpu_time",
+  "stop",
+};
+
 static bool tryParseLoc(const string& s, const Board& b, Loc& loc) {
   return Location::tryOfString(s,b,loc);
 }
@@ -169,7 +210,9 @@ static int parseByoYomiPeriods(const vector<string>& args, int argIdx) {
   return byoYomiPeriods;
 }
 
-//Assumes that stones are worth 15 points area and 14 points territory, and that 7 komi is fair
+//Assumes that stones are worth 15 points area and 14 points territory, and that 7 komi is fair.
+//Black's opening moves count as extra stones even if hist does not count them as handicap, since they are on the
+//board either way, but white is credited only with the handicap bonus that hist actually gives.
 static double initialBlackAdvantage(const BoardHistory& hist) {
   BoardHistory histCopy = hist;
   histCopy.setAssumeMultipleStartingBlackMovesAreHandicap(true);
@@ -180,13 +223,7 @@ static double initialBlackAdvantage(const BoardHistory& hist) {
   //Subtract one since white gets the first move afterward
   int extraBlackStones = handicapStones - 1;
   double stoneValue = hist.rules.scoringRule == Rules::SCORING_AREA ? 15.0 : 14.0;
-  double whiteHandicapBonus = 0.0;
-  if(hist.rules.whiteHandicapBonusRule == Rules::WHB_N)
-    whiteHandicapBonus += handicapStones;
-  else if(hist.rules.whiteHandicapBonusRule == Rules::WHB_N_MINUS_ONE)
-    whiteHandicapBonus += handicapStones-1;
-
-  return stoneValue * extraBlackStones + (7.0 - hist.rules.komi - whiteHandicapBonus);
+  return stoneValue * extraBlackStones + (7.0 - hist.rules.komi - hist.whiteHandicapBonusScore);
 }
 
 static double getBoardSizeScaling(const Board& board) {
@@ -269,9 +306,11 @@ static void updateDynamicPDAHelper(
   }
 }
 
+//numMovesInGame counts all moves of the game so far, which hist may not have if it restarted after a move out of turn.
 static bool shouldResign(
   const Board& board,
   const BoardHistory& hist,
+  size_t numMovesInGame,
   Player pla,
   const vector<double>& recentWinLossValues,
   const vector<Player>& recentWinLossValuePlas,
@@ -292,7 +331,7 @@ static bool shouldResign(
     //In a handicap game, also only resign if the lead difference is well behind schedule assuming
     //that we're supposed to catch up over many moves.
     double numTurnsToCatchUp = 0.60 * board.x_size * board.y_size - minTurnForResignation;
-    double numTurnsSpent = (double)(hist.moveHistory.size()) - minTurnForResignation;
+    double numTurnsSpent = (double)numMovesInGame - minTurnForResignation;
     if(numTurnsToCatchUp <= 1.0)
       numTurnsToCatchUp = 1.0;
     if(numTurnsSpent <= 0.0)
@@ -309,7 +348,7 @@ static bool shouldResign(
   if(minTurnForResignation < resignMinMovesPerBoardArea * board.x_size * board.y_size)
     minTurnForResignation = (int)(resignMinMovesPerBoardArea * board.x_size * board.y_size);
 
-  if(hist.moveHistory.size() < minTurnForResignation)
+  if(numMovesInGame < minTurnForResignation)
     return false;
   if(pla == P_WHITE && lead > noResignationWhenWhiteScoreAbove)
     return false;
@@ -385,10 +424,12 @@ struct GTPEngine {
   //one in the replayed position, and as an ordinary pass otherwise, for example under area scoring. So rule changes
   //turn passes for ko into passes and back without losing them.
   vector<Loc> passForKoLocs;
-  //A search for the player not to move restarts the bot's history at the current position, as a move out of turn
-  //does, but without any move being recorded here. Afterwards, the bot's history, such as ko recapture blocks and
-  //consecutive passes, may differ from a replay of the record. Set when such a search starts.
-  bool botHistoryMayDifferFromRecord;
+  //A search for the player not to move restarts the bot's history at the current position with that player to move, as
+  //a move out of turn does, but without any move being recorded here. Afterwards, the bot's history, such as ko
+  //recapture blocks and consecutive passes, may differ from a replay of the record. This is the player the bot was
+  //restarted for, or C_EMPTY if the bot matches a replay of the record. While set, the bot is exactly a replay of the
+  //record followed by that restart, since only a rebuild from the record or a recorded move changes it afterwards.
+  Player botRestartedForPla;
 
   //Results of genmove-style searches, part of the game record. Entry t is for the position after the first t moves.
   //Only searches for the side to move in the record are kept, and searching a position again replaces its entry.
@@ -454,7 +495,7 @@ struct GTPEngine {
      recordedInitialEncorePhase(0),
      moveHistory(),
      passForKoLocs(),
-     botHistoryMayDifferFromRecord(false),
+     botRestartedForPla(C_EMPTY),
      searchResultByTurn(),
      patternBonusTable(std::move(pbTable)),
      delayMoveScale(delayScale),
@@ -630,23 +671,29 @@ struct GTPEngine {
     recordedInitialEncorePhase = newRecordedInitialEncorePhase;
     moveHistory.clear();
     passForKoLocs.clear();
-    botHistoryMayDifferFromRecord = false;
+    botRestartedForPla = C_EMPTY;
     searchResultByTurn.clear();
   }
 
-  //Call at the start of each command, after stopping any search, so that commands that read the bot's board and
-  //history, such as showboard, printsgf and final_score, see the actual game rather than the history restart from
-  //a search for the player not to move.
+  //Call at the start of each command not in commandsNotNeedingBotSync, after stopping any search, so that commands
+  //that read the bot's board and history, such as showboard, printsgf and final_score, see the actual game rather
+  //than the history restart from a search for the player not to move.
   void syncBotWithRecord() {
-    if(botHistoryMayDifferFromRecord)
+    if(botRestartedForPla != C_EMPTY)
       rebuildBotFromRecord();
   }
 
-  //Call right before starting a search for pla. The bot matches the record at this point, since searches only start
-  //from commands, each command starts at most one search, and the command loop calls syncBotWithRecord first.
-  void noteSearchStartingFor(Player pla) {
+  //Call before anything else when starting a search for pla, since rebuilding the bot resets search settings such as
+  //avoid moves. Keeps the bot as it is if it was already restarted for pla, so the search can reuse the tree.
+  void prepareBotForSearchFor(Player pla) {
+    if(botRestartedForPla != C_EMPTY && botRestartedForPla != pla)
+      rebuildBotFromRecord();
     if(pla != bot->getRootPla())
-      botHistoryMayDifferFromRecord = true;
+      botRestartedForPla = pla;
+  }
+
+  Player sideToMove() const {
+    return sideToMoveInRecord(moveHistory.size());
   }
 
   void rebuildBotFromRecord() {
@@ -665,15 +712,17 @@ struct GTPEngine {
   bool makeMoveAndRecord(Loc loc, Player pla, Loc passForKoLoc, bool allowNewPassForKo, bool* failedAsNewPassForKo) {
     if(failedAsNewPassForKo != nullptr)
       *failedAsNewPassForKo = false;
-    //Make the move exactly as a replay of the record would, without any history restart from a search.
-    if(botHistoryMayDifferFromRecord)
+    //Make the move exactly as a replay of the record would. If the bot was restarted for pla, then making the move
+    //directly is the same, since a replay restarts the history for a move out of turn too, and it keeps the search
+    //tree. Otherwise, start from a replay.
+    if(botRestartedForPla != C_EMPTY && botRestartedForPla != pla)
       rebuildBotFromRecord();
 
     const Board& board = bot->getRootBoard();
     const BoardHistory& hist = bot->getRootHist();
     //A move out of turn clears the history, which removes all ko recapture blocks, so it is never a pass for ko.
     //Search::isLegalTolerant checks its legality accordingly, as an ordinary move.
-    const bool isInTurn = pla == bot->getRootPla();
+    const bool isInTurn = pla == sideToMove();
     Loc locToPlay = loc;
     if(passForKoLoc != Board::NULL_LOC)
       locToPlay = (isInTurn && hist.isPassForKo(board,passForKoLoc,pla)) ? passForKoLoc : Board::PASS_LOC;
@@ -689,6 +738,7 @@ struct GTPEngine {
       return false;
     moveHistory.emplace_back(passForKoLoc != Board::NULL_LOC ? Board::PASS_LOC : loc, pla);
     passForKoLocs.push_back(passForKoLoc);
+    botRestartedForPla = C_EMPTY;
     return true;
   }
 
@@ -1312,6 +1362,7 @@ struct GTPEngine {
     const AnalyzeArgs& args,
     const std::function<void(Loc, int, Search*)>& onMove
   ) {
+    prepareBotForSearchFor(pla);
     genmoveTimer.reset();
 
     nnEval->clearStats();
@@ -1368,7 +1419,6 @@ struct GTPEngine {
     int expectedSearchId = (genmoveExpectedId.load() + 1) & 0x3FFFFFFF;
     genmoveExpectedId.store(expectedSearchId);
 
-    noteSearchStartingFor(pla);
     if(args.analyzing) {
       std::function<void(const Search* search)> callback = getAnalyzeCallback(pla,args);
       if(args.showOwnership || args.showOwnershipStdev || args.showMovesOwnership || args.showMovesOwnershipStdev)
@@ -1462,7 +1512,7 @@ struct GTPEngine {
 
     //Decide whether we should resign---------------------
     bool resigned = gargs.allowResignation && shouldResign(
-      search->getRootBoard(),search->getRootHist(),pla,winLossValues,winLossValuePlas,lead,
+      search->getRootBoard(),search->getRootHist(),turnIdx,pla,winLossValues,winLossValuePlas,lead,
       gargs.resignThreshold,gargs.resignConsecTurns,gargs.resignMinScoreDifference,gargs.resignMinMovesPerBoardArea
     );
 
@@ -1641,6 +1691,7 @@ struct GTPEngine {
 
   void analyze(Player pla, const AnalyzeArgs& args) {
     testAssert(args.analyzing);
+    prepareBotForSearchFor(pla);
     if(isGenmoveParams) {
       bot->setParams(analysisParams);
       isGenmoveParams = false;
@@ -1655,7 +1706,6 @@ struct GTPEngine {
       bot->setAlwaysIncludeOwnerMap(false);
 
     double searchFactor = 1e40; //go basically forever
-    noteSearchStartingFor(pla);
     bot->analyzeAsync(pla, searchFactor, args.secondsPerReport, args.secondsPerReport, callback);
   }
 
@@ -2526,8 +2576,6 @@ int MainCmds::gtp(const vector<string>& args) {
       if(line.length() == 0)
         continue;
 
-      engine->syncBotWithRecord();
-
       if(logAllGTPCommunication)
         logger.write("Controller: " + line);
 
@@ -2561,6 +2609,9 @@ int MainCmds::gtp(const vector<string>& args) {
       command = pieces[0];
       pieces.erase(pieces.begin());
     }
+
+    if(!contains(commandsNotNeedingBotSync,command))
+      engine->syncBotWithRecord();
 
     auto printGTPResponse = [hasId,id,&logger,logAllGTPCommunication](const string& response, bool responseIsError) {
       string postProcessed = response;
@@ -3460,7 +3511,7 @@ int MainCmds::gtp(const vector<string>& args) {
       command == "kata-search_analyze" ||
       command == "kata-search_analyze_cancellable"
     ) {
-      Player pla = engine->bot->getRootPla();
+      Player pla = engine->sideToMove();
       bool parseFailed = false;
       GTPEngine::AnalyzeArgs analyzeArgs = parseAnalyzeCommand(command, pieces, pla, parseFailed, engine);
       if(parseFailed) {
@@ -3768,6 +3819,13 @@ int MainCmds::gtp(const vector<string>& args) {
             sgfRecord.rules = sgfRules;
             sgfRecord.initialBoard = sgfInitialBoard;
             sgfRecord.initialPla = sgfInitialNextPla;
+            //The shared sgf reader takes the first player from the first move. GTP keeps PL when the sgf gives it, so
+            //that a game whose first move was out of turn, as printsgf writes it, loads back the same.
+            {
+              const Color plPlayer = sgf->rootNode.getPLSpecifiedColor();
+              if(plPlayer == P_BLACK || plPlayer == P_WHITE)
+                sgfRecord.initialPla = plPlayer;
+            }
             sgfRecord.initialTurnNumber = sgfInitialBoard.numStonesOnBoard(); //Should give more accurate temperaure and time control behavior
             sgfRecord.recordedInitialEncorePhase = sgfRecordedEncorePhase;
             sgfRecord.moves = sgf->moves;
@@ -3864,7 +3922,7 @@ int MainCmds::gtp(const vector<string>& args) {
     }
 
     else if(command == "analyze" || command == "lz-analyze" || command == "kata-analyze") {
-      Player pla = engine->bot->getRootPla();
+      Player pla = engine->sideToMove();
       bool parseFailed = false;
       GTPEngine::AnalyzeArgs analyzeArgs = parseAnalyzeCommand(command, pieces, pla, parseFailed, engine);
 

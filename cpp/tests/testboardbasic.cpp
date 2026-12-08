@@ -2101,6 +2101,52 @@ suicideCount 79
   expect("Board undo test move counts",out,expected);
 }
 
+//Counts handicap stones by scanning the opening moves of a single history, as a reference for the move-by-move
+//counting in BoardHistory.
+static int referenceNumHandicapStones(const Board& initialBoard, const vector<Move>& moves, bool assumeMultipleStartingBlackMovesAreHandicap) {
+  int numBlackStones = 0;
+  int numWhiteStones = 0;
+  for(int y = 0; y<initialBoard.y_size; y++) {
+    for(int x = 0; x<initialBoard.x_size; x++) {
+      Loc loc = Location::getLoc(x,y,initialBoard.x_size);
+      if(initialBoard.colors[loc] == C_BLACK)
+        numBlackStones += 1;
+      else if(initialBoard.colors[loc] == C_WHITE)
+        numWhiteStones += 1;
+    }
+  }
+  if(numWhiteStones > 0)
+    return 0;
+  int blackNonPassTurnsToStart = 0;
+  if(assumeMultipleStartingBlackMovesAreHandicap) {
+    for(size_t i = 0; i<moves.size(); i++) {
+      if(moves[i].pla != P_BLACK) {
+        if(i+1 < moves.size() && moves[i+1].pla != P_BLACK) {
+          blackNonPassTurnsToStart = 0;
+          break;
+        }
+        if(moves[i].loc == Board::PASS_LOC)
+          continue;
+        break;
+      }
+      if(moves[i].loc != Board::PASS_LOC && moves[i].loc != Board::NULL_LOC)
+        blackNonPassTurnsToStart += 1;
+    }
+  }
+  int numHandicapStones = numBlackStones + blackNonPassTurnsToStart;
+  return numHandicapStones <= 1 ? 0 : numHandicapStones;
+}
+
+static bool sameScoringState(const BoardHistory::ScoringState& a, const BoardHistory::ScoringState& b) {
+  return
+    a.whiteBonusScore == b.whiteBonusScore &&
+    a.hasButton == b.hasButton &&
+    std::equal(a.secondEncoreStartColors, a.secondEncoreStartColors+Board::MAX_ARR_SIZE, b.secondEncoreStartColors) &&
+    a.setupBlackStones == b.setupBlackStones &&
+    a.openingBlackMoves == b.openingBlackMoves &&
+    a.handicapStage == b.handicapStage;
+}
+
 void Tests::runBoardHandicapTest() {
   cout << "Running board handicap test" << endl;
   {
@@ -2320,9 +2366,10 @@ void Tests::runBoardHandicapTest() {
   }
 
   {
-    //For every short sequence of moves and passes by either player, restarting at each move out of turn counts the
-    //same handicap as one history with all the moves, from several starting boards, with either player to move first,
-    //and whether or not black's opening moves count as handicap.
+    //For every short sequence of moves and passes by either player, from several starting boards, with either player
+    //to move first, and whether or not black's opening moves count as handicap, both one history with all the moves
+    //and one restarting at each move out of turn count handicap as the reference does. That includes changing whether
+    //black's opening moves count after the restarts.
     Rules rules = Rules::parseRules("chinese");
     vector<Board> startBoards;
     startBoards.push_back(Board(9,9));
@@ -2345,17 +2392,23 @@ void Tests::runBoardHandicapTest() {
             hist.setAssumeMultipleStartingBlackMovesAreHandicap(assumeMultiple);
             Board restartedBoard = startBoard;
             BoardHistory restartedHist(hist);
+            vector<Move> moves;
             int code = seq;
             for(int i = 0; i<maxLen; i++) {
               Player pla = (code & 1) ? P_WHITE : P_BLACK;
               Loc loc = (code & 2) ? Board::PASS_LOC : Location::getLoc(i,i,9);
               code >>= 2;
+              moves.push_back(Move(loc,pla));
               hist.makeBoardMoveAssumeLegal(board, loc, pla, NULL);
               if(pla != restartedHist.presumedNextMovePla)
                 restartedHist.restartWithPlayerToMove(restartedBoard,pla);
               restartedHist.makeBoardMoveAssumeLegal(restartedBoard, loc, pla, NULL);
-              testAssert(hist.computeNumHandicapStones() == restartedHist.computeNumHandicapStones());
+              testAssert(hist.computeNumHandicapStones() == referenceNumHandicapStones(startBoard,moves,assumeMultiple));
+              testAssert(sameScoringState(hist.scoringState,restartedHist.scoringState));
               testAssert(hist.whiteHandicapBonusScore == restartedHist.whiteHandicapBonusScore);
+              BoardHistory flippedHist(restartedHist);
+              flippedHist.setAssumeMultipleStartingBlackMovesAreHandicap(!assumeMultiple);
+              testAssert(flippedHist.computeNumHandicapStones() == referenceNumHandicapStones(startBoard,moves,!assumeMultiple));
               //Rebuilding the restarted history from its initial state gives the same situation, as graph search
               //checks at the start of every search.
               GraphHash::getGraphHashFromScratch(restartedHist,restartedHist.presumedNextMovePla,11,0.5);
@@ -2367,8 +2420,8 @@ void Tests::runBoardHandicapTest() {
   }
 
   {
-    //A restart keeps the scoring state that clear() would recompute from the board: the button and its point, the
-    //points from moves under territory scoring, and the board at the start of the second cleanup phase.
+    //A restart keeps the scoring state rather than recomputing it from the board as clear() does: the button and its
+    //point, the points from moves under territory scoring, and the board at the start of the second cleanup phase.
     auto checkSameScoringState = [](const vector<Move>& moves, const Rules& rules, int encorePhase) {
       Board startBoard = Board::parseBoard(9,9,R"%%(
 .........
@@ -2390,10 +2443,8 @@ void Tests::runBoardHandicapTest() {
         if(move.pla != restartedHist.presumedNextMovePla)
           restartedHist.restartWithPlayerToMove(restartedBoard,move.pla);
         restartedHist.makeBoardMoveAssumeLegal(restartedBoard, move.loc, move.pla, NULL);
-        testAssert(hist.whiteBonusScore == restartedHist.whiteBonusScore);
-        testAssert(hist.hasButton == restartedHist.hasButton);
+        testAssert(sameScoringState(hist.scoringState,restartedHist.scoringState));
         testAssert(hist.encorePhase == restartedHist.encorePhase);
-        testAssert(std::equal(hist.secondEncoreStartColors, hist.secondEncoreStartColors+Board::MAX_ARR_SIZE, restartedHist.secondEncoreStartColors));
         GraphHash::getGraphHashFromScratch(restartedHist,restartedHist.presumedNextMovePla,11,0.5);
       }
     };

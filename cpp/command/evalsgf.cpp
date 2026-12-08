@@ -594,7 +594,7 @@ int MainCmds::evalsgf(const vector<string>& args) {
       sout << endl;
 
       sout << "Komi: " << copyHist.rules.komi << endl;
-      sout << "WBonus: " << copyHist.whiteBonusScore << endl;
+      sout << "WBonus: " << copyHist.scoringState.whiteBonusScore << endl;
       sout << "Final: "; WriteSgf::printGameResult(sout, copyHist); sout << endl;
     }
 

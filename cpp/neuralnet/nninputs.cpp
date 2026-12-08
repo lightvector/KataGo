@@ -709,7 +709,7 @@ void SymmetryHelpers::markDuplicateMoveLocs(
         Loc symLoc = getSymLoc(x, y, board,symmetry);
         bool isStoneSym = (board.colors[loc] == board.colors[symLoc]);
         bool isKoRecapBlockedSym = hist.encorePhase > 0 ? hist.koRecapBlocked[loc] == hist.koRecapBlocked[symLoc] : true;
-        bool isSecondEncoreStartColorsSym = hist.encorePhase == 2 ? hist.secondEncoreStartColors[loc] == hist.secondEncoreStartColors[symLoc] : true;
+        bool isSecondEncoreStartColorsSym = hist.encorePhase == 2 ? hist.scoringState.secondEncoreStartColors[loc] == hist.scoringState.secondEncoreStartColors[symLoc] : true;
         if(!isStoneSym || !isKoRecapBlockedSym || !isSecondEncoreStartColorsSym) {
           isBoardSym = false;
           break;
@@ -1193,9 +1193,9 @@ void NNInputs::fillRowV3(
       for(int x = 0; x<xSize; x++) {
         Loc loc = Location::getLoc(x,y,xSize);
         int pos = NNPos::locToPos(loc,xSize,nnXLen,nnYLen);
-        if(hist.secondEncoreStartColors[loc] == pla)
+        if(hist.scoringState.secondEncoreStartColors[loc] == pla)
           setRowBin(rowBin,pos,20, 1.0f, posStride, featureStride);
-        else if(hist.secondEncoreStartColors[loc] == opp)
+        else if(hist.scoringState.secondEncoreStartColors[loc] == opp)
           setRowBin(rowBin,pos,21, 1.0f, posStride, featureStride);
       }
     }
@@ -1533,9 +1533,9 @@ void NNInputs::fillRowV4(
       for(int x = 0; x<xSize; x++) {
         Loc loc = Location::getLoc(x,y,xSize);
         int pos = NNPos::locToPos(loc,xSize,nnXLen,nnYLen);
-        if(hist.secondEncoreStartColors[loc] == pla)
+        if(hist.scoringState.secondEncoreStartColors[loc] == pla)
           setRowBin(rowBin,pos,20, 1.0f, posStride, featureStride);
-        else if(hist.secondEncoreStartColors[loc] == opp)
+        else if(hist.scoringState.secondEncoreStartColors[loc] == opp)
           setRowBin(rowBin,pos,21, 1.0f, posStride, featureStride);
       }
     }
@@ -1805,9 +1805,9 @@ void NNInputs::fillRowV5(
       for(int x = 0; x<xSize; x++) {
         Loc loc = Location::getLoc(x,y,xSize);
         int pos = NNPos::locToPos(loc,xSize,nnXLen,nnYLen);
-        if(hist.secondEncoreStartColors[loc] == pla)
+        if(hist.scoringState.secondEncoreStartColors[loc] == pla)
           setRowBin(rowBin,pos,11, 1.0f, posStride, featureStride);
-        else if(hist.secondEncoreStartColors[loc] == opp)
+        else if(hist.scoringState.secondEncoreStartColors[loc] == opp)
           setRowBin(rowBin,pos,12, 1.0f, posStride, featureStride);
       }
     }
@@ -2019,11 +2019,11 @@ void NNInputs::fillRowV6(
         else {
           if(hist.rules.scoringRule == Rules::SCORING_TERRITORY) {
             //Also we must be in the second encore phase, based on the logic above.
-            if(board.colors[loc] == pla && hist.secondEncoreStartColors[loc] == pla) {
+            if(board.colors[loc] == pla && hist.scoringState.secondEncoreStartColors[loc] == pla) {
               setRowBin(rowBin,pos,18, 1.0f, posStride, featureStride);
               boardScoreForPla += 1;
             }
-            else if(board.colors[loc] == opp && hist.secondEncoreStartColors[loc] == opp) {
+            else if(board.colors[loc] == opp && hist.scoringState.secondEncoreStartColors[loc] == opp) {
               setRowBin(rowBin,pos,19, 1.0f, posStride, featureStride);
               boardScoreForPla -= 1;
             }
@@ -2165,9 +2165,9 @@ void NNInputs::fillRowV6(
       for(int x = 0; x<xSize; x++) {
         Loc loc = Location::getLoc(x,y,xSize);
         int pos = NNPos::locToPos(loc,xSize,nnXLen,nnYLen);
-        if(hist.secondEncoreStartColors[loc] == pla)
+        if(hist.scoringState.secondEncoreStartColors[loc] == pla)
           setRowBin(rowBin,pos,20, 1.0f, posStride, featureStride);
-        else if(hist.secondEncoreStartColors[loc] == opp)
+        else if(hist.scoringState.secondEncoreStartColors[loc] == opp)
           setRowBin(rowBin,pos,21, 1.0f, posStride, featureStride);
       }
     }
@@ -2459,11 +2459,11 @@ void NNInputs::fillRowV7(
         else {
           if(hist.rules.scoringRule == Rules::SCORING_TERRITORY) {
             //Also we must be in the second encore phase, based on the logic above.
-            if(board.colors[loc] == pla && hist.secondEncoreStartColors[loc] == pla) {
+            if(board.colors[loc] == pla && hist.scoringState.secondEncoreStartColors[loc] == pla) {
               setRowBin(rowBin,pos,18, 1.0f, posStride, featureStride);
               boardScoreForPla += 1;
             }
-            else if(board.colors[loc] == opp && hist.secondEncoreStartColors[loc] == opp) {
+            else if(board.colors[loc] == opp && hist.scoringState.secondEncoreStartColors[loc] == opp) {
               setRowBin(rowBin,pos,19, 1.0f, posStride, featureStride);
               boardScoreForPla -= 1;
             }
@@ -2605,9 +2605,9 @@ void NNInputs::fillRowV7(
       for(int x = 0; x<xSize; x++) {
         Loc loc = Location::getLoc(x,y,xSize);
         int pos = NNPos::locToPos(loc,xSize,nnXLen,nnYLen);
-        if(hist.secondEncoreStartColors[loc] == pla)
+        if(hist.scoringState.secondEncoreStartColors[loc] == pla)
           setRowBin(rowBin,pos,20, 1.0f, posStride, featureStride);
-        else if(hist.secondEncoreStartColors[loc] == opp)
+        else if(hist.scoringState.secondEncoreStartColors[loc] == opp)
           setRowBin(rowBin,pos,21, 1.0f, posStride, featureStride);
       }
     }
@@ -2680,7 +2680,7 @@ void NNInputs::fillRowV7(
   }
 
   //Button
-  if(hist.hasButton)
+  if(hist.scoringState.hasButton)
     rowGlobal[17] = 1.0;
 
   //Provide parity information about the board size and komi

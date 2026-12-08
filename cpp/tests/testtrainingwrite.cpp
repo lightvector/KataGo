@@ -191,7 +191,7 @@ static void runBonusPointsButtonTest() {
     BoardHistory scoredHist = endHist;
     if(!scoredHist.isGameFinished)
       scoredHist.endAndScoreGameNow(board);
-    finalWhiteBonus = scoredHist.whiteBonusScore;
+    finalWhiteBonus = scoredHist.scoringState.whiteBonusScore;
 
     vector<PolicyTargetMove> policyTarget;
     policyTarget.push_back(PolicyTargetMove(Board::PASS_LOC,1));

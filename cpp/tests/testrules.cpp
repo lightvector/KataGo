@@ -2694,7 +2694,7 @@ Last moves pass pass pass pass
         out << " ";
         for(int y = 0; y<board.y_size; y++)
           for(int x = 0; x<board.x_size; x++)
-            out << (int)(hist.secondEncoreStartColors[Location::getLoc(x,y,board.x_size)]);
+            out << (int)(hist.scoringState.secondEncoreStartColors[Location::getLoc(x,y,board.x_size)]);
 
         out << endl;
 
@@ -2708,7 +2708,7 @@ Last moves pass pass pass pass
         makeMoveAssertLegal(hist, board, move, nextPla, __LINE__);
         nextPla = getOpp(nextPla);
       }
-      out << "White bonus score " << hist.whiteBonusScore << endl;
+      out << "White bonus score " << hist.scoringState.whiteBonusScore << endl;
       printGameResult(out,hist);
     };
 
@@ -3424,14 +3424,14 @@ isResignation: 0
 
       for(int y = 0; y<board.y_size; y++)
         for(int x = 0; x<board.x_size; x++)
-          out << (int)(hist.secondEncoreStartColors[Location::getLoc(x,y,board.x_size)]);
+          out << (int)(hist.scoringState.secondEncoreStartColors[Location::getLoc(x,y,board.x_size)]);
       out << endl;
       for(int y = 0; y<board.y_size; y++)
         for(int x = 0; x<board.x_size; x++)
-          out << (int)(hist2.secondEncoreStartColors[Location::getLoc(x,y,board.x_size)]);
+          out << (int)(hist2.scoringState.secondEncoreStartColors[Location::getLoc(x,y,board.x_size)]);
       out << endl;
 
-      out << hist.whiteBonusScore << " " << hist2.whiteBonusScore << endl;
+      out << hist.scoringState.whiteBonusScore << " " << hist2.scoringState.whiteBonusScore << endl;
       out << hist.isGameFinished << " " << hist2.isGameFinished << endl;
       out << (int)hist.winner << " " << (int)hist2.winner << endl;
       out << hist.finalWhiteMinusBlackScore << " " << hist2.finalWhiteMinusBlackScore << endl;
@@ -5538,8 +5538,8 @@ koPOSITIONALscoreAREAtaxALLsui1komi23
     Rules buttonRules = Rules::parseRules("aga-button");
     hist.clear(board,P_BLACK,buttonRules,0);
     BoardHistory fresh(board,P_BLACK,buttonRules,0,BoardHistoryModes(false,false));
-    testAssert(hist.hasButton);
-    testAssert(hist.hasButton == fresh.hasButton);
+    testAssert(hist.scoringState.hasButton);
+    testAssert(hist.scoringState.hasButton == fresh.scoringState.hasButton);
     testAssert(
       BoardHistory::getSituationRulesAndKoHash(board,hist,P_BLACK,0.5) ==
       BoardHistory::getSituationRulesAndKoHash(board,fresh,P_BLACK,0.5)

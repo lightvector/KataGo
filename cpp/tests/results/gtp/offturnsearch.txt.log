@@ -1,0 +1,354 @@
+: Running with following config:
+allowResignation = true
+cudaUseFP16 = false
+cudaUseNHWC = false
+forDeterministicTesting = true
+lagBuffer = 1.0
+logAllGTPCommunication = true
+logFile = tests/results/gtp/offturnsearch.txt.log
+logSearchInfo = true
+logSearchInfoForChosenMove = false
+logTimeStamp = false
+logToStderr = false
+maxPlayouts = 10000
+maxTimePondering = 60.0
+maxVisits = 100
+nnRandSeed = forTesting
+nnRandomize = false
+numSearchThreads = 1
+openclUseFP16 = false
+ponderingEnabled = false
+resignConsecTurns = 3
+resignThreshold = -0.90
+rootSymmetryPruning = false
+rules = tromp-taylor
+searchFactorAfterOnePass = 0.50
+searchFactorAfterTwoPass = 0.25
+searchFactorWhenWinning = 0.40
+searchFactorWhenWinningThreshold = 0.95
+searchRandSeed = forTesting
+trtUseFP16 = false
+
+: GTP Engine starting...
+: KataGo v1.18.2
+: Using TrompTaylor rules initially, unless GTP/GUI overrides this
+: Using 1 CPU thread(s) for search
+: nnRandSeed0 = forTesting
+: After dedups: nnModelFile0 = tests/models/g170-b6c96-s175395328-d26788732.bin.gz useFP16 false
+: Initializing neural net buffer to be size 19 * 19 exactly
+: Cuda backend thread 0: Found GPU NVIDIA RTX A5000 memory 25285623808 compute capability major 8 minor 6
+: Cuda backend thread 0: Model version 8 useFP16 = false useNHWC = false
+: Cuda backend thread 0: Model name: g170-b6c96-s175395328-d26788732 (convnet, 1027911 params)
+: Loaded neural net with nnXLen 19 nnYLen 19
+: Initializing board with boardXSize 19 boardYSize 19
+: Loaded config configs/gtp_example.cfg and/or command-line and query overrides
+: Loaded model tests/models/g170-b6c96-s175395328-d26788732.bin.gz
+: Config override: cudaUseFP16 = false
+: Config override: cudaUseNHWC = false
+: Config override: forDeterministicTesting = true
+: Config override: logDir = 
+: Config override: logFile = tests/results/gtp/offturnsearch.txt.log
+: Config override: logTimeStamp = false
+: Config override: maxPlayouts = 10000
+: Config override: maxVisits = 100
+: Config override: nnRandSeed = forTesting
+: Config override: nnRandomize = false
+: Config override: numSearchThreads = 1
+: Config override: openclUseFP16 = false
+: Config override: rootSymmetryPruning = false
+: Config override: searchRandSeed = forTesting
+: Config override: trtUseFP16 = false
+: Model name: g170-b6c96-s175395328-d26788732
+: GTP ready, beginning main protocol loop
+: Controller: boardsize 9
+: GPU -1 finishing, processed 0 rows 0 batches
+: Cleaned up old neural net and bot
+: nnRandSeed0 = forTesting
+: After dedups: nnModelFile0 = tests/models/g170-b6c96-s175395328-d26788732.bin.gz useFP16 false
+: Initializing neural net buffer to be size 9 * 9 exactly
+: Cuda backend thread 0: Found GPU NVIDIA RTX A5000 memory 25285623808 compute capability major 8 minor 6
+: Cuda backend thread 0: Model version 8 useFP16 = false useNHWC = false
+: Cuda backend thread 0: Model name: g170-b6c96-s175395328-d26788732 (convnet, 1027911 params)
+: Loaded neural net with nnXLen 9 nnYLen 9
+: Initializing board with boardXSize 9 boardYSize 9
+: = 
+: Controller: clear_board
+: = 
+: Controller: kata-set-rules chinese
+: Changed rules to Chinese
+: = 
+: Controller: komi 7
+: = 
+: Controller: play B E5
+: = 
+: Controller: play W C3
+: = 
+: Controller: kata-search w
+: MoveNum: 0 HASH: 6394AEF2C6D1E2F9EF2C0219DC61E13C
+   A B C D E F G H J
+ 9 . . . . . . . . .
+ 8 . . . . . . . . .
+ 7 . . . . . . . . .
+ 6 . . @ . . . . . .
+ 5 . . . . X . . . .
+ 4 . . . . . . . . .
+ 3 . . O . . . . . .
+ 2 . . . . . . . . .
+ 1 . . . . . . . . .
+
+koSIMPLEscoreAREAtaxNONEsui0whbNfpok1komi7
+Time taken: ###
+Root visits: 100
+New playouts: 100
+NN rows: 97
+NN batches: 97
+NN avg batch size: 1
+PV: C6 D6 C7 C5 B5 C4 B4
+Tree:
+: T  98.13c W  93.36c S   4.99c (+12.3 L +10.3) N     100  --  C6 D6 C7 C5 B5 C4 B4
+---White(^)---
+C6  : T  98.72c W  93.87c S   4.70c (+12.1 L +10.1) LCB   96.42c P 19.74% WF  23.1 PSV      34 N      23  --  C6 D6 C7 C5 B5 C4 B4
+F3  : T  98.81c W  94.00c S   4.82c (+12.1 L +10.2) LCB   95.12c P 12.01% WF  15.0 PSV      14 N      15  --  F3 F4 G3 D4 D3
+F4  : T  97.09c W  92.86c S   4.59c (+12.1 L  +9.9) LCB   90.49c P 16.94% WF  12.9 PSV      13 N      13  --  F4 F5 G4 D3
+D6  : T  97.51c W  93.27c S   4.39c (+11.9 L  +9.4) LCB   89.78c P 12.25% WF  11.0 PSV      11 N      11  --  D6 E6 D7 E7
+E3  : T  98.67c W  93.98c S   4.66c (+12.1 L +10.2) LCB   92.42c P  8.54% WF  11.0 PSV      10 N      11  --  E3 F3 F4 E4 G3
+E7  : T  97.08c W  91.92c S   5.75c (+12.8 L +11.1) LCB   84.41c P  7.65% WF   9.0 PSV       6 N       9  --  E7 E3 C6 F7
+F7  : T 100.04c W  94.15c S   6.27c (+13.2 L +11.0) LCB   78.78c P  3.74% WF   6.0 PSV       6 N       6  --  F7 D7 G5
+C5  : T  98.10c W  93.39c S   4.27c (+11.8 L +10.5) LCB   55.19c P  4.19% WF   4.0 PSV       4 N       4  --  C5 D7 F4
+G5  : T  96.32c W  91.72c S   6.60c (+13.5 L +11.1) LCB   77.28c P  4.08% WF   7.0 PSV       2 N       7  --  G5 F3 C5
+
+: = C6
+: Controller: debug_moves
+: = MoveNum: 0 HASH: 6394AEF2C6D1E2F9EF2C0219DC61E13C
+   A B C D E F G H J
+ 9 . . . . . . . . .
+ 8 . . . . . . . . .
+ 7 . . . . . . . . .
+ 6 . . . . . . . . .
+ 5 . . . . X . . . .
+ 4 . . . . . . . . .
+ 3 . . O . . . . . .
+ 2 . . . . . . . . .
+ 1 . . . . . . . . .
+: T  98.13c W  93.36c S   4.99c (+12.3 L +10.3) N     100  --  C6 D6 C7 C5 B5 C4 B4
+---White(^)---
+C6  : T  98.72c W  93.87c S   4.70c (+12.1 L +10.1) LCB   96.42c P 19.74% WF  23.1 PSV      34 N      23  --  C6 D6 C7 C5 B5 C4 B4
+F3  : T  98.81c W  94.00c S   4.82c (+12.1 L +10.2) LCB   95.12c P 12.01% WF  15.0 PSV      14 N      15  --  F3 F4 G3 D4 D3
+F4  : T  97.09c W  92.86c S   4.59c (+12.1 L  +9.9) LCB   90.49c P 16.94% WF  12.9 PSV      13 N      13  --  F4 F5 G4 D3
+D6  : T  97.51c W  93.27c S   4.39c (+11.9 L  +9.4) LCB   89.78c P 12.25% WF  11.0 PSV      11 N      11  --  D6 E6 D7 E7
+E3  : T  98.67c W  93.98c S   4.66c (+12.1 L +10.2) LCB   92.42c P  8.54% WF  11.0 PSV      10 N      11  --  E3 F3 F4 E4 G3
+E7  : T  97.08c W  91.92c S   5.75c (+12.8 L +11.1) LCB   84.41c P  7.65% WF   9.0 PSV       6 N       9  --  E7 E3 C6 F7
+F7  : T 100.04c W  94.15c S   6.27c (+13.2 L +11.0) LCB   78.78c P  3.74% WF   6.0 PSV       6 N       6  --  F7 D7 G5
+C5  : T  98.10c W  93.39c S   4.27c (+11.8 L +10.5) LCB   55.19c P  4.19% WF   4.0 PSV       4 N       4  --  C5 D7 F4
+G5  : T  96.32c W  91.72c S   6.60c (+13.5 L +11.1) LCB   77.28c P  4.08% WF   7.0 PSV       2 N       7  --  G5 F3 C5
+
+: Controller: time_left w 100 0
+: = 
+: Controller: debug_moves
+: = MoveNum: 0 HASH: 6394AEF2C6D1E2F9EF2C0219DC61E13C
+   A B C D E F G H J
+ 9 . . . . . . . . .
+ 8 . . . . . . . . .
+ 7 . . . . . . . . .
+ 6 . . . . . . . . .
+ 5 . . . . X . . . .
+ 4 . . . . . . . . .
+ 3 . . O . . . . . .
+ 2 . . . . . . . . .
+ 1 . . . . . . . . .
+: T  98.13c W  93.36c S   4.99c (+12.3 L +10.3) N     100  --  C6 D6 C7 C5 B5 C4 B4
+---White(^)---
+C6  : T  98.72c W  93.87c S   4.70c (+12.1 L +10.1) LCB   96.42c P 19.74% WF  23.1 PSV      34 N      23  --  C6 D6 C7 C5 B5 C4 B4
+F3  : T  98.81c W  94.00c S   4.82c (+12.1 L +10.2) LCB   95.12c P 12.01% WF  15.0 PSV      14 N      15  --  F3 F4 G3 D4 D3
+F4  : T  97.09c W  92.86c S   4.59c (+12.1 L  +9.9) LCB   90.49c P 16.94% WF  12.9 PSV      13 N      13  --  F4 F5 G4 D3
+D6  : T  97.51c W  93.27c S   4.39c (+11.9 L  +9.4) LCB   89.78c P 12.25% WF  11.0 PSV      11 N      11  --  D6 E6 D7 E7
+E3  : T  98.67c W  93.98c S   4.66c (+12.1 L +10.2) LCB   92.42c P  8.54% WF  11.0 PSV      10 N      11  --  E3 F3 F4 E4 G3
+E7  : T  97.08c W  91.92c S   5.75c (+12.8 L +11.1) LCB   84.41c P  7.65% WF   9.0 PSV       6 N       9  --  E7 E3 C6 F7
+F7  : T 100.04c W  94.15c S   6.27c (+13.2 L +11.0) LCB   78.78c P  3.74% WF   6.0 PSV       6 N       6  --  F7 D7 G5
+C5  : T  98.10c W  93.39c S   4.27c (+11.8 L +10.5) LCB   55.19c P  4.19% WF   4.0 PSV       4 N       4  --  C5 D7 F4
+G5  : T  96.32c W  91.72c S   6.60c (+13.5 L +11.1) LCB   77.28c P  4.08% WF   7.0 PSV       2 N       7  --  G5 F3 C5
+
+: Controller: showboard
+: = MoveNum: 2 HASH: 6394AEF2C6D1E2F9EF2C0219DC61E13C
+   A B C D E F G H J
+ 9 . . . . . . . . .
+ 8 . . . . . . . . .
+ 7 . . . . . . . . .
+ 6 . . . . . . . . .
+ 5 . . . . X1. . . .
+ 4 . . . . . . . . .
+ 3 . . O2. . . . . .
+ 2 . . . . . . . . .
+ 1 . . . . . . . . .
+Next player: Black
+Rules: {"friendlyPassOk":true,"hasButton":false,"ko":"SIMPLE","komi":7.0,"scoring":"AREA","suicide":false,"tax":"NONE","whiteHandicapBonus":"N"}
+B stones captured: 0
+W stones captured: 0
+: Controller: debug_moves
+: = MoveNum: 2 HASH: 6394AEF2C6D1E2F9EF2C0219DC61E13C
+   A B C D E F G H J
+ 9 . . . . . . . . .
+ 8 . . . . . . . . .
+ 7 . . . . . . . . .
+ 6 . . . . . . . . .
+ 5 . . . . X1. . . .
+ 4 . . . . . . . . .
+ 3 . . O2. . . . . .
+ 2 . . . . . . . . .
+ 1 . . . . . . . . .
+
+: Controller: kata-search w
+: MoveNum: 0 HASH: 6394AEF2C6D1E2F9EF2C0219DC61E13C
+   A B C D E F G H J
+ 9 . . . . . . . . .
+ 8 . . . . . . . . .
+ 7 . . . . . . . . .
+ 6 . . @ . . . . . .
+ 5 . . . . X . . . .
+ 4 . . . . . . . . .
+ 3 . . O . . . . . .
+ 2 . . . . . . . . .
+ 1 . . . . . . . . .
+
+koSIMPLEscoreAREAtaxNONEsui0whbNfpok1komi7
+Time taken: ###
+Root visits: 100
+New playouts: 100
+NN rows: 0
+NN batches: 0
+NN avg batch size: -nan
+PV: C6 D6 C7 C5 B5 C4 B4
+Tree:
+: T  98.13c W  93.36c S   4.99c (+12.3 L +10.3) N     100  --  C6 D6 C7 C5 B5 C4 B4
+---White(^)---
+C6  : T  98.72c W  93.87c S   4.70c (+12.1 L +10.1) LCB   96.42c P 19.74% WF  23.1 PSV      34 N      23  --  C6 D6 C7 C5 B5 C4 B4
+F3  : T  98.81c W  94.00c S   4.82c (+12.1 L +10.2) LCB   95.12c P 12.01% WF  15.0 PSV      14 N      15  --  F3 F4 G3 D4 D3
+F4  : T  97.09c W  92.86c S   4.59c (+12.1 L  +9.9) LCB   90.49c P 16.94% WF  12.9 PSV      13 N      13  --  F4 F5 G4 D3
+D6  : T  97.51c W  93.27c S   4.39c (+11.9 L  +9.4) LCB   89.78c P 12.25% WF  11.0 PSV      11 N      11  --  D6 E6 D7 E7
+E3  : T  98.67c W  93.98c S   4.66c (+12.1 L +10.2) LCB   92.42c P  8.54% WF  11.0 PSV      10 N      11  --  E3 F3 F4 E4 G3
+E7  : T  97.08c W  91.92c S   5.75c (+12.8 L +11.1) LCB   84.41c P  7.65% WF   9.0 PSV       6 N       9  --  E7 E3 C6 F7
+F7  : T 100.04c W  94.15c S   6.27c (+13.2 L +11.0) LCB   78.78c P  3.74% WF   6.0 PSV       6 N       6  --  F7 D7 G5
+C5  : T  98.10c W  93.39c S   4.27c (+11.8 L +10.5) LCB   55.19c P  4.19% WF   4.0 PSV       4 N       4  --  C5 D7 F4
+G5  : T  96.32c W  91.72c S   6.60c (+13.5 L +11.1) LCB   77.28c P  4.08% WF   7.0 PSV       2 N       7  --  G5 F3 C5
+
+: = C6
+: Controller: genmove w
+: MoveNum: 0 HASH: 6394AEF2C6D1E2F9EF2C0219DC61E13C
+   A B C D E F G H J
+ 9 . . . . . . . . .
+ 8 . . . . . . . . .
+ 7 . . . . . . . . .
+ 6 . . . . . . . . .
+ 5 . . . . X . . . .
+ 4 . . . . . @ . . .
+ 3 . . O . . . . . .
+ 2 . . . . . . . . .
+ 1 . . . . . . . . .
+
+koSIMPLEscoreAREAtaxNONEsui0whbNfpok1komi7
+Time taken: ###
+Root visits: 100
+New playouts: 0
+NN rows: 0
+NN batches: 0
+NN avg batch size: -nan
+PV: C6 D6 C7 C5 B5 C4 B4
+Tree:
+: T  99.25c W  93.36c S   6.18c (+12.3 L +10.3) N     100  --  C6 D6 C7 C5 B5 C4 B4
+---White(^)---
+C6  : T  99.84c W  93.85c S   5.87c (+12.0 L +10.1) LCB   97.51c P 19.74% WF  23.1 PSV      33 N      23  --  C6 D6 C7 C5 B5 C4 B4
+F3  : T 100.05c W  94.00c S   6.05c (+12.1 L +10.2) LCB   96.37c P 12.01% WF  15.1 PSV      15 N      15  --  F3 F4 G3 D4 D3
+F4  : T  98.27c W  92.86c S   5.75c (+12.1 L  +9.9) LCB   91.70c P 16.94% WF  12.9 PSV      13 N      13  --  F4 F5 G4 D3
+D6  : T  98.72c W  93.27c S   5.58c (+11.9 L  +9.4) LCB   91.04c P 12.25% WF  11.0 PSV      11 N      11  --  D6 E6 D7 E7
+E3  : T  99.89c W  93.98c S   5.87c (+12.1 L +10.2) LCB   93.66c P  8.54% WF  11.0 PSV      10 N      11  --  E3 F3 F4 E4 G3
+E7  : T  98.28c W  91.92c S   6.94c (+12.8 L +11.1) LCB   85.70c P  7.65% WF   9.0 PSV       6 N       9  --  E7 E3 C6 F7
+F7  : T 100.81c W  94.15c S   7.46c (+13.2 L +11.0) LCB   78.88c P  3.74% WF   6.0 PSV       6 N       6  --  F7 D7 G5
+C5  : T  98.56c W  93.39c S   5.51c (+11.8 L +10.5) LCB   55.71c P  4.19% WF   4.0 PSV       3 N       4  --  C5 D7 F4
+G5  : T  97.48c W  91.72c S   7.74c (+13.5 L +11.1) LCB   78.51c P  4.08% WF   7.0 PSV       2 N       7  --  G5 F3 C5
+
+: = F4
+: Controller: showboard
+: = MoveNum: 1 HASH: BB4EB579A2C8C18C629087E19C2B92A1
+   A B C D E F G H J
+ 9 . . . . . . . . .
+ 8 . . . . . . . . .
+ 7 . . . . . . . . .
+ 6 . . . . . . . . .
+ 5 . . . . X . . . .
+ 4 . . . . . O1. . .
+ 3 . . O . . . . . .
+ 2 . . . . . . . . .
+ 1 . . . . . . . . .
+Next player: Black
+Rules: {"friendlyPassOk":true,"hasButton":false,"ko":"SIMPLE","komi":7.0,"scoring":"AREA","suicide":false,"tax":"NONE","whiteHandicapBonus":"N"}
+B stones captured: 0
+W stones captured: 0
+: Controller: kata-search w
+: MoveNum: 0 HASH: BB4EB579A2C8C18C629087E19C2B92A1
+   A B C D E F G H J
+ 9 . . . . . . . . .
+ 8 . . . . . . . . .
+ 7 . . . . . . . . .
+ 6 . . . . . . @ . .
+ 5 . . . . X . . . .
+ 4 . . . . . O . . .
+ 3 . . O . . . . . .
+ 2 . . . . . . . . .
+ 1 . . . . . . . . .
+
+koSIMPLEscoreAREAtaxNONEsui0whbNfpok1komi7
+Time taken: ###
+Root visits: 100
+New playouts: 100
+NN rows: 100
+NN batches: 100
+NN avg batch size: 1
+PV: G6 E4 F3 E3 C5 D7 C7
+Tree:
+: T 107.33c W  99.69c S   8.26c (+30.8 L +22.8) N     100  --  G6 E4 F3 E3 C5 D7 C7
+---White(^)---
+G6  : T 109.44c W  99.64c S   9.85c (+32.0 L +23.3) LCB  105.39c P 20.57% WF  46.5 PSV     104 N      46  --  G6 E4 F3 E3 C5 D7 C7
+F5  : T 106.47c W  99.72c S   7.73c (+30.4 L +22.6) LCB  100.97c P 46.02% WF  42.8 PSV      43 N      43  --  F5 F6 E6 E7 D6 D7 G6
+E4  : T 100.27c W  99.76c S   1.77c (+26.1 L +20.8) LCB   91.83c P 24.82% WF   9.7 PSV      10 N      10  --  E4 F5 G5 G6 H6
+
+: = G6
+: Controller: play B G7
+: = 
+: Controller: showboard
+: = MoveNum: 2 HASH: 453D464FBF4F4B21BDA2AB09A4F5D8D3
+   A B C D E F G H J
+ 9 . . . . . . . . .
+ 8 . . . . . . . . .
+ 7 . . . . . . X2. .
+ 6 . . . . . . . . .
+ 5 . . . . X . . . .
+ 4 . . . . . O1. . .
+ 3 . . O . . . . . .
+ 2 . . . . . . . . .
+ 1 . . . . . . . . .
+Next player: White
+Rules: {"friendlyPassOk":true,"hasButton":false,"ko":"SIMPLE","komi":7.0,"scoring":"AREA","suicide":false,"tax":"NONE","whiteHandicapBonus":"N"}
+B stones captured: 0
+W stones captured: 0
+: Controller: printsgf
+: = (;FF[4]GM[1]SZ[9]PB[]PW[]HA[0]KM[7]RU[Chinese];B[ee];W[cg];W[ff];B[gc])
+: Controller: undo
+: = 
+: Controller: showboard
+: = MoveNum: 1 HASH: BB4EB579A2C8C18C629087E19C2B92A1
+   A B C D E F G H J
+ 9 . . . . . . . . .
+ 8 . . . . . . . . .
+ 7 . . . . . . . . .
+ 6 . . . . . . . . .
+ 5 . . . . X . . . .
+ 4 . . . . . O1. . .
+ 3 . . O . . . . . .
+ 2 . . . . . . . . .
+ 1 . . . . . . . . .
+Next player: Black
+Rules: {"friendlyPassOk":true,"hasButton":false,"ko":"SIMPLE","komi":7.0,"scoring":"AREA","suicide":false,"tax":"NONE","whiteHandicapBonus":"N"}
+B stones captured: 0
+W stones captured: 0
+: GPU -1 finishing, processed 197 rows 197 batches
+: All cleaned up, quitting

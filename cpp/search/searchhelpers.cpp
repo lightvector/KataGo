@@ -407,7 +407,7 @@ double Search::getEndingWhiteScoreBonus(const SearchNode& parent, Loc moveLoc) c
         }
       }
     }
-    if(moveLoc == Board::PASS_LOC && rootHistory.hasButton) {
+    if(moveLoc == Board::PASS_LOC && rootHistory.scoringState.hasButton) {
       extraRootPoints -= searchParams.rootEndingBonusPoints * 0.5;
     }
   }

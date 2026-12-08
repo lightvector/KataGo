@@ -826,7 +826,7 @@ o.xoo.x
             string actualNCHW = run(false);
             expect(name,actualNHWC,actualNCHW);
             cout << "Rules: " << hist.rules << endl;
-            cout << "Komi and Bonus: " << hist.rules.komi << " " << hist.whiteBonusScore << endl;
+            cout << "Komi and Bonus: " << hist.rules.komi << " " << hist.scoringState.whiteBonusScore << endl;
             cout << "Encore phase: " << hist.encorePhase << endl;
             for(int i = 0; i<hist.moveHistory.size(); i++)
               cout << Location::toString(hist.moveHistory[i].loc,board) << " ";
@@ -1641,7 +1641,7 @@ o.xoo.x
         string actualNCHW = run(false);
         expect(name,actualNHWC,actualNCHW);
         cout << "Rules: " << hist.rules << endl;
-        cout << "Komi and Bonus: " << hist.rules.komi << " " << hist.whiteBonusScore << endl;
+        cout << "Komi and Bonus: " << hist.rules.komi << " " << hist.scoringState.whiteBonusScore << endl;
         cout << "Encore phase: " << hist.encorePhase << endl;
         for(int i = 0; i<hist.moveHistory.size(); i++)
           cout << Location::toString(hist.moveHistory[i].loc,board) << " ";

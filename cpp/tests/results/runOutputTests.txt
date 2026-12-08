@@ -25906,6 +25906,7 @@ tests/data/cleanuppassforko.sgf
 tests/data/cleanuptwoko.sgf
 tests/data/cleanuptwokooutofturn.sgf
 tests/data/cornermoves.sgf
+tests/data/firstmoveoutofturn.sgf
 tests/data/foxlike.sgf
 tests/data/handicapasmoves.sgf
 tests/data/humanslbigdiff.sgf

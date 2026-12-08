@@ -2034,8 +2034,9 @@ xo.o.
       Move(loc(6,2),P_WHITE), Move(loc(6,6),P_BLACK), Move(loc(3,5),P_BLACK), Move(Board::PASS_LOC,P_WHITE), Move(loc(2,2),P_BLACK)
     };
     vector<Loc> passForKoLocs = {Board::NULL_LOC, Board::NULL_LOC, Board::NULL_LOC, loc(3,4), Board::NULL_LOC};
-    //Only the rules and the result come from endHist.
+    //Only the rules, the result and how handicap is counted come from endHist.
     BoardHistory endHist(board,P_BLACK,Rules::parseRules("japanese"),0,BoardHistoryModes());
+    endHist.setAssumeMultipleStartingBlackMovesAreHandicap(true);
 
     ostringstream sgfOut;
     WriteSgf::writeSgfForMoves(sgfOut,"","",endHist,board,P_BLACK,1,moves,passForKoLocs,false,std::numeric_limits<double>::quiet_NaN());
@@ -2067,6 +2068,14 @@ xo.o.
     testAssert(handicapSgfOut.str().find("PL[") == string::npos);
     testAssert(handicapSgfOut.str().find("TR[") == string::npos);
     testAssert(handicapSgfOut.str().find("beganInEncorePhase") == string::npos);
+
+    //If endHist does not count black's opening moves as handicap, neither does the sgf.
+    endHist.setAssumeMultipleStartingBlackMovesAreHandicap(false);
+    ostringstream noHandicapSgfOut;
+    WriteSgf::writeSgfForMoves(
+      noHandicapSgfOut,"","",endHist,emptyBoard,P_BLACK,0,handicapMoves,noPassForKoLocs,false,std::numeric_limits<double>::quiet_NaN()
+    );
+    testAssert(noHandicapSgfOut.str().find("HA[0]") != string::npos);
     cout << "Sgf writing a game from its moves tests passed" << endl;
   }
 

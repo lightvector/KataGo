@@ -1118,7 +1118,7 @@ Loc PlayUtils::maybeCleanupBeforePass(
     cleanupBeforePass == enabled_t::True ? true :
     cleanupBeforePass == enabled_t::False ? false :
     (rules.friendlyPassOk == false && rules.scoringRule == Rules::SCORING_AREA);
-  if(doCleanupBeforePass && moveLoc == Board::PASS_LOC && hist.isFinalPhase() && !hist.hasButton) {
+  if(doCleanupBeforePass && moveLoc == Board::PASS_LOC && hist.isFinalPhase() && !hist.scoringState.hasButton) {
     const Board& board = bot->getRootBoard();
     const Color* safeArea = bot->getSearch()->rootSafeArea;
     testAssert(safeArea != NULL);
@@ -1165,7 +1165,7 @@ Loc PlayUtils::maybeFriendlyPass(
       moveLoc != Board::PASS_LOC &&
       rules.scoringRule == Rules::SCORING_AREA &&
       hist.isFinalPhase() &&
-      !hist.hasButton &&
+      !hist.scoringState.hasButton &&
       hist.passWouldEndPhase(board,pla) &&
       hist.moveHistory.size() > 0 &&
       hist.moveHistory[hist.moveHistory.size()-1].pla == getOpp(pla) &&

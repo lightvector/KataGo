@@ -39,6 +39,42 @@ struct BoardHistoryModes {
 //A data structure enabling checking of move legality, including optionally superko,
 //and implements scoring and support for various rulesets (see rules.h)
 struct BoardHistory {
+  //Game state that scoring depends on, apart from the board, the ko state and the cleanup phase, and that moves change.
+  //BoardHistory keeps one as of the start of its history and one as of now. clear() computes it from the board for a
+  //new game, and restartWithPlayerToMove carries the current one over unchanged since the game continues.
+  struct ScoringState {
+    //Points added to komi for white from play: under territory scoring, a point per stone played in the main phase
+    //and first cleanup phase, starting from the stones and captures on the initial board, and the half point for
+    //taking the button.
+    float whiteBonusScore;
+    //Is there a button to take?
+    bool hasButton;
+    //Under territory scoring, the board as of the start of the second cleanup phase, else empty.
+    Color secondEncoreStartColors[Board::MAX_ARR_SIZE];
+
+    //Handicap counting. Black stones on the board the game was set up on are handicap stones, unless it also has
+    //white stones. If assumeMultipleStartingBlackMovesAreHandicap, so are black's non-pass moves before white's first
+    //non-pass move, ignoring single white passes in between, since handicap is often given by black moving several
+    //times in a row. If white moves twice in a row before black answers white's first non-pass move, the position
+    //is presumably being set up by hand and black's opening moves are not handicap.
+    enum HandicapStage : uint8_t {
+      HANDICAP_OPENING,
+      HANDICAP_AFTER_WHITE_PASS,
+      HANDICAP_AFTER_WHITE_MOVE,
+      HANDICAP_FINAL
+    };
+    int setupBlackStones;
+    int openingBlackMoves;
+    HandicapStage handicapStage;
+
+    //The state for an empty board with no button and no moves.
+    ScoringState();
+
+    //True once no further move can change the handicap count.
+    bool handicapCountIsFinal() const;
+    void updateHandicapCountAfterMove(Loc moveLoc, Player movePla);
+  };
+
   Rules rules;
 
   //Chronological history of moves
@@ -61,14 +97,11 @@ struct BoardHistory {
   //The "turn number" as of the initial board. Does not affect any rules, but possibly uses may
   //care about this number, for cases where we set up a position from midgame.
   int64_t initialTurnNumber;
+  //The scoring state as of the start of the history, before moveHistory.
+  ScoringState initialScoringState;
   //How we count handicap at the start of the game. Set manually by some close-to-user-level apps or subcommands
   bool assumeMultipleStartingBlackMovesAreHandicap;
-  //True once enough moves have been made that further moves cannot change the handicap count.
-  bool handicapBonusIsFinal;
   int overrideNumHandicapStones;
-  //How many black stones on initialBoard come from black's opening moves made before restartWithPlayerToMove
-  //restarted this history, rather than from setup stones. Handicap counting treats them as the moves they were.
-  int numOpeningBlackMovesOnInitialBoard;
 
   //Modes controlling how derived computations are performed (see BoardHistoryModes).
   //Deliberately preserved by clear() - these are modes applying to the whole session of usage of
@@ -112,18 +145,10 @@ struct BoardHistory {
   STRUCT_NAMED_TRIPLE(Hash128,posHashBeforeMove,Loc,moveLoc,Player,movePla,EncoreKoCapture);
   std::vector<EncoreKoCapture> koCapturesInEncore;
 
-  //State of the grid as of the start of encore phase 2 for territory scoring
-  Color secondEncoreStartColors[Board::MAX_ARR_SIZE];
-
-  //Amount that should be added to komi
-  float whiteBonusScore;
+  //The scoring state as of now.
+  ScoringState scoringState;
+  //Amount that should be added to komi for handicap, from computeWhiteHandicapBonus.
   float whiteHandicapBonusScore;
-  //Is there a button to take?
-  bool hasButton;
-  //whiteBonusScore and hasButton at the start of this history, for copyToInitial. Usually what clear() computes from
-  //initialBoard, but restartWithPlayerToMove keeps the values from before the restart.
-  float initialWhiteBonusScore;
-  bool initialHasButton;
 
   //Is the game been prolonged to stay in a given phase without proceeding to the next?
   bool isPastNormalPhaseEnd;
@@ -161,10 +186,8 @@ struct BoardHistory {
   //Restarts the history at the current position with pla to move. pla must not be the player to move, as for
   //consecutive moves by the same player. Like clear(), this removes the move history and with it ko recapture blocks,
   //superko history and consecutive passes. Unlike clear(), the game otherwise continues: it keeps the rules, the
-  //cleanup phase and the board at the start of the second one, the turn number, the bonus points from moves and the
-  //button, and assumeMultipleStartingBlackMovesAreHandicap. The handicap count stays what computeNumHandicapStones
-  //would give for one history with all the moves. Also clears the simple ko location on board, since that ko ban
-  //was for the other player.
+  //cleanup phase, the turn number, the scoring state, and the handicap settings. Also clears the simple ko location
+  //on board, since that ko ban was for the other player.
   void restartWithPlayerToMove(Board& board, Player pla);
   //Set only the komi field of the rules, does not clear history, does recompute game score if game is over.
   void setKomi(float newKomi);
@@ -182,7 +205,7 @@ struct BoardHistory {
   //for all pass-alive area computations, taking modes.alwaysComputePassAliveUnderSuicideRules into account.
   bool suicideLegalForPassAlive() const;
 
-  //Returns a copy of this board history rewound to the initial board, pla, etc, with other fields
+  //Returns a copy of this board history rewound to the initial board, pla, scoring state, etc, with other fields
   //(such as setInitialTurnNumber, setAssumeMultipleStartingBlackMovesAreHandicap) set identically.
   BoardHistory copyToInitial() const;
 

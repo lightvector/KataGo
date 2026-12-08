@@ -10,3 +10,6 @@ Changed rules to Japanese
 Initializing board with boardXSize 9 boardYSize 13
 Changed rules to Chinese
 Changed rules to koSIMPLEscoreAREAtaxSEKIsui0whbNfpok1
+Initializing board with boardXSize 9 boardYSize 9
+Changing rules to {"friendlyPassOk":true,"hasButton":false,"ko":"SIMPLE","scoring":"AREA","suicide":false,"tax":"NONE","whiteHandicapBonus":"N"}
+Changing komi to 7

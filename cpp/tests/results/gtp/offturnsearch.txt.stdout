@@ -1,0 +1,153 @@
+= 
+
+= 
+
+= 
+
+= 
+
+= 
+
+= 
+
+= C6
+
+= MoveNum: 0 HASH: 6394AEF2C6D1E2F9EF2C0219DC61E13C
+   A B C D E F G H J
+ 9 . . . . . . . . .
+ 8 . . . . . . . . .
+ 7 . . . . . . . . .
+ 6 . . . . . . . . .
+ 5 . . . . X . . . .
+ 4 . . . . . . . . .
+ 3 . . O . . . . . .
+ 2 . . . . . . . . .
+ 1 . . . . . . . . .
+: T  98.13c W  93.36c S   4.99c (+12.3 L +10.3) N     100  --  C6 D6 C7 C5 B5 C4 B4
+---White(^)---
+C6  : T  98.72c W  93.87c S   4.70c (+12.1 L +10.1) LCB   96.42c P 19.74% WF  23.1 PSV      34 N      23  --  C6 D6 C7 C5 B5 C4 B4
+F3  : T  98.81c W  94.00c S   4.82c (+12.1 L +10.2) LCB   95.12c P 12.01% WF  15.0 PSV      14 N      15  --  F3 F4 G3 D4 D3
+F4  : T  97.09c W  92.86c S   4.59c (+12.1 L  +9.9) LCB   90.49c P 16.94% WF  12.9 PSV      13 N      13  --  F4 F5 G4 D3
+D6  : T  97.51c W  93.27c S   4.39c (+11.9 L  +9.4) LCB   89.78c P 12.25% WF  11.0 PSV      11 N      11  --  D6 E6 D7 E7
+E3  : T  98.67c W  93.98c S   4.66c (+12.1 L +10.2) LCB   92.42c P  8.54% WF  11.0 PSV      10 N      11  --  E3 F3 F4 E4 G3
+E7  : T  97.08c W  91.92c S   5.75c (+12.8 L +11.1) LCB   84.41c P  7.65% WF   9.0 PSV       6 N       9  --  E7 E3 C6 F7
+F7  : T 100.04c W  94.15c S   6.27c (+13.2 L +11.0) LCB   78.78c P  3.74% WF   6.0 PSV       6 N       6  --  F7 D7 G5
+C5  : T  98.10c W  93.39c S   4.27c (+11.8 L +10.5) LCB   55.19c P  4.19% WF   4.0 PSV       4 N       4  --  C5 D7 F4
+G5  : T  96.32c W  91.72c S   6.60c (+13.5 L +11.1) LCB   77.28c P  4.08% WF   7.0 PSV       2 N       7  --  G5 F3 C5
+
+
+= 
+
+= MoveNum: 0 HASH: 6394AEF2C6D1E2F9EF2C0219DC61E13C
+   A B C D E F G H J
+ 9 . . . . . . . . .
+ 8 . . . . . . . . .
+ 7 . . . . . . . . .
+ 6 . . . . . . . . .
+ 5 . . . . X . . . .
+ 4 . . . . . . . . .
+ 3 . . O . . . . . .
+ 2 . . . . . . . . .
+ 1 . . . . . . . . .
+: T  98.13c W  93.36c S   4.99c (+12.3 L +10.3) N     100  --  C6 D6 C7 C5 B5 C4 B4
+---White(^)---
+C6  : T  98.72c W  93.87c S   4.70c (+12.1 L +10.1) LCB   96.42c P 19.74% WF  23.1 PSV      34 N      23  --  C6 D6 C7 C5 B5 C4 B4
+F3  : T  98.81c W  94.00c S   4.82c (+12.1 L +10.2) LCB   95.12c P 12.01% WF  15.0 PSV      14 N      15  --  F3 F4 G3 D4 D3
+F4  : T  97.09c W  92.86c S   4.59c (+12.1 L  +9.9) LCB   90.49c P 16.94% WF  12.9 PSV      13 N      13  --  F4 F5 G4 D3
+D6  : T  97.51c W  93.27c S   4.39c (+11.9 L  +9.4) LCB   89.78c P 12.25% WF  11.0 PSV      11 N      11  --  D6 E6 D7 E7
+E3  : T  98.67c W  93.98c S   4.66c (+12.1 L +10.2) LCB   92.42c P  8.54% WF  11.0 PSV      10 N      11  --  E3 F3 F4 E4 G3
+E7  : T  97.08c W  91.92c S   5.75c (+12.8 L +11.1) LCB   84.41c P  7.65% WF   9.0 PSV       6 N       9  --  E7 E3 C6 F7
+F7  : T 100.04c W  94.15c S   6.27c (+13.2 L +11.0) LCB   78.78c P  3.74% WF   6.0 PSV       6 N       6  --  F7 D7 G5
+C5  : T  98.10c W  93.39c S   4.27c (+11.8 L +10.5) LCB   55.19c P  4.19% WF   4.0 PSV       4 N       4  --  C5 D7 F4
+G5  : T  96.32c W  91.72c S   6.60c (+13.5 L +11.1) LCB   77.28c P  4.08% WF   7.0 PSV       2 N       7  --  G5 F3 C5
+
+
+= MoveNum: 2 HASH: 6394AEF2C6D1E2F9EF2C0219DC61E13C
+   A B C D E F G H J
+ 9 . . . . . . . . .
+ 8 . . . . . . . . .
+ 7 . . . . . . . . .
+ 6 . . . . . . . . .
+ 5 . . . . X1. . . .
+ 4 . . . . . . . . .
+ 3 . . O2. . . . . .
+ 2 . . . . . . . . .
+ 1 . . . . . . . . .
+Next player: Black
+Rules: {"friendlyPassOk":true,"hasButton":false,"ko":"SIMPLE","komi":7.0,"scoring":"AREA","suicide":false,"tax":"NONE","whiteHandicapBonus":"N"}
+B stones captured: 0
+W stones captured: 0
+
+= MoveNum: 2 HASH: 6394AEF2C6D1E2F9EF2C0219DC61E13C
+   A B C D E F G H J
+ 9 . . . . . . . . .
+ 8 . . . . . . . . .
+ 7 . . . . . . . . .
+ 6 . . . . . . . . .
+ 5 . . . . X1. . . .
+ 4 . . . . . . . . .
+ 3 . . O2. . . . . .
+ 2 . . . . . . . . .
+ 1 . . . . . . . . .
+
+
+= C6
+
+= F4
+
+= MoveNum: 1 HASH: BB4EB579A2C8C18C629087E19C2B92A1
+   A B C D E F G H J
+ 9 . . . . . . . . .
+ 8 . . . . . . . . .
+ 7 . . . . . . . . .
+ 6 . . . . . . . . .
+ 5 . . . . X . . . .
+ 4 . . . . . O1. . .
+ 3 . . O . . . . . .
+ 2 . . . . . . . . .
+ 1 . . . . . . . . .
+Next player: Black
+Rules: {"friendlyPassOk":true,"hasButton":false,"ko":"SIMPLE","komi":7.0,"scoring":"AREA","suicide":false,"tax":"NONE","whiteHandicapBonus":"N"}
+B stones captured: 0
+W stones captured: 0
+
+= G6
+
+= 
+
+= MoveNum: 2 HASH: 453D464FBF4F4B21BDA2AB09A4F5D8D3
+   A B C D E F G H J
+ 9 . . . . . . . . .
+ 8 . . . . . . . . .
+ 7 . . . . . . X2. .
+ 6 . . . . . . . . .
+ 5 . . . . X . . . .
+ 4 . . . . . O1. . .
+ 3 . . O . . . . . .
+ 2 . . . . . . . . .
+ 1 . . . . . . . . .
+Next player: White
+Rules: {"friendlyPassOk":true,"hasButton":false,"ko":"SIMPLE","komi":7.0,"scoring":"AREA","suicide":false,"tax":"NONE","whiteHandicapBonus":"N"}
+B stones captured: 0
+W stones captured: 0
+
+= (;FF[4]GM[1]SZ[9]PB[]PW[]HA[0]KM[7]RU[Chinese];B[ee];W[cg];W[ff];B[gc])
+
+= 
+
+= MoveNum: 1 HASH: BB4EB579A2C8C18C629087E19C2B92A1
+   A B C D E F G H J
+ 9 . . . . . . . . .
+ 8 . . . . . . . . .
+ 7 . . . . . . . . .
+ 6 . . . . . . . . .
+ 5 . . . . X . . . .
+ 4 . . . . . O1. . .
+ 3 . . O . . . . . .
+ 2 . . . . . . . . .
+ 1 . . . . . . . . .
+Next player: Black
+Rules: {"friendlyPassOk":true,"hasButton":false,"ko":"SIMPLE","komi":7.0,"scoring":"AREA","suicide":false,"tax":"NONE","whiteHandicapBonus":"N"}
+B stones captured: 0
+W stones captured: 0
+
