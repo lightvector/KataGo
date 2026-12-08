@@ -48,6 +48,7 @@ namespace MainCmds {
   int booktoposes(const std::vector<std::string>& args);
   int comparebooks(const std::vector<std::string>& args);
   int findbookbottlenecks(const std::vector<std::string>& args);
+  int mergebookreeval(const std::vector<std::string>& args);
   int writetrainingdata(const std::vector<std::string>& args);
 
   int trystartposes(const std::vector<std::string>& args);

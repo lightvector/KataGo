@@ -446,6 +446,20 @@ bool ConstSymBookNode::isMoveInBook(Loc move) const {
   return false;
 }
 
+bool SymBookNode::setRawPolicyOfMoveInBook(Loc move, double rawPolicy) {
+  assert(node != nullptr);
+  for(int symmetry: node->symmetries) {
+    // Same composition as in isMoveInBook.
+    symmetry = SymmetryHelpers::compose(invSymmetryOfNode, symmetry);
+    auto iter = node->moves.find(SymmetryHelpers::getSymLoc(move, node->book->initialBoard, symmetry));
+    if(iter != node->moves.end()) {
+      iter->second.rawPolicy = rawPolicy;
+      return true;
+    }
+  }
+  return false;
+}
+
 int SymBookNode::numUniqueMovesInBook() const {
   return ConstSymBookNode(*this).numUniqueMovesInBook();
 }

@@ -9,8 +9,16 @@
 
 #include "../core/global.h"
 #include "../core/os.h"
+#include "../core/rand.h"
 #include "../core/sha2.h"
 #include "../core/test.h"
+
+#ifdef OS_IS_WINDOWS
+#include <io.h>
+#else
+#include <fcntl.h>
+#include <unistd.h>
+#endif
 
 namespace gfs = ghc::filesystem;
 
@@ -127,6 +135,38 @@ void FileUtils::rename(const std::string& src, const std::string& dst) {
   catch(const gfs::filesystem_error& e) {
     throw IOError("Could not rename " + src + " to " + dst + " error was: " + e.what());
   }
+}
+
+void FileUtils::writeFileAtomically(const std::string& filename, const std::string& contents) {
+  // A unique temporary name, so that concurrent writers of the same destination cannot clobber each other's
+  // temporary file.
+  Rand rand;
+  const string tmpFile = filename + ".tmp" + Global::uint64ToHexString(rand.nextUInt64());
+  FILE* file = NULL;
+  open(file, tmpFile, "wb");
+  bool ok = fwrite(contents.data(), 1, contents.size(), file) == contents.size() && fflush(file) == 0;
+#ifdef OS_IS_WINDOWS
+  ok = ok && _commit(_fileno(file)) == 0;
+#else
+  ok = ok && fsync(fileno(file)) == 0;
+#endif
+  ok = (fclose(file) == 0) && ok;
+  if(!ok) {
+    tryRemoveFile(tmpFile);
+    throw IOError("Could not write and flush " + tmpFile);
+  }
+  rename(tmpFile, filename);
+#ifndef OS_IS_WINDOWS
+  // Also flush the directory, so that the rename itself survives a crash. Best effort, since not every
+  // filesystem supports this.
+  gfs::path dirPath = gfs::u8path(filename).parent_path();
+  const string dir = dirPath.empty() ? string(".") : dirPath.u8string();
+  int fd = ::open(dir.c_str(), O_RDONLY);
+  if(fd >= 0) {
+    fsync(fd);
+    ::close(fd);
+  }
+#endif
 }
 
 void FileUtils::loadFileIntoString(const string& filename, const string& expectedSha256, string& str) {

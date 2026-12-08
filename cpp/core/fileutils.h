@@ -39,6 +39,11 @@ namespace FileUtils {
   bool tryRename(const std::string& src, const std::string& dst);
   void rename(const std::string& src, const std::string& dst);
 
+  // Replace the file with the given contents so that a crash or power loss leaves either the old file or the
+  // complete new one, never a partial file: writes a uniquely named temporary file in the same directory, flushes
+  // it to disk, and renames it over the destination. Raises an exception on failure.
+  void writeFileAtomically(const std::string& filename, const std::string& contents);
+
   // Read entire file whole
   std::string readFile(const char* filename);
   std::string readFile(const std::string& filename);

@@ -44,6 +44,149 @@ static double getMaxPolicy(float policyProbs[NNPos::MAX_NN_POLICY_SIZE]) {
   return maxPolicy;
 }
 
+// The book parameters that a preexisting book must share with the config, as (name, (config value, book value)).
+static std::vector<std::pair<string,std::pair<double,double>>> compareBookParams(const BookParams& c, const BookParams& b) {
+  return {
+    {"errorFactor", {c.errorFactor, b.errorFactor}},
+    {"costPerMove", {c.costPerMove, b.costPerMove}},
+    {"costPerUCBWinLossLoss", {c.costPerUCBWinLossLoss, b.costPerUCBWinLossLoss}},
+    {"costPerUCBWinLossLossPow3", {c.costPerUCBWinLossLossPow3, b.costPerUCBWinLossLossPow3}},
+    {"costPerUCBWinLossLossPow7", {c.costPerUCBWinLossLossPow7, b.costPerUCBWinLossLossPow7}},
+    {"costPerUCBScoreLoss", {c.costPerUCBScoreLoss, b.costPerUCBScoreLoss}},
+    {"costPerLogPolicy", {c.costPerLogPolicy, b.costPerLogPolicy}},
+    {"costPerMovesExpanded", {c.costPerMovesExpanded, b.costPerMovesExpanded}},
+    {"costPerSquaredMovesExpanded", {c.costPerSquaredMovesExpanded, b.costPerSquaredMovesExpanded}},
+    {"costWhenPassFavored", {c.costWhenPassFavored, b.costWhenPassFavored}},
+    {"bonusPerWinLossError", {c.bonusPerWinLossError, b.bonusPerWinLossError}},
+    {"bonusPerScoreError", {c.bonusPerScoreError, b.bonusPerScoreError}},
+    {"bonusPerSharpScoreDiscrepancy", {c.bonusPerSharpScoreDiscrepancy, b.bonusPerSharpScoreDiscrepancy}},
+    {"bonusPerExcessUnexpandedPolicy", {c.bonusPerExcessUnexpandedPolicy, b.bonusPerExcessUnexpandedPolicy}},
+    {"bonusPerUnexpandedBestWinLoss", {c.bonusPerUnexpandedBestWinLoss, b.bonusPerUnexpandedBestWinLoss}},
+    {"bonusForWLPV1", {c.bonusForWLPV1, b.bonusForWLPV1}},
+    {"bonusForWLPV2", {c.bonusForWLPV2, b.bonusForWLPV2}},
+    {"bonusForWLPVFinalProp", {c.bonusForWLPVFinalProp, b.bonusForWLPVFinalProp}},
+    {"bonusForBiggestWLCost", {c.bonusForBiggestWLCost, b.bonusForBiggestWLCost}},
+    {"bonusBehindInVisitsScale", {c.bonusBehindInVisitsScale, b.bonusBehindInVisitsScale}},
+    {"scoreLossCap", {c.scoreLossCap, b.scoreLossCap}},
+    {"earlyBookCostReductionFactor", {c.earlyBookCostReductionFactor, b.earlyBookCostReductionFactor}},
+    {"earlyBookCostReductionLambda", {c.earlyBookCostReductionLambda, b.earlyBookCostReductionLambda}},
+    {"utilityPerScore", {c.utilityPerScore, b.utilityPerScore}},
+    {"policyBoostSoftUtilityScale", {c.policyBoostSoftUtilityScale, b.policyBoostSoftUtilityScale}},
+    {"utilityPerPolicyForSorting", {c.utilityPerPolicyForSorting, b.utilityPerPolicyForSorting}},
+    {"adjustedVisitsWLScale", {c.adjustedVisitsWLScale, b.adjustedVisitsWLScale}},
+    {"maxVisitsForReExpansion", {c.maxVisitsForReExpansion, b.maxVisitsForReExpansion}},
+    {"visitsScale", {c.visitsScale, b.visitsScale}},
+    {"visitsScaleLeaves", {c.visitsScaleLeaves, b.visitsScaleLeaves}},
+    {"sharpScoreOutlierCap", {c.sharpScoreOutlierCap, b.sharpScoreOutlierCap}},
+  };
+}
+
+static std::map<string,string> parseKeyValLines(const string& s) {
+  std::map<string,string> ret;
+  for(const string& line: Global::split(s, '\n')) {
+    size_t pos = line.find(" = ");
+    if(pos != string::npos)
+      ret[line.substr(0,pos)] = line.substr(pos+3);
+  }
+  return ret;
+}
+
+// Log every config key that differs between this run's config and the config saved next to the book, other than
+// the book cost parameters and settings that only affect hardware, logging or how many nodes run at once.
+static void logConfigDifferencesFromBookCfg(ConfigParser& cfg, const string& bookCfgFile, Logger& logger) {
+  if(!FileUtils::exists(bookCfgFile)) {
+    logger.write("No " + bookCfgFile + " to compare the search settings against");
+    return;
+  }
+  std::map<string,string> runKvs = parseKeyValLines(cfg.getAllKeyVals());
+  std::map<string,string> bookKvs;
+  try {
+    ConfigParser bookCfg(bookCfgFile);
+    bookKvs = parseKeyValLines(bookCfg.getAllKeyVals());
+  }
+  catch(const StringError& e) {
+    logger.write("WARNING: could not parse " + bookCfgFile + " to compare search settings: " + e.what());
+    return;
+  }
+  std::set<string> ignored;
+  for(const auto& d: compareBookParams(BookParams(), BookParams()))
+    ignored.insert(d.first);
+  for(const char* key: {
+      "bonusFileScale", "numGameThreads", "numToExpandPerIteration", "logSearchInfo", "logDir", "logFile",
+      "logAllGTPCommunication", "logToStderr", "rulesLabel", "rulesLink", "minTreeVisitsToRecord", "maxDepthToRecord",
+      "wideRootNoiseBookExplore", "cpuctExplorationLogBookExplore", "nnMaxBatchSize", "nnCacheSizePowerOfTwo",
+      "nnMutexPoolSizePowerOfTwo", "nnRandomize", "nnRandSeed", "numNNServerThreadsPerModel", "homeDataDir"})
+    ignored.insert(key);
+  const std::vector<string> ignoredPrefixes = {"cuda", "trt", "opencl", "rocm", "metal", "onnx", "eigen", "coreml"};
+  auto isIgnored = [&](const string& key) {
+    if(ignored.count(key) > 0)
+      return true;
+    for(const string& prefix: ignoredPrefixes)
+      if(Global::isPrefix(key, prefix))
+        return true;
+    return false;
+  };
+  int numDiffs = 0;
+  std::set<string> allKeys;
+  for(const auto& kv: runKvs) allKeys.insert(kv.first);
+  for(const auto& kv: bookKvs) allKeys.insert(kv.first);
+  for(const string& key: allKeys) {
+    if(isIgnored(key))
+      continue;
+    string runVal = runKvs.count(key) ? runKvs[key] : "(unset)";
+    string bookVal = bookKvs.count(key) ? bookKvs[key] : "(unset)";
+    if(runVal != bookVal) {
+      logger.write("WARNING: config key " + key + " is " + runVal + " in this run but " + bookVal + " in " + bookCfgFile);
+      numDiffs += 1;
+    }
+  }
+  if(numDiffs == 0)
+    logger.write("Search-related config keys match " + bookCfgFile);
+}
+
+// Book re-evaluation chunk files start with a header line "# bookreeval key=value ...". These are the keys that
+// identify the run a chunk belongs to; all chunks of a run must agree on them.
+static const std::vector<string> REEVAL_RUN_KEYS = {"chunksize", "numnodes", "model", "humanmodel", "maxvisitsforleaves", "maxvisits"};
+
+static std::map<string,string> parseReevalHeader(const string& line) {
+  std::map<string,string> ret;
+  if(!Global::isPrefix(line, "# bookreeval "))
+    return ret;
+  for(const string& piece: Global::split(Global::trim(line.substr(13)), ' ')) {
+    size_t pos = piece.find('=');
+    if(pos != string::npos)
+      ret[piece.substr(0,pos)] = piece.substr(pos+1);
+  }
+  return ret;
+}
+
+// Reads a chunk file and checks its header and footer. Returns an empty string if it is complete, otherwise a
+// description of the problem. On success, fills header and the node lines.
+static string readReevalChunkFile(const string& file, std::map<string,string>& header, std::vector<string>& nodeLines) {
+  std::vector<string> lines = FileUtils::readFileLines(file, '\n');
+  while(lines.size() > 0 && Global::trim(lines.back()) == "")
+    lines.pop_back();
+  if(lines.size() < 2)
+    return "too short";
+  header = parseReevalHeader(lines[0]);
+  for(const char* key: {"chunk", "begin", "end"})
+    if(header.count(key) == 0)
+      return "header lacks " + string(key);
+  for(const string& key: REEVAL_RUN_KEYS)
+    if(header.count(key) == 0)
+      return "header lacks " + key;
+  if(!Global::isPrefix(lines.back(), "# end "))
+    return "missing footer";
+  int64_t count;
+  if(!Global::tryStringToInt64(Global::trim(lines.back().substr(6)), count) || count != (int64_t)lines.size() - 2)
+    return "footer count does not match the number of node lines";
+  int64_t begin, end;
+  if(!Global::tryStringToInt64(header["begin"], begin) || !Global::tryStringToInt64(header["end"], end) || end - begin != count)
+    return "header node range does not match the number of node lines";
+  nodeLines.assign(lines.begin()+1, lines.end()-1);
+  return "";
+}
+
 static void optimizeSymmetriesInplace(std::vector<SymBookNode>& nodes, Rand* rand, Logger& logger) {
   std::vector<std::unique_ptr<Board>> boards;
   {
@@ -328,6 +471,11 @@ int MainCmds::genbook(const vector<string>& args) {
   bool htmlDevMode;
   double htmlMinVisits;
   int numBookThreads;
+  string reevalOutDir;
+  int64_t reevalChunkSize;
+  int64_t reevalChunkStart;
+  int64_t reevalChunkEnd;
+  bool anyReevalChunkArgSet;
 
   try {
     KataGoCommandLine cmd("Generate opening book");
@@ -350,6 +498,18 @@ int MainCmds::genbook(const vector<string>& args) {
     TCLAP::SwitchArg htmlDevModeArg("","html-dev-mode","Denser debug output for html");
     TCLAP::ValueArg<double> htmlMinVisitsArg("","html-min-visits","Require >= this many visits to export a position to html",false,0.0,"N");
     TCLAP::ValueArg<int> numBookThreadsArg("","num-book-threads","Use this many threads to parallelize book operations",false,1,"N");
+    TCLAP::ValueArg<string> reevalOutDirArg(
+      "","reeval-out-dir",
+      "Instead of expanding the book, redo with the given model the search of every existing node over the moves not "
+      "in the book, the same search that genbook runs when it updates a node (with at least as many visits as the "
+      "node already has, up to maxVisits), and the raw policy of each book move. Results are written in chunks to "
+      "this directory, and an interrupted run resumes by skipping completed chunks. The book file is not modified. "
+      "Apply the results with the mergebookreeval command. Requires -num-iters 0.",
+      false,string(),"DIR"
+    );
+    TCLAP::ValueArg<int64_t> reevalChunkSizeArg("","reeval-chunk-size","Number of nodes per chunk for -reeval-out-dir (default 10000)",false,10000,"N");
+    TCLAP::ValueArg<int64_t> reevalChunkStartArg("","reeval-chunk-start","First chunk index to process for -reeval-out-dir (default 0)",false,0,"N");
+    TCLAP::ValueArg<int64_t> reevalChunkEndArg("","reeval-chunk-end","One past the last chunk index to process for -reeval-out-dir (default: all chunks)",false,-1,"N");
     cmd.add(htmlDirArg);
     cmd.add(bookFileArg);
     cmd.add(traceBookFileArg);
@@ -364,6 +524,10 @@ int MainCmds::genbook(const vector<string>& args) {
     cmd.add(htmlDevModeArg);
     cmd.add(htmlMinVisitsArg);
     cmd.add(numBookThreadsArg);
+    cmd.add(reevalOutDirArg);
+    cmd.add(reevalChunkSizeArg);
+    cmd.add(reevalChunkStartArg);
+    cmd.add(reevalChunkEndArg);
 
     cmd.parseArgs(args);
 
@@ -384,10 +548,37 @@ int MainCmds::genbook(const vector<string>& args) {
     htmlDevMode = htmlDevModeArg.getValue();
     htmlMinVisits = htmlMinVisitsArg.getValue();
     numBookThreads = numBookThreadsArg.getValue();
+    reevalOutDir = reevalOutDirArg.getValue();
+    reevalChunkSize = reevalChunkSizeArg.getValue();
+    reevalChunkStart = reevalChunkStartArg.getValue();
+    reevalChunkEnd = reevalChunkEndArg.getValue();
+    anyReevalChunkArgSet = reevalChunkSizeArg.isSet() || reevalChunkStartArg.isSet() || reevalChunkEndArg.isSet();
   }
   catch (TCLAP::ArgException &e) {
     cerr << "Error: " << e.error() << " for argument " << e.argId() << endl;
     return 1;
+  }
+  if(reevalOutDir == "" && anyReevalChunkArgSet) {
+    cerr << "Error: -reeval-chunk-size, -reeval-chunk-start and -reeval-chunk-end require -reeval-out-dir" << endl;
+    return 1;
+  }
+  if(reevalOutDir != "") {
+    if(!FileUtils::exists(bookFile)) {
+      cerr << "Error: -reeval-out-dir requires an existing book, but " << bookFile << " does not exist" << endl;
+      return 1;
+    }
+    if(numIterations != 0) {
+      cerr << "Error: -reeval-out-dir requires -num-iters 0" << endl;
+      return 1;
+    }
+    if(traceBookFile != "" || traceSgfFile != "" || htmlDir != "") {
+      cerr << "Error: -reeval-out-dir cannot be combined with -trace-book-file, -trace-sgf-file or -html-dir" << endl;
+      return 1;
+    }
+    if(reevalChunkSize < 1 || reevalChunkStart < 0) {
+      cerr << "Error: -reeval-chunk-size must be positive and -reeval-chunk-start nonnegative" << endl;
+      return 1;
+    }
   }
 
   Rand rand;
@@ -486,6 +677,8 @@ int MainCmds::genbook(const vector<string>& args) {
     std::ifstream infile;
     bookFileExists = FileUtils::tryOpen(infile,bookFile);
   }
+  if(reevalOutDir != "" && !bookFileExists)
+    throw StringError("-reeval-out-dir requires an existing book, but could not open " + bookFile);
   const BoardHistoryModes bookHistoryModes =
     bookFileExists ?
     Book::readHistoryModesOfFileHeader(bookFile) :
@@ -561,42 +754,24 @@ int MainCmds::genbook(const vector<string>& args) {
         );
     }
 
-    if(!allowChangingBookParams) {
-      BookParams existingBookParams = book->getParams();
-      if(
-        cfgParams.errorFactor != existingBookParams.errorFactor ||
-        cfgParams.costPerMove != existingBookParams.costPerMove ||
-        cfgParams.costPerUCBWinLossLoss != existingBookParams.costPerUCBWinLossLoss ||
-        cfgParams.costPerUCBWinLossLossPow3 != existingBookParams.costPerUCBWinLossLossPow3 ||
-        cfgParams.costPerUCBWinLossLossPow7 != existingBookParams.costPerUCBWinLossLossPow7 ||
-        cfgParams.costPerUCBScoreLoss != existingBookParams.costPerUCBScoreLoss ||
-        cfgParams.costPerLogPolicy != existingBookParams.costPerLogPolicy ||
-        cfgParams.costPerMovesExpanded != existingBookParams.costPerMovesExpanded ||
-        cfgParams.costPerSquaredMovesExpanded != existingBookParams.costPerSquaredMovesExpanded ||
-        cfgParams.costWhenPassFavored != existingBookParams.costWhenPassFavored ||
-        cfgParams.bonusPerWinLossError != existingBookParams.bonusPerWinLossError ||
-        cfgParams.bonusPerScoreError != existingBookParams.bonusPerScoreError ||
-        cfgParams.bonusPerSharpScoreDiscrepancy != existingBookParams.bonusPerSharpScoreDiscrepancy ||
-        cfgParams.bonusPerExcessUnexpandedPolicy != existingBookParams.bonusPerExcessUnexpandedPolicy ||
-        cfgParams.bonusPerUnexpandedBestWinLoss != existingBookParams.bonusPerUnexpandedBestWinLoss ||
-        cfgParams.bonusForWLPV1 != existingBookParams.bonusForWLPV1 ||
-        cfgParams.bonusForWLPV2 != existingBookParams.bonusForWLPV2 ||
-        cfgParams.bonusForWLPVFinalProp != existingBookParams.bonusForWLPVFinalProp ||
-        cfgParams.bonusForBiggestWLCost != existingBookParams.bonusForBiggestWLCost ||
-        cfgParams.bonusBehindInVisitsScale != existingBookParams.bonusBehindInVisitsScale ||
-        cfgParams.scoreLossCap != existingBookParams.scoreLossCap ||
-        cfgParams.earlyBookCostReductionFactor != existingBookParams.earlyBookCostReductionFactor ||
-        cfgParams.earlyBookCostReductionLambda != existingBookParams.earlyBookCostReductionLambda ||
-        cfgParams.utilityPerScore != existingBookParams.utilityPerScore ||
-        cfgParams.policyBoostSoftUtilityScale != existingBookParams.policyBoostSoftUtilityScale ||
-        cfgParams.utilityPerPolicyForSorting != existingBookParams.utilityPerPolicyForSorting ||
-        cfgParams.adjustedVisitsWLScale != existingBookParams.adjustedVisitsWLScale ||
-        cfgParams.maxVisitsForReExpansion != existingBookParams.maxVisitsForReExpansion ||
-        cfgParams.visitsScale != existingBookParams.visitsScale ||
-        cfgParams.visitsScaleLeaves != existingBookParams.visitsScaleLeaves ||
-        cfgParams.sharpScoreOutlierCap != existingBookParams.sharpScoreOutlierCap
-      ) {
-        throw StringError("Book parameters do not match");
+    if(reevalOutDir != "") {
+      // Re-evaluation redoes each node's own search and the raw policy of its book moves. Those do not use the
+      // book's cost parameters, except that the move history leading to each node follows its lowest-cost parent,
+      // so the cost parameters may differ from the config and the book keeps its own, which is what was used to
+      // choose those parents. The search settings come from the config, so check them against the book's config.
+      for(const auto& d: compareBookParams(cfgParams, book->getParams())) {
+        if(d.second.first != d.second.second)
+          logger.write(
+            "Note: book parameter " + d.first + " is " + Global::doubleToString(d.second.second) + " in the book and " +
+            Global::doubleToString(d.second.first) + " in this config; keeping the book's value"
+          );
+      }
+      logConfigDifferencesFromBookCfg(cfg, bookFile + ".cfg", logger);
+    }
+    else if(!allowChangingBookParams) {
+      for(const auto& d: compareBookParams(cfgParams, book->getParams())) {
+        if(d.second.first != d.second.second)
+          throw StringError("Book parameters do not match");
       }
     }
     else {
@@ -825,8 +1000,9 @@ int MainCmds::genbook(const vector<string>& args) {
   };
 
 
-  // Perform a short search and update thisValuesNotInBook for a node
-  auto searchAndUpdateNodeThisValues = [&](Search* search, SymBookNode node) {
+  // Perform a short search and update thisValuesNotInBook for a node. The search uses at most maxVisitsCap visits
+  // (and at most maxVisits); genbook uses maxVisitsForLeaves.
+  auto searchAndUpdateNodeThisValues = [&](Search* search, SymBookNode node, int64_t maxVisitsCap) {
     ConstSymBookNode constNode(node);
     BoardHistory hist;
     std::vector<int> symmetries;
@@ -869,7 +1045,7 @@ int MainCmds::genbook(const vector<string>& args) {
     else {
       {
         SearchParams thisParams = params;
-        thisParams.maxVisits = std::min(params.maxVisits, maxVisitsForLeaves);
+        thisParams.maxVisits = std::min(params.maxVisits, maxVisitsCap);
         setParamsAndAvoidMoves(search,thisParams,avoidMoveUntilByLoc);
         // cout << "Search and update" << timer.getSeconds() << endl;
         search->runWholeSearch(search->rootPla);
@@ -1318,7 +1494,7 @@ int MainCmds::genbook(const vector<string>& args) {
 
       // cout << "Doing searches to update " << timer.getSeconds() << endl;
       for(SymBookNode nodeToSearch: nodesToSearch) {
-        searchAndUpdateNodeThisValues(search,nodeToSearch);
+        searchAndUpdateNodeThisValues(search,nodeToSearch,maxVisitsForLeaves);
       }
       // cout << "Done searches to update " << timer.getSeconds() << endl;
     }
@@ -1351,6 +1527,233 @@ int MainCmds::genbook(const vector<string>& args) {
     }
 
   };
+
+  if(reevalOutDir != "") {
+    MakeDir::make(reevalOutDir);
+
+    // Depth-first preorder from the root, following each node's book moves in their stored order, so that every run
+    // on the same book splits it into the same chunks.
+    std::vector<BookHash> nodeOrder;
+    {
+      std::set<BookHash> seen;
+      std::vector<BookHash> stack;
+      stack.push_back(book->getRoot().hash());
+      while(!stack.empty()) {
+        BookHash hash = stack.back();
+        stack.pop_back();
+        if(seen.find(hash) != seen.end())
+          continue;
+        seen.insert(hash);
+        nodeOrder.push_back(hash);
+        std::vector<BookMove> moves = book->getByHash(hash).getUniqueMovesInBook();
+        for(auto iter = moves.rbegin(); iter != moves.rend(); ++iter) {
+          if(seen.find(iter->hash) == seen.end())
+            stack.push_back(iter->hash);
+        }
+      }
+      if(nodeOrder.size() != book->size())
+        throw StringError(
+          "Depth-first traversal from the root reached " + Global::uint64ToString(nodeOrder.size()) +
+          " nodes but the book has " + Global::uint64ToString(book->size())
+        );
+    }
+
+    const int64_t numNodes = (int64_t)nodeOrder.size();
+    const int64_t numChunks = (numNodes + reevalChunkSize - 1) / reevalChunkSize;
+    const int64_t chunkEnd = reevalChunkEnd < 0 ? numChunks : std::min(reevalChunkEnd, numChunks);
+    const Board initialBoard = book->getInitialHist().getRecentBoard(0);
+    if(reevalChunkStart >= chunkEnd) {
+      logger.write(
+        "Nothing to do: the book has " + Global::int64ToString(numChunks) + " chunks of " + Global::int64ToString(reevalChunkSize) +
+        " nodes and the requested chunk range starts at " + Global::int64ToString(reevalChunkStart)
+      );
+    }
+    else {
+      logger.write(
+        "Re-evaluating book nodes: " + Global::int64ToString(numNodes) + " nodes in " + Global::int64ToString(numChunks) +
+        " chunks of " + Global::int64ToString(reevalChunkSize) + ", processing chunks " + Global::int64ToString(reevalChunkStart) +
+        " to " + Global::int64ToString(chunkEnd - 1) + " into " + reevalOutDir
+      );
+    }
+
+    // Everything that must be the same for all chunks of one re-evaluation, recorded in every chunk header.
+    std::map<string,string> runIdentity = {
+      {"chunksize", Global::int64ToString(reevalChunkSize)},
+      {"numnodes", Global::int64ToString(numNodes)},
+      {"model", nnEval->getInternalModelName()},
+      {"humanmodel", humanEval != NULL ? humanEval->getInternalModelName() : "none"},
+      {"maxvisitsforleaves", Global::int64ToString(maxVisitsForLeaves)},
+      {"maxvisits", Global::int64ToString(params.maxVisits)},
+    };
+    testAssert(runIdentity.size() == REEVAL_RUN_KEYS.size());
+
+    // One line per node: hash, kind (T terminal, X no moves outside the book, S searched), the saved fields of
+    // thisValuesNotInBook, then the number of book moves and each move with its new raw policy.
+    auto formatNodeResult = [&](SymBookNode node, char kind, const BookValues& v, const std::vector<std::pair<Loc,double>>& movePolicies) {
+      string s = node.hash().toString() + " " + kind;
+      for(double x: {v.winLossValue, v.scoreMean, v.sharpScoreMeanRaw, v.winLossError, v.scoreError, v.scoreStdev, v.maxPolicy, v.weight, v.visits})
+        s += Global::strprintf(" %.17g", x);
+      s += " " + Global::intToString((int)movePolicies.size());
+      for(const std::pair<Loc,double>& mp: movePolicies)
+        s += " " + Location::toString(mp.first, initialBoard) + Global::strprintf(":%.17g", mp.second);
+      return s;
+    };
+
+    int64_t numChunksDone = 0;
+    int64_t numChunksAlreadyDone = 0;
+    for(int64_t chunkIdx = reevalChunkStart; chunkIdx < chunkEnd; chunkIdx++) {
+      if(shouldStop.load(std::memory_order_acquire))
+        break;
+      const string chunkFile = reevalOutDir + "/" + Global::strprintf("chunk%07lld.txt", (long long)chunkIdx);
+      const int64_t begin = chunkIdx * reevalChunkSize;
+      const int64_t end = std::min(numNodes, begin + reevalChunkSize);
+
+      // Skip a chunk that is already complete. A chunk from a different run configuration is an error, since
+      // silently redoing or mixing it would leave the directory inconsistent. A damaged chunk is redone.
+      if(FileUtils::exists(chunkFile)) {
+        std::map<string,string> header;
+        std::vector<string> nodeLines;
+        string problem = readReevalChunkFile(chunkFile, header, nodeLines);
+        if(problem == "") {
+          for(const string& key: REEVAL_RUN_KEYS) {
+            if(header[key] != runIdentity[key])
+              throw StringError(
+                chunkFile + " was written with " + key + "=" + header[key] + " but this run has " + key + "=" + runIdentity[key] +
+                "; use a different -reeval-out-dir or the same settings"
+              );
+          }
+          if(header["chunk"] != Global::int64ToString(chunkIdx) || header["begin"] != Global::int64ToString(begin) || header["end"] != Global::int64ToString(end))
+            throw StringError(chunkFile + " covers a different chunk or node range than expected");
+          numChunksAlreadyDone += 1;
+          continue;
+        }
+        logger.write("WARNING: redoing " + chunkFile + " since it is incomplete or damaged: " + problem);
+      }
+
+      std::vector<string> lines(end - begin);
+      std::atomic<int64_t> nextIdx(begin);
+      std::atomic<bool> nodeFailed(false);
+      std::mutex failureMutex;
+      string failureMessage;
+      ClockTimer timer;
+
+      auto reevalLoop = [&](int gameThreadIdx) {
+        Search* search = searches[gameThreadIdx];
+        while(true) {
+          if(shouldStop.load(std::memory_order_acquire) || nodeFailed.load(std::memory_order_acquire))
+            return;
+          const int64_t idx = nextIdx.fetch_add(1);
+          if(idx >= end)
+            return;
+          try {
+            SymBookNode node = book->getByHash(nodeOrder[idx]);
+            if(node.isNull())
+              throw StringError("Node " + nodeOrder[idx].toString() + " not found in the book");
+
+            // A leaf whose own values came from a deeper search inside its parent's search, as genbook does when it
+            // adds a child with enough visits, gets that many visits here (still capped by maxVisits).
+            int64_t maxVisitsCap = maxVisitsForLeaves;
+            {
+              std::lock_guard<std::mutex> lock(bookMutex);
+              if(node.numUniqueMovesInBook() == 0 && node.thisValuesNotInBook().visits > (double)maxVisitsForLeaves)
+                maxVisitsCap = (int64_t)std::ceil(node.thisValuesNotInBook().visits);
+            }
+
+            // The same update that genbook applies to a node after expanding it.
+            searchAndUpdateNodeThisValues(search, node, maxVisitsCap);
+
+            BoardHistory hist;
+            std::vector<Loc> moveHistory;
+            std::vector<BookMove> moves;
+            BookValues values;
+            {
+              std::lock_guard<std::mutex> lock(bookMutex);
+              if(!node.getBoardHistoryReachingHere(hist,moveHistory))
+                throw StringError("Failed to get the board history reaching node " + node.hash().toString());
+              moves = node.getUniqueMovesInBook();
+              values = node.thisValuesNotInBook();
+            }
+            // The same integrity check that genbook does before expanding a node.
+            if(book->bookVersion >= 2) {
+              BookHash hashRet;
+              int symmetryToAlignRet;
+              vector<int> symmetriesRet;
+              BookHash::getHashAndSymmetry(hist, book->repBound, hashRet, symmetryToAlignRet, symmetriesRet, book->bookVersion);
+              if(hashRet != node.hash())
+                throw StringError("Book failed integrity check, the node with hash " + node.hash().toString() + " when walked to has hash " + hashRet.toString());
+            }
+            char kind = hist.isGameFinished ? 'T' : (values.visits == 0.0 && values.weight == 0.0) ? 'X' : 'S';
+
+            // The raw policy of each book move, computed the same way as when moves are added to the book.
+            std::vector<std::pair<Loc,double>> movePolicies;
+            if(moves.size() > 0) {
+              const Board& board = hist.getRecentBoard(0);
+              bool includeOwnerMap = false;
+              std::shared_ptr<NNOutput> fullSymNNOutput = PlayUtils::getFullSymmetryNNOutput(board, hist, node.pla(), includeOwnerMap, &params.humanSLProfile, policyEvaluator);
+              for(const BookMove& move: moves)
+                movePolicies.push_back(std::make_pair(move.move, (double)fullSymNNOutput->policyProbs[search->getPos(move.move)]));
+            }
+            lines[idx - begin] = formatNodeResult(node, kind, values, movePolicies);
+          }
+          catch(const std::exception& e) {
+            std::lock_guard<std::mutex> lock(failureMutex);
+            if(!nodeFailed.load(std::memory_order_acquire))
+              failureMessage = "Re-evaluation of node " + nodeOrder[idx].toString() + " in chunk " + Global::int64ToString(chunkIdx) + " failed: " + e.what();
+            nodeFailed.store(true, std::memory_order_release);
+            return;
+          }
+        }
+      };
+
+      vector<std::thread> threads;
+      for(int gameThreadIdx = 0; gameThreadIdx<numGameThreads; gameThreadIdx++)
+        threads.push_back(std::thread(reevalLoop, gameThreadIdx));
+      for(int gameThreadIdx = 0; gameThreadIdx<numGameThreads; gameThreadIdx++)
+        threads[gameThreadIdx].join();
+
+      if(nodeFailed.load(std::memory_order_acquire))
+        throw StringError(failureMessage);
+      // Never write a partial chunk, so that an interrupted chunk is simply redone by the next run.
+      if(shouldStop.load(std::memory_order_acquire))
+        break;
+
+      string contents = "# bookreeval chunk=" + Global::int64ToString(chunkIdx) + " begin=" + Global::int64ToString(begin) +
+        " end=" + Global::int64ToString(end);
+      for(const string& key: REEVAL_RUN_KEYS)
+        contents += " " + key + "=" + runIdentity[key];
+      contents += "\n";
+      for(const string& line: lines)
+        contents += line + "\n";
+      contents += "# end " + Global::int64ToString(end - begin) + "\n";
+      FileUtils::writeFileAtomically(chunkFile, contents);
+      numChunksDone += 1;
+      double seconds = timer.getSeconds();
+      logger.write(
+        "Finished chunk " + Global::int64ToString(chunkIdx) + " (" + Global::int64ToString(end - begin) + " nodes) in " +
+        Global::doubleToString(seconds) + " s, " + Global::doubleToString((end - begin) / seconds) + " nodes/s"
+      );
+    }
+    const bool stoppedBySignal = shouldStop.load(std::memory_order_acquire);
+    const int64_t numChunksInRange = std::max((int64_t)0, chunkEnd - reevalChunkStart);
+    const int64_t numChunksRemaining = numChunksInRange - numChunksDone - numChunksAlreadyDone;
+    logger.write(
+      "Chunks in range: " + Global::int64ToString(numChunksInRange) + ", already complete: " + Global::int64ToString(numChunksAlreadyDone) +
+      ", completed by this run: " + Global::int64ToString(numChunksDone) + ", remaining: " + Global::int64ToString(numChunksRemaining)
+    );
+    if(stoppedBySignal)
+      logger.write("Stopped by signal, the chunk in progress was not written");
+
+    for(int i = 0; i<numGameThreads; i++)
+      delete searches[i];
+    delete nnEval;
+    if(humanEval != NULL)
+      delete humanEval;
+    delete book;
+    ScoreValue::freeTables();
+    logger.write("DONE");
+    // Nonzero when stopped early, so that a wrapper script can tell an interrupted run from a finished one.
+    return stoppedBySignal ? 1 : 0;
+  }
 
   if(traceBook != NULL || traceSgfFile.size() > 0) {
     std::set<BookHash> nodesHashesToUpdate;
@@ -1446,7 +1849,7 @@ int MainCmds::genbook(const vector<string>& args) {
               throw StringError("Book node not found for hash that should exist, book may be corrupted");
           }
           Search* search = searches[gameThreadIdx];
-          searchAndUpdateNodeThisValues(search, node);
+          searchAndUpdateNodeThisValues(search, node, maxVisitsForLeaves);
           int64_t currentHashesUpdated = hashesUpdated.fetch_add(1) + 1;
           if(currentHashesUpdated % 100 == 0) {
             logger.write(
@@ -2618,6 +3021,227 @@ int MainCmds::findbookbottlenecks(const vector<string>& args) {
   outputFile.close();
   logger.write("Total entries written: " + Global::int64ToString(entriesWritten.load()));
 
+  delete book;
+  ScoreValue::freeTables();
+  logger.write("DONE");
+  return 0;
+}
+
+int MainCmds::mergebookreeval(const vector<string>& args) {
+  Board::initHash();
+  ScoreValue::initTables();
+
+  string bookFile;
+  string reevalDir;
+  string outputBookFile;
+  int numThreads;
+  bool reportOnly;
+  try {
+    KataGoCommandLine cmd(
+      "Apply the results of genbook -reeval-out-dir to a book: replace every node's own values and the raw policy of "
+      "every book move, recompute the book, and save it to a new file"
+    );
+    TCLAP::ValueArg<string> bookFileArg("","book-file","Book that was re-evaluated",true,string(),"FILE");
+    TCLAP::ValueArg<string> reevalDirArg("","reeval-dir","Directory of chunk files written by genbook -reeval-out-dir",true,string(),"DIR");
+    TCLAP::ValueArg<string> outputBookFileArg("","output-book-file","Book file to write, must differ from -book-file",false,string(),"FILE");
+    TCLAP::ValueArg<int> numThreadsArg("","num-threads","Number of threads for loading and recomputing the book",false,1,"N");
+    TCLAP::SwitchArg reportOnlyArg(
+      "","report-only",
+      "Only compare the chunk files present so far against the book's current values and report the differences, "
+      "without requiring all nodes to be covered and without saving"
+    );
+    cmd.add(bookFileArg);
+    cmd.add(reevalDirArg);
+    cmd.add(outputBookFileArg);
+    cmd.add(numThreadsArg);
+    cmd.add(reportOnlyArg);
+    cmd.parseArgs(args);
+    bookFile = bookFileArg.getValue();
+    reevalDir = reevalDirArg.getValue();
+    outputBookFile = outputBookFileArg.getValue();
+    numThreads = numThreadsArg.getValue();
+    reportOnly = reportOnlyArg.getValue();
+  }
+  catch (TCLAP::ArgException &e) {
+    cerr << "Error: " << e.error() << " for argument " << e.argId() << endl;
+    return 1;
+  }
+  if(!reportOnly && outputBookFile == "") {
+    cerr << "Error: -output-book-file is required unless -report-only is given" << endl;
+    return 1;
+  }
+  if(!reportOnly && FileUtils::weaklyCanonical(bookFile) == FileUtils::weaklyCanonical(outputBookFile)) {
+    cerr << "Error: -output-book-file must differ from -book-file" << endl;
+    return 1;
+  }
+
+  const bool logToStdout = true;
+  const bool logToStderr = false;
+  const bool logTime = true;
+  Logger logger(nullptr, logToStdout, logToStderr, logTime);
+
+  logger.write("Loading book");
+  Book* book = Book::loadFromFile(bookFile, numThreads);
+  logger.write("Loaded book with " + Global::uint64ToString(book->size()) + " nodes from " + bookFile);
+  const Board initialBoard = book->getInitialHist().getRecentBoard(0);
+  const double rootWinLossBefore = book->getRoot().recursiveValues().winLossValue;
+  const double rootScoreBefore = book->getRoot().recursiveValues().scoreMean;
+
+  std::vector<string> chunkFiles;
+  for(const string& name: FileUtils::listFiles(reevalDir)) {
+    if(Global::isPrefix(name,"chunk") && Global::isSuffix(name,".txt"))
+      chunkFiles.push_back(reevalDir + "/" + name);
+  }
+  std::sort(chunkFiles.begin(), chunkFiles.end());
+  logger.write("Found " + Global::uint64ToString(chunkFiles.size()) + " chunk files in " + reevalDir);
+
+  // Differences between the new values and the book's current ones, for logging.
+  struct DiffStat {
+    int64_t count = 0;
+    double sum = 0.0;
+    double max = 0.0;
+    void add(double newValue, double oldValue) {
+      double d = std::fabs(newValue - oldValue);
+      count += 1;
+      sum += d;
+      max = std::max(max, d);
+    }
+    string toString() const {
+      return "mean " + Global::strprintf("%.6g", sum / std::max((int64_t)1,count)) + " max " + Global::strprintf("%.6g", max) +
+        " (n=" + Global::int64ToString(count) + ")";
+    }
+  };
+  DiffStat winLossDiff, scoreDiff, sharpScoreDiff, winLossErrorDiff, maxPolicyDiff, visitsDiff, weightDiff, rawPolicyDiff;
+  std::map<string,int64_t> countByKind;
+
+  std::set<BookHash> applied;
+  std::map<string,string> runIdentity;
+  for(const string& chunkFile: chunkFiles) {
+    std::map<string,string> header;
+    std::vector<string> nodeLines;
+    string problem = readReevalChunkFile(chunkFile, header, nodeLines);
+    if(problem != "")
+      throw IOError("Chunk file " + chunkFile + " is incomplete or damaged: " + problem);
+    // All chunks must come from the same re-evaluation run of this book.
+    if(runIdentity.size() == 0) {
+      for(const string& key: REEVAL_RUN_KEYS)
+        runIdentity[key] = header[key];
+      if(runIdentity["numnodes"] != Global::uint64ToString(book->size()))
+        throw IOError(chunkFile + " was made from a book with " + runIdentity["numnodes"] + " nodes, but this book has " + Global::uint64ToString(book->size()));
+      logger.write(
+        "Chunks are from model " + runIdentity["model"] + ", human model " + runIdentity["humanmodel"] + ", maxVisitsForLeaves " +
+        runIdentity["maxvisitsforleaves"] + ", maxVisits " + runIdentity["maxvisits"] + ", chunk size " + runIdentity["chunksize"]
+      );
+    }
+    for(const string& key: REEVAL_RUN_KEYS) {
+      if(header[key] != runIdentity[key])
+        throw IOError(chunkFile + " has " + key + "=" + header[key] + " but earlier chunk files have " + key + "=" + runIdentity[key]);
+    }
+
+    for(const string& nodeLine: nodeLines) {
+      std::vector<string> pieces = Global::split(nodeLine, ' ');
+      if(pieces.size() < 12)
+        throw IOError("Malformed line in " + chunkFile + ": " + nodeLine);
+      if(pieces[1] != "S" && pieces[1] != "X" && pieces[1] != "T")
+        throw IOError("Unknown node kind " + pieces[1] + " in " + chunkFile + ": " + nodeLine);
+      BookHash hash = BookHash::ofString(pieces[0]);
+      SymBookNode node = book->getByHash(hash);
+      if(node.isNull())
+        throw IOError("Node " + pieces[0] + " in " + chunkFile + " is not in the book");
+      if(applied.find(hash) != applied.end())
+        throw IOError("Node " + pieces[0] + " appears more than once in the chunk files");
+      applied.insert(hash);
+
+      BookValues& v = node.thisValuesNotInBook();
+      countByKind[pieces[1]] += 1;
+      if(pieces[1] == "S") {
+        winLossDiff.add(Global::stringToDouble(pieces[2]), v.winLossValue);
+        scoreDiff.add(Global::stringToDouble(pieces[3]), v.scoreMean);
+        sharpScoreDiff.add(Global::stringToDouble(pieces[4]), v.sharpScoreMeanRaw);
+        winLossErrorDiff.add(Global::stringToDouble(pieces[5]), v.winLossError);
+        maxPolicyDiff.add(Global::stringToDouble(pieces[8]), v.maxPolicy);
+        weightDiff.add(Global::stringToDouble(pieces[9]), v.weight);
+        visitsDiff.add(Global::stringToDouble(pieces[10]), v.visits);
+      }
+      std::map<Loc,double> oldRawPolicyByLoc;
+      for(const BookMove& move: node.getUniqueMovesInBook())
+        oldRawPolicyByLoc[move.move] = move.rawPolicy;
+      v.winLossValue = Global::stringToDouble(pieces[2]);
+      v.scoreMean = Global::stringToDouble(pieces[3]);
+      v.sharpScoreMeanRaw = Global::stringToDouble(pieces[4]);
+      v.sharpScoreMeanClamped = v.sharpScoreMeanRaw;
+      v.winLossError = Global::stringToDouble(pieces[5]);
+      v.scoreError = Global::stringToDouble(pieces[6]);
+      v.scoreStdev = Global::stringToDouble(pieces[7]);
+      v.maxPolicy = Global::stringToDouble(pieces[8]);
+      v.weight = Global::stringToDouble(pieces[9]);
+      v.visits = Global::stringToDouble(pieces[10]);
+
+      const int numMoves = Global::stringToInt(pieces[11]);
+      if((int)pieces.size() != 12 + numMoves || numMoves != node.numUniqueMovesInBook())
+        throw IOError("Move count mismatch for node " + pieces[0] + " in " + chunkFile);
+      std::set<Loc> locsSeen;
+      for(int m = 0; m < numMoves; m++) {
+        std::vector<string> locAndPolicy = Global::split(pieces[12+m], ':');
+        if(locAndPolicy.size() != 2)
+          throw IOError("Malformed move entry for node " + pieces[0] + " in " + chunkFile);
+        Loc loc;
+        if(!Location::tryOfString(locAndPolicy[0], initialBoard, loc))
+          throw IOError("Could not parse move " + locAndPolicy[0] + " for node " + pieces[0] + " in " + chunkFile);
+        // Every book move of the node must appear exactly once, so that none keeps its old policy.
+        if(!contains(oldRawPolicyByLoc, loc) || locsSeen.count(loc) > 0)
+          throw IOError("Move " + locAndPolicy[0] + " is missing from the book or listed twice for node " + pieces[0] + " in " + chunkFile);
+        locsSeen.insert(loc);
+        const double rawPolicy = Global::stringToDouble(locAndPolicy[1]);
+        rawPolicyDiff.add(rawPolicy, oldRawPolicyByLoc[loc]);
+        if(!node.setRawPolicyOfMoveInBook(loc, rawPolicy))
+          throw IOError("Move " + locAndPolicy[0] + " is not in the book at node " + pieces[0]);
+      }
+    }
+  }
+
+  logger.write("Read " + Global::uint64ToString(applied.size()) + " of " + Global::uint64ToString(book->size()) + " nodes");
+  for(const auto& kv: countByKind)
+    logger.write("  kind " + kv.first + ": " + Global::int64ToString(kv.second) + " nodes");
+  logger.write("Absolute change from the book's current values, searched nodes only:");
+  logger.write("  winloss " + winLossDiff.toString());
+  logger.write("  score " + scoreDiff.toString());
+  logger.write("  sharp score " + sharpScoreDiff.toString());
+  logger.write("  winloss error " + winLossErrorDiff.toString());
+  logger.write("  max remaining policy " + maxPolicyDiff.toString());
+  logger.write("  visits " + visitsDiff.toString());
+  logger.write("  weight " + weightDiff.toString());
+  logger.write("Absolute change of book moves' raw policy, all nodes: " + rawPolicyDiff.toString());
+  if(reportOnly) {
+    delete book;
+    ScoreValue::freeTables();
+    logger.write("DONE (report only, nothing saved)");
+    return 0;
+  }
+  if(applied.size() != book->size())
+    throw StringError(
+      "Chunk files cover " + Global::uint64ToString(applied.size()) + " of " + Global::uint64ToString(book->size()) +
+      " book nodes; finish the missing chunks before merging"
+    );
+
+  MutexPool mutexPool(1 << 17);
+  book->recomputeEverythingMultiThreaded(mutexPool, numThreads);
+  logger.write(
+    "Root recursive values (white's perspective): winloss " + Global::doubleToString(rootWinLossBefore) + " -> " +
+    Global::doubleToString(book->getRoot().recursiveValues().winLossValue) + ", score " + Global::doubleToString(rootScoreBefore) +
+    " -> " + Global::doubleToString(book->getRoot().recursiveValues().scoreMean)
+  );
+
+  logger.write("Saving to " + outputBookFile);
+  book->saveToFile(outputBookFile);
+  // Keep the config that genbook saved next to the input book with the output book too, since the merged book
+  // was made with the same search settings.
+  if(FileUtils::exists(bookFile + ".cfg")) {
+    std::ofstream out;
+    FileUtils::open(out, outputBookFile + ".cfg");
+    out << FileUtils::readFile(bookFile + ".cfg");
+    out.close();
+  }
   delete book;
   ScoreValue::freeTables();
   logger.write("DONE");
