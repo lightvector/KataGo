@@ -232,12 +232,7 @@ void Search::setPlayerAndClearHistory(Player pla) {
   clearSearch();
   rootPla = pla;
   plaThatSearchIsFor = C_EMPTY;
-  rootBoard.clearSimpleKoLoc();
-  Rules rules = rootHistory.rules;
-  //Preserve this value even when we get multiple moves in a row by some player
-  bool assumeMultipleStartingBlackMovesAreHandicap = rootHistory.assumeMultipleStartingBlackMovesAreHandicap;
-  rootHistory.clear(rootBoard,rootPla,rules,rootHistory.encorePhase);
-  rootHistory.setAssumeMultipleStartingBlackMovesAreHandicap(assumeMultipleStartingBlackMovesAreHandicap);
+  rootHistory.restartWithPlayerToMove(rootBoard,rootPla);
   applyHistoryModesToRootHistory();
 
   rootKoHashTable->recompute(rootHistory);

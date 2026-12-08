@@ -151,6 +151,11 @@ struct BoardHistory {
 
   //Clears all history and status and bonus points, sets encore phase and rules
   void clear(const Board& board, Player pla, const Rules& rules, int encorePhase);
+  //Restarts the history at the current position with pla to move. pla must not be the player to move, as for
+  //consecutive moves by the same player. Like clear(), but keeps the rules, the cleanup phase, the turn number,
+  //assumeMultipleStartingBlackMovesAreHandicap, and the number of handicap stones once later moves can no longer
+  //change it. Also clears the simple ko location on board, since that ko ban was for the other player.
+  void restartWithPlayerToMove(Board& board, Player pla);
   //Set only the komi field of the rules, does not clear history, does recompute game score if game is over.
   void setKomi(float newKomi);
   //Set the initial turn number. Affects nothing else.

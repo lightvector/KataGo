@@ -374,16 +374,34 @@ struct GTPEngine {
   //for undo, whereas the one in search does.
   Board initialBoard;
   Player initialPla;
+  int64_t initialTurnNumber;
+  //The cleanup phase that the game record starts in, nonzero only for a loaded sgf that records one. It is kept
+  //independent of the current rules and of preventEncore, so that rule changes can be undone exactly. The phase the
+  //game actually starts in is given by startingEncorePhase().
+  int recordedInitialEncorePhase;
   vector<Move> moveHistory;
+  //Parallel to moveHistory. For a move made as a pass for ko, moveHistory holds a pass and this holds the location
+  //of the pass for ko. Board::NULL_LOC for every other move. Replays make such a move as a pass for ko whenever it is
+  //one in the replayed position, and as an ordinary pass otherwise, for example under area scoring. So rule changes
+  //turn passes for ko into passes and back without losing them.
+  vector<Loc> passForKoLocs;
+  //A search for the player not to move restarts the bot's history at the current position, as a move out of turn
+  //does, but without any move being recorded here. Afterwards, the bot's history, such as ko recapture blocks and
+  //consecutive passes, may differ from a replay of the record. Set when such a search starts.
+  bool botHistoryMayDifferFromRecord;
 
-  //Root winLoss values from white's perspective of the genmove-style searches done since the position was last set,
-  //and the player that each search was for. There is at most one entry per position.
-  vector<double> recentWinLossValues;
-  vector<Player> recentWinLossValuePlas;
-  //Number of moves in the history at the time of the search for the last entry of recentWinLossValues.
-  size_t recentWinLossValuesLastTurnIdx;
-  double lastSearchFactor;
-  double desiredDynamicPDAForWhite;
+  //Results of genmove-style searches, part of the game record. Entry t is for the position after the first t moves.
+  //Only searches for the side to move in the record are kept, and searching a position again replaces its entry.
+  //Resignation, dynamic playout doubling advantage and search time factors are computed from these entries, so
+  //undoing moves also undoes their effect.
+  struct SearchResult {
+    bool exists;
+    //Root winLoss value, from white's perspective.
+    double winLossValue;
+    //The dynamic playout doubling advantage computed for this search.
+    double dynamicPDAForWhite;
+  };
+  vector<SearchResult> searchResultByTurn;
   std::unique_ptr<PatternBonusTable> patternBonusTable;
 
   double delayMoveScale;
@@ -432,12 +450,12 @@ struct GTPEngine {
      wTimeControls(),
      initialBoard(),
      initialPla(P_BLACK),
+     initialTurnNumber(0),
+     recordedInitialEncorePhase(0),
      moveHistory(),
-     recentWinLossValues(),
-     recentWinLossValuePlas(),
-     recentWinLossValuesLastTurnIdx(0),
-     lastSearchFactor(1.0),
-     desiredDynamicPDAForWhite(0.0),
+     passForKoLocs(),
+     botHistoryMayDifferFromRecord(false),
+     searchResultByTurn(),
      patternBonusTable(std::move(pbTable)),
      delayMoveScale(delayScale),
      delayMoveMax(delayMax),
@@ -573,8 +591,7 @@ struct GTPEngine {
       Board board(boardXSize,boardYSize);
       Player pla = P_BLACK;
       BoardHistory hist(board,pla,currentRules,0,Search::resolveHistoryModes(genmoveParams,nnEval));
-      vector<Move> newMoveHistory;
-      setPositionAndRules(pla,board,hist,board,pla,newMoveHistory);
+      setPositionAndRules(pla,board,hist,0);
       clearStatsForNewGame();
     }
   }
@@ -585,19 +602,190 @@ struct GTPEngine {
       bot->setCopyOfExternalPatternBonusTable(patternBonusTable);
   }
 
-  void setPositionAndRules(Player pla, const Board& board, const BoardHistory& h, const Board& newInitialBoard, Player newInitialPla, const vector<Move>& newMoveHistory) {
+  //Returns the phase that a game whose record starts in recordedPhase starts in under the given rules.
+  //Cleanup phases exist only under territory scoring, and are never entered if preventEncore is set.
+  int startingEncorePhase(const Rules& rules, int recordedPhase) const {
+    if(preventEncore || rules.scoringRule != Rules::SCORING_TERRITORY)
+      return 0;
+    return recordedPhase;
+  }
+  int startingEncorePhase(const Rules& rules) const {
+    return startingEncorePhase(rules,recordedInitialEncorePhase);
+  }
+
+  //Starts a new game at board with pla to move and no moves yet. h must be a history with no moves that starts in
+  //the phase that startingEncorePhase gives for newRecordedInitialEncorePhase.
+  void setPositionAndRules(Player pla, const Board& board, const BoardHistory& h, int newRecordedInitialEncorePhase) {
     BoardHistory hist(h);
     //Ensure we always have this value correct
     hist.setAssumeMultipleStartingBlackMovesAreHandicap(assumeMultipleStartingBlackMovesAreHandicap);
+    testAssert(hist.moveHistory.size() == 0);
+    testAssert(hist.initialEncorePhase == startingEncorePhase(hist.rules,newRecordedInitialEncorePhase));
 
     currentRules = hist.rules;
     bot->setPosition(pla,board,hist);
-    initialBoard = newInitialBoard;
-    initialPla = newInitialPla;
-    moveHistory = newMoveHistory;
-    recentWinLossValues.clear();
-    recentWinLossValuePlas.clear();
-    updateDynamicPDA();
+    initialBoard = board;
+    initialPla = pla;
+    initialTurnNumber = hist.initialTurnNumber;
+    recordedInitialEncorePhase = newRecordedInitialEncorePhase;
+    moveHistory.clear();
+    passForKoLocs.clear();
+    botHistoryMayDifferFromRecord = false;
+    searchResultByTurn.clear();
+  }
+
+  //Call at the start of each command, after stopping any search, so that commands that read the bot's board and
+  //history, such as showboard, printsgf and final_score, see the actual game rather than the history restart from
+  //a search for the player not to move.
+  void syncBotWithRecord() {
+    if(botHistoryMayDifferFromRecord)
+      rebuildBotFromRecord();
+  }
+
+  //Call right before starting a search for pla. The bot matches the record at this point, since searches only start
+  //from commands, each command starts at most one search, and the command loop calls syncBotWithRecord first.
+  void noteSearchStartingFor(Player pla) {
+    if(pla != bot->getRootPla())
+      botHistoryMayDifferFromRecord = true;
+  }
+
+  void rebuildBotFromRecord() {
+    GameRecord record = getGameRecord();
+    const bool allowNewPassForKo = false;
+    size_t failedMoveIdx;
+    bool failedAsNewPassForKo;
+    bool suc = setGameFromRecord(record,record.moves.size(),allowNewPassForKo,failedMoveIdx,failedAsNewPassForKo);
+    testAssert(suc);
+  }
+
+  //Makes a move and records it, the same way for live play and for replaying recorded moves.
+  //passForKoLoc is the location of a move recorded as a pass for ko, or Board::NULL_LOC for any other move.
+  //If allowNewPassForKo is false, fails if loc would be interpreted as a pass for ko although it was not recorded as
+  //one, since that would change what the move did. Sets *failedAsNewPassForKo, if not null, to whether that happened.
+  bool makeMoveAndRecord(Loc loc, Player pla, Loc passForKoLoc, bool allowNewPassForKo, bool* failedAsNewPassForKo) {
+    if(failedAsNewPassForKo != nullptr)
+      *failedAsNewPassForKo = false;
+    //Make the move exactly as a replay of the record would, without any history restart from a search.
+    if(botHistoryMayDifferFromRecord)
+      rebuildBotFromRecord();
+
+    const Board& board = bot->getRootBoard();
+    const BoardHistory& hist = bot->getRootHist();
+    //A move out of turn clears the history, which removes all ko recapture blocks, so it is never a pass for ko.
+    const bool isInTurn = pla == bot->getRootPla();
+    Loc locToPlay = loc;
+    if(passForKoLoc != Board::NULL_LOC)
+      locToPlay = (isInTurn && hist.isPassForKo(board,passForKoLoc,pla)) ? passForKoLoc : Board::PASS_LOC;
+    else if(isInTurn && hist.isPassForKo(board,loc,pla)) {
+      if(!allowNewPassForKo) {
+        if(failedAsNewPassForKo != nullptr)
+          *failedAsNewPassForKo = true;
+        return false;
+      }
+      passForKoLoc = loc;
+    }
+    if(!bot->makeMove(locToPlay,pla,preventEncore))
+      return false;
+    moveHistory.emplace_back(passForKoLoc != Board::NULL_LOC ? Board::PASS_LOC : loc, pla);
+    passForKoLocs.push_back(passForKoLoc);
+    return true;
+  }
+
+  //Writes the whole game record, under the current rules. The bot's own history may restart partway through the
+  //game, after consecutive moves by the same player.
+  void writeSgfOfRecord(ostream& out, double overrideFinishedWhiteScore) const {
+    //Passes for ko exist only under territory scoring and only if this engine may enter cleanup phases. Otherwise
+    //recorded passes for ko were made as ordinary passes, and are written that way.
+    //A recorded pass for ko that was not valid where it was made can only come from a loaded sgf, and is written as
+    //it was recorded. Replaying the sgf treats it as an ordinary pass again.
+    const bool writePassesForKo = !preventEncore && currentRules.scoringRule == Rules::SCORING_TERRITORY;
+    const vector<Loc> passForKoLocsToWrite = writePassesForKo ? passForKoLocs : vector<Loc>(moveHistory.size(),Board::NULL_LOC);
+    const bool tryNicerRulesString = true;
+    WriteSgf::writeSgfForMoves(
+      out,"","",bot->getRootHist(),initialBoard,initialPla,startingEncorePhase(currentRules),
+      moveHistory,passForKoLocsToWrite,tryNicerRulesString,overrideFinishedWhiteScore
+    );
+  }
+
+  //Everything needed to rebuild the current game under possibly different rules.
+  struct GameRecord {
+    Rules rules;
+    Board initialBoard;
+    Player initialPla;
+    int64_t initialTurnNumber;
+    int recordedInitialEncorePhase;
+    vector<Move> moves;
+    vector<Loc> passForKoLocs;
+    vector<SearchResult> searchResultByTurn;
+  };
+
+  GameRecord getGameRecord() const {
+    return GameRecord{
+      currentRules,initialBoard,initialPla,initialTurnNumber,recordedInitialEncorePhase,moveHistory,passForKoLocs,searchResultByTurn
+    };
+  }
+
+  //Starts the game in record and replays its first numMoves moves, as in makeMoveAndRecord, keeping the search
+  //results for the positions up to there.
+  //If a move fails, returns false and sets failedMoveIdx and failedAsNewPassForKo, leaving the game replayed up to
+  //before that move and with no search results.
+  bool setGameFromRecord(
+    const GameRecord& record, size_t numMoves, bool allowNewPassForKo, size_t& failedMoveIdx, bool& failedAsNewPassForKo
+  ) {
+    testAssert(numMoves <= record.moves.size() && record.moves.size() == record.passForKoLocs.size());
+    Board board = record.initialBoard;
+    BoardHistory hist(
+      board,record.initialPla,record.rules,startingEncorePhase(record.rules,record.recordedInitialEncorePhase),
+      Search::resolveHistoryModes(genmoveParams,nnEval)
+    );
+    hist.setInitialTurnNumber(record.initialTurnNumber);
+    setPositionAndRules(record.initialPla,board,hist,record.recordedInitialEncorePhase);
+    for(size_t i = 0; i<numMoves; i++) {
+      if(!makeMoveAndRecord(record.moves[i].loc,record.moves[i].pla,record.passForKoLocs[i],allowNewPassForKo,&failedAsNewPassForKo)) {
+        failedMoveIdx = i;
+        return false;
+      }
+    }
+    searchResultByTurn = record.searchResultByTurn;
+    if(searchResultByTurn.size() > numMoves+1)
+      searchResultByTurn.resize(numMoves+1);
+    return true;
+  }
+
+  //The player to move in the record after its first turn moves.
+  Player sideToMoveInRecord(size_t turn) const {
+    testAssert(turn <= moveHistory.size());
+    return turn == 0 ? initialPla : getOpp(moveHistory[turn-1].pla);
+  }
+
+  //The win/loss values of the search results for positions before endTurn, in order, and the player of each search.
+  void getRecordedWinLossValues(size_t endTurn, vector<double>& values, vector<Player>& plas) const {
+    values.clear();
+    plas.clear();
+    for(size_t t = 0; t < std::min(endTurn,searchResultByTurn.size()); t++) {
+      if(searchResultByTurn[t].exists) {
+        values.push_back(searchResultByTurn[t].winLossValue);
+        plas.push_back(sideToMoveInRecord(t));
+      }
+    }
+  }
+
+  //The dynamic playout doubling advantage for a search at the current position: the one computed for the most recent
+  //earlier search result, adjusted according to that search's value. Must be called while the bot matches the record.
+  double computeDynamicPDAForWhite() const {
+    vector<double> lastValue;
+    double dynamicPDAForWhite = 0.0;
+    for(size_t t = std::min(moveHistory.size(),searchResultByTurn.size()); t > 0; t--) {
+      if(searchResultByTurn[t-1].exists) {
+        lastValue.push_back(searchResultByTurn[t-1].winLossValue);
+        dynamicPDAForWhite = searchResultByTurn[t-1].dynamicPDAForWhite;
+        break;
+      }
+    }
+    updateDynamicPDAHelper(
+      bot->getRootBoard(),bot->getRootHist(),dynamicPlayoutDoublingAdvantageCapPerOppLead,lastValue,dynamicPDAForWhite
+    );
+    return dynamicPDAForWhite;
   }
 
   void clearBoard() {
@@ -607,8 +795,7 @@ struct GTPEngine {
     Board board(newXSize,newYSize);
     Player pla = P_BLACK;
     BoardHistory hist(board,pla,currentRules,0,Search::resolveHistoryModes(genmoveParams,nnEval));
-    vector<Move> newMoveHistory;
-    setPositionAndRules(pla,board,hist,board,pla,newMoveHistory);
+    setPositionAndRules(pla,board,hist,0);
     clearStatsForNewGame();
   }
 
@@ -630,38 +817,24 @@ struct GTPEngine {
     Player pla = P_BLACK;
     BoardHistory hist(board,pla,currentRules,0,Search::resolveHistoryModes(genmoveParams,nnEval));
     hist.setInitialTurnNumber(board.numStonesOnBoard()); //Heuristic to guess at what turn this is
-    vector<Move> newMoveHistory;
-    setPositionAndRules(pla,board,hist,board,pla,newMoveHistory);
+    setPositionAndRules(pla,board,hist,0);
     clearStatsForNewGame();
     return true;
   }
 
   void updateKomiIfNew(float newKomi) {
-    //Values from searches under a different komi do not count towards resignation. Controllers that resend
-    //the same komi every move must not lose the values.
-    if(newKomi != currentRules.komi) {
-      recentWinLossValues.clear();
-      recentWinLossValuePlas.clear();
-    }
+    //Results of searches under a different komi are not comparable. Controllers that resend the same komi every
+    //move must not lose them.
+    if(newKomi != currentRules.komi)
+      searchResultByTurn.clear();
     bot->setKomiIfNew(newKomi);
     currentRules.komi = newKomi;
   }
 
-  void updateDynamicPDA() {
-    updateDynamicPDAHelper(
-      bot->getRootBoard(),bot->getRootHist(),
-      dynamicPlayoutDoublingAdvantageCapPerOppLead,
-      recentWinLossValues,
-      desiredDynamicPDAForWhite
-    );
-  }
-
   bool play(Loc loc, Player pla) {
     testAssert(bot->getRootHist().rules == currentRules);
-    bool suc = bot->makeMove(loc,pla,preventEncore);
-    if(suc)
-      moveHistory.emplace_back(loc,pla);
-    return suc;
+    const bool allowNewPassForKo = true;
+    return makeMoveAndRecord(loc,pla,Board::NULL_LOC,allowNewPassForKo,nullptr);
   }
 
   bool undo() {
@@ -669,20 +842,13 @@ struct GTPEngine {
       return false;
     testAssert(bot->getRootHist().rules == currentRules);
 
-    vector<Move> moveHistoryCopy = moveHistory;
-
-    Board undoneBoard = initialBoard;
-    BoardHistory undoneHist(undoneBoard,initialPla,currentRules,0,Search::resolveHistoryModes(genmoveParams,nnEval));
-    undoneHist.setInitialTurnNumber(bot->getRootHist().initialTurnNumber);
-    vector<Move> emptyMoveHistory;
-    setPositionAndRules(initialPla,undoneBoard,undoneHist,initialBoard,initialPla,emptyMoveHistory);
-
-    for(int i = 0; i<moveHistoryCopy.size()-1; i++) {
-      Loc moveLoc = moveHistoryCopy[i].loc;
-      Player movePla = moveHistoryCopy[i].pla;
-      bool suc = play(moveLoc,movePla);
-      testAssert(suc);
-    }
+    //Replaying the same moves under the same rules always reproduces the same game.
+    GameRecord record = getGameRecord();
+    const bool allowNewPassForKo = false;
+    size_t failedMoveIdx;
+    bool failedAsNewPassForKo;
+    bool suc = setGameFromRecord(record,record.moves.size()-1,allowNewPassForKo,failedMoveIdx,failedAsNewPassForKo);
+    testAssert(suc);
     return true;
   }
 
@@ -698,26 +864,32 @@ struct GTPEngine {
       return false;
     }
 
-    vector<Move> moveHistoryCopy = moveHistory;
-
-    Board board = initialBoard;
-    BoardHistory hist(board,initialPla,newRules,0,Search::resolveHistoryModes(genmoveParams,nnEval));
-    hist.setInitialTurnNumber(bot->getRootHist().initialTurnNumber);
-    vector<Move> emptyMoveHistory;
-    setPositionAndRules(initialPla,board,hist,initialBoard,initialPla,emptyMoveHistory);
-
-    for(int i = 0; i<moveHistoryCopy.size(); i++) {
-      Loc moveLoc = moveHistoryCopy[i].loc;
-      Player movePla = moveHistoryCopy[i].pla;
-      bool suc = play(moveLoc,movePla);
-
-      //Because internally we use a highly tolerant test, we don't expect this to actually trigger
-      //even if a rules change did make some earlier moves illegal. But this check simply futureproofs
-      //things in case we ever do
-      if(!suc) {
-        error = "Could not make the rules change, some earlier moves in the game would now become illegal.";
-        return false;
-      }
+    //Replay is tolerant of ko and suicide, and passes for ko become ordinary passes under rules without them.
+    //The replay can still fail if the new rules have cleanup phases and an earlier ko capture would become a pass
+    //for ko, which changes the board. In that case keep the old rules and game.
+    GameRecord oldRecord = getGameRecord();
+    GameRecord newRecord = oldRecord;
+    newRecord.rules = newRules;
+    //Results of searches under different rules are not comparable.
+    newRecord.searchResultByTurn.clear();
+    const bool allowNewPassForKo = false;
+    size_t failedMoveIdx;
+    bool failedAsNewPassForKo;
+    if(!setGameFromRecord(newRecord,newRecord.moves.size(),allowNewPassForKo,failedMoveIdx,failedAsNewPassForKo)) {
+      size_t restoreFailedMoveIdx;
+      bool restoreFailedAsNewPassForKo;
+      bool restored = setGameFromRecord(
+        oldRecord,oldRecord.moves.size(),allowNewPassForKo,restoreFailedMoveIdx,restoreFailedAsNewPassForKo
+      );
+      testAssert(restored);
+      const Move& move = oldRecord.moves[failedMoveIdx];
+      string moveStr =
+        "move " + Global::uint64ToString(failedMoveIdx+1) + " of the game (" + PlayerIO::playerToStringShort(move.pla) + " " +
+        Location::toString(move.loc,oldRecord.initialBoard.x_size,oldRecord.initialBoard.y_size) + ")";
+      error =
+        "Could not make the rules change, because under the new rules " + moveStr +
+        (failedAsNewPassForKo ? " would be a pass for ko instead of a ko capture" : " would be illegal");
+      return false;
     }
     return true;
   }
@@ -731,23 +903,28 @@ struct GTPEngine {
   //rebuild-and-replay (undo, kata-set-rules) would produce.
   void rereplayGameForHistoryModesChange() {
     testAssert(bot->getRootHist().rules == currentRules);
-    vector<Move> moveHistoryCopy = moveHistory;
-
-    Board board = initialBoard;
-    BoardHistory hist(board,initialPla,currentRules,0,Search::resolveHistoryModes(genmoveParams,nnEval));
-    hist.setInitialTurnNumber(bot->getRootHist().initialTurnNumber);
-    vector<Move> emptyMoveHistory;
-    setPositionAndRules(initialPla,board,hist,initialBoard,initialPla,emptyMoveHistory);
-
-    for(int i = 0; i<moveHistoryCopy.size(); i++) {
-      //Tolerant internal replay, same as undo() - the mode never affects move legality.
-      bool suc = play(moveHistoryCopy[i].loc,moveHistoryCopy[i].pla);
-      testAssert(suc);
-    }
+    //Same as undo(), the modes never affect move legality or passes for ko.
+    GameRecord record = getGameRecord();
+    //The modes affect scoring, so results of searches under the old modes are not comparable.
+    record.searchResultByTurn.clear();
+    const bool allowNewPassForKo = false;
+    size_t failedMoveIdx;
+    bool failedAsNewPassForKo;
+    bool suc = setGameFromRecord(record,record.moves.size(),allowNewPassForKo,failedMoveIdx,failedAsNewPassForKo);
+    testAssert(suc);
   }
 
-  void ponder() {
-    bot->ponder(lastSearchFactor);
+  void ponder(double searchFactorWhenWinningThreshold, double searchFactorWhenWinning) {
+    //Use the search time factor of the player of the most recent search result, normally the side the bot plays.
+    vector<double> winLossValues;
+    vector<Player> winLossValuePlas;
+    getRecordedWinLossValues(moveHistory.size()+1,winLossValues,winLossValuePlas);
+    double searchFactor = 1.0;
+    if(winLossValuePlas.size() > 0)
+      searchFactor = PlayUtils::getSearchFactor(
+        searchFactorWhenWinningThreshold,searchFactorWhenWinning,genmoveParams,winLossValues,winLossValuePlas.back()
+      );
+    bot->ponder(searchFactor);
   }
 
   struct GenmoveArgs {
@@ -1081,9 +1258,8 @@ struct GTPEngine {
     handleGenMoveResult(pla,bot->getSearchStopAndWait(),logger,gargs,args,genmoveMoveLoc,response,responseIsError,moveLocToPlay);
     printGTPResponse(response,responseIsError);
     if(moveLocToPlay != Board::NULL_LOC && playChosenMove) {
-      bool suc = bot->makeMove(moveLocToPlay,pla,preventEncore);
-      if(suc)
-        moveHistory.emplace_back(moveLocToPlay,pla);
+      const bool allowNewPassForKo = true;
+      bool suc = makeMoveAndRecord(moveLocToPlay,pla,Board::NULL_LOC,allowNewPassForKo,nullptr);
       if(!suc) {
         ostringstream sout;
         sout << "Engine chose move but makeMove failed" << "\n";
@@ -1144,8 +1320,8 @@ struct GTPEngine {
       isGenmoveParams = true;
     }
 
-    //Update dynamic PDA given whatever the most recent values are, if we're using dynamic
-    updateDynamicPDA();
+    //Dynamic PDA from the most recent search results, if we're using dynamic
+    const double desiredDynamicPDAForWhite = computeDynamicPDAForWhite();
 
     SearchParams paramsToUse = genmoveParams;
     //Make sure we have the right parameters, in case someone updated params in the meantime.
@@ -1176,8 +1352,10 @@ struct GTPEngine {
 
 
     //Play faster when winning
-    double searchFactor = PlayUtils::getSearchFactor(gargs.searchFactorWhenWinningThreshold,gargs.searchFactorWhenWinning,paramsToUse,recentWinLossValues,pla);
-    lastSearchFactor = searchFactor;
+    vector<double> winLossValues;
+    vector<Player> winLossValuePlas;
+    getRecordedWinLossValues(moveHistory.size(),winLossValues,winLossValuePlas);
+    double searchFactor = PlayUtils::getSearchFactor(gargs.searchFactorWhenWinningThreshold,gargs.searchFactorWhenWinning,paramsToUse,winLossValues,pla);
 
     bot->setAvoidMoveUntilByLoc(args.avoidMoveUntilByLocBlack,args.avoidMoveUntilByLocWhite);
     bot->setRootFocus(args.focusMoves,args.focusWeights,args.focusProb);
@@ -1186,6 +1364,7 @@ struct GTPEngine {
     int expectedSearchId = (genmoveExpectedId.load() + 1) & 0x3FFFFFFF;
     genmoveExpectedId.store(expectedSearchId);
 
+    noteSearchStartingFor(pla);
     if(args.analyzing) {
       std::function<void(const Search* search)> callback = getAnalyzeCallback(pla,args);
       if(args.showOwnership || args.showOwnershipStdev || args.showMovesOwnership || args.showMovesOwnershipStdev)
@@ -1261,21 +1440,25 @@ struct GTPEngine {
     }
 
     //Record data for resignation or adjusting handicap behavior ------------------------
-    //Searching the same position again, which can happen with the commands that search without playing the move,
-    //replaces the earlier value so that it does not count as another turn.
-    //Uses our own moveHistory since the one in search restarts upon consecutive moves by the same side.
-    size_t turnIdx = moveHistory.size();
-    if(!recentWinLossValues.empty() && recentWinLossValuesLastTurnIdx == turnIdx) {
-      recentWinLossValues.pop_back();
-      recentWinLossValuePlas.pop_back();
+    //The resignation decision uses this search's value after those of the earlier search results in the record.
+    const size_t turnIdx = moveHistory.size();
+    vector<double> winLossValues;
+    vector<Player> winLossValuePlas;
+    getRecordedWinLossValues(turnIdx,winLossValues,winLossValuePlas);
+    winLossValues.push_back(winLossValue);
+    winLossValuePlas.push_back(pla);
+    //Only keep the result of a search for the side to move in the record. A search for the other player, such as
+    //for a move out of turn, is not comparable with the others.
+    if(pla == sideToMoveInRecord(turnIdx)) {
+      SearchResult result = SearchResult{true,winLossValue,computeDynamicPDAForWhite()};
+      if(searchResultByTurn.size() <= turnIdx)
+        searchResultByTurn.resize(turnIdx+1,SearchResult{false,0.0,0.0});
+      searchResultByTurn[turnIdx] = result;
     }
-    recentWinLossValues.push_back(winLossValue);
-    recentWinLossValuePlas.push_back(pla);
-    recentWinLossValuesLastTurnIdx = turnIdx;
 
     //Decide whether we should resign---------------------
     bool resigned = gargs.allowResignation && shouldResign(
-      search->getRootBoard(),search->getRootHist(),pla,recentWinLossValues,recentWinLossValuePlas,lead,
+      search->getRootBoard(),search->getRootHist(),pla,winLossValues,winLossValuePlas,lead,
       gargs.resignThreshold,gargs.resignConsecTurns,gargs.resignMinScoreDifference,gargs.resignMinMovesPerBoardArea
     );
 
@@ -1407,8 +1590,7 @@ struct GTPEngine {
     response = Global::trim(response);
     (void)responseIsError;
 
-    vector<Move> newMoveHistory;
-    setPositionAndRules(pla,board,hist,board,pla,newMoveHistory);
+    setPositionAndRules(pla,board,hist,0);
     clearStatsForNewGame();
   }
 
@@ -1449,8 +1631,7 @@ struct GTPEngine {
     response = Global::trim(response);
     (void)responseIsError;
 
-    vector<Move> newMoveHistory;
-    setPositionAndRules(pla,board,hist,board,pla,newMoveHistory);
+    setPositionAndRules(pla,board,hist,0);
     clearStatsForNewGame();
   }
 
@@ -1470,6 +1651,7 @@ struct GTPEngine {
       bot->setAlwaysIncludeOwnerMap(false);
 
     double searchFactor = 1e40; //go basically forever
+    noteSearchStartingFor(pla);
     bot->analyzeAsync(pla, searchFactor, args.secondsPerReport, args.secondsPerReport, callback);
   }
 
@@ -1671,10 +1853,8 @@ struct GTPEngine {
         //If evaluating from a player other than the one naturally to move, rebuild the history so that player
         //is to move (mirrors how the analysis engine handles a player switch). The NN evaluator asserts that
         //nextPla matches the history's presumed next mover. This resets ko/pass history for the position.
-        if(nextPla != hist.presumedNextMovePla) {
-          board.clearSimpleKoLoc();
-          hist.clear(board,nextPla,hist.rules,hist.encorePhase);
-        }
+        if(nextPla != hist.presumedNextMovePla)
+          hist.restartWithPlayerToMove(board,nextPla);
 
         MiscNNInputParams nnInputParams;
         nnInputParams.playoutDoublingAdvantage =
@@ -2341,6 +2521,8 @@ int MainCmds::gtp(const vector<string>& args) {
 
       if(line.length() == 0)
         continue;
+
+      engine->syncBotWithRecord();
 
       if(logAllGTPCommunication)
         logger.write("Controller: " + line);
@@ -3410,8 +3592,7 @@ int MainCmds::gtp(const vector<string>& args) {
           Player pla = P_WHITE;
           BoardHistory hist(board,pla,engine->getCurrentRules(),0,Search::resolveHistoryModes(engine->getGenmoveParams(),engine->nnEval));
           hist.setInitialTurnNumber(board.numStonesOnBoard()); //Should give more accurate temperaure and time control behavior
-          vector<Move> newMoveHistory;
-          engine->setPositionAndRules(pla,board,hist,board,pla,newMoveHistory);
+          engine->setPositionAndRules(pla,board,hist,0);
         }
       }
     }
@@ -3515,9 +3696,7 @@ int MainCmds::gtp(const vector<string>& args) {
           Player sgfInitialNextPla;
           BoardHistory sgfInitialHist;
           Rules sgfRules;
-          Board sgfBoard;
-          Player sgfNextPla;
-          BoardHistory sgfHist;
+          GTPEngine::GameRecord sgfRecord;
 
           bool sgfParseSuccess = false;
           std::unique_ptr<CompactSgf> sgf = nullptr;
@@ -3563,18 +3742,31 @@ int MainCmds::gtp(const vector<string>& args) {
               }
             }
 
-            //Set up with the BoardHistoryModes the bot will be using BEFORE replaying the
-            //moves, so that any game-end adjudication happening during the replay matches what the
-            //same moves would give if entered via play commands on the bot's own history.
+            //Start in the cleanup phase recorded in the sgf only if this engine may enter cleanup phases at all.
+            const int sgfRecordedEncorePhase = sgf->getBeganInEncorePhase();
             sgf->setupInitialBoardAndHist(
               sgfRules, sgfInitialBoard, sgfInitialNextPla, sgfInitialHist,
-              Search::resolveHistoryModes(engine->getGenmoveParams(), engine->nnEval)
+              Search::resolveHistoryModes(engine->getGenmoveParams(), engine->nnEval),
+              !preventEncore
             );
-            sgfInitialHist.setInitialTurnNumber(sgfInitialBoard.numStonesOnBoard()); //Should give more accurate temperaure and time control behavior
-            sgfBoard = sgfInitialBoard;
-            sgfNextPla = sgfInitialNextPla;
-            sgfHist = sgfInitialHist;
-            sgf->playMovesTolerant(sgfBoard,sgfNextPla,sgfHist,moveNumber,preventEncore);
+            if(sgfRecordedEncorePhase != 0 && sgfInitialHist.initialEncorePhase == 0) {
+              string msg = "Sgf records that the game began in a cleanup phase, but starting in the main phase instead";
+              msg += preventEncore ? " because preventCleanupPhase is enabled" : " because the rules use area scoring";
+              logger.write(msg);
+              if(!logger.isLoggingToStderr())
+                cerr << msg << endl;
+            }
+
+            //The moves are replayed below exactly as if they were entered by play commands, so that undo and rule
+            //changes, which replay them that way, reproduce the same game. Passes marked as passes for ko in the
+            //sgf are recorded as passes for ko, even when they are ordinary passes under the current rules.
+            sgfRecord.rules = sgfRules;
+            sgfRecord.initialBoard = sgfInitialBoard;
+            sgfRecord.initialPla = sgfInitialNextPla;
+            sgfRecord.initialTurnNumber = sgfInitialBoard.numStonesOnBoard(); //Should give more accurate temperaure and time control behavior
+            sgfRecord.recordedInitialEncorePhase = sgfRecordedEncorePhase;
+            sgfRecord.moves = sgf->moves;
+            sgfRecord.passForKoLocs = sgf->passForKoLocs;
 
             sgf = nullptr;
             sgfParseSuccess = true;
@@ -3591,16 +3783,37 @@ int MainCmds::gtp(const vector<string>& args) {
           }
 
           if(sgfParseSuccess) {
-            if(sgfRules.komi != engine->getCurrentRules().komi) {
-              ostringstream out;
-              out << "Changing komi to " << sgfRules.komi;
-              logger.write(out.str());
-              if(!logger.isLoggingToStderr())
-                cerr << out.str() << endl;
-            }
+            const GTPEngine::GameRecord oldRecord = engine->getGameRecord();
+            const int oldXSize = engine->bot->getRootBoard().x_size;
+            const int oldYSize = engine->bot->getRootBoard().y_size;
             maybeSaveAvoidPatterns(false);
-            engine->setOrResetBoardSize(cfg,logger,seedRand,sgfBoard.x_size,sgfBoard.y_size,logger.isLoggingToStderr());
-            engine->setPositionAndRules(sgfNextPla, sgfBoard, sgfHist, sgfInitialBoard, sgfInitialNextPla, sgfHist.moveHistory);
+            engine->setOrResetBoardSize(cfg,logger,seedRand,sgfInitialBoard.x_size,sgfInitialBoard.y_size,logger.isLoggingToStderr());
+            const bool allowNewPassForKo = true;
+            size_t failedMoveIdx;
+            bool failedAsNewPassForKo;
+            if(engine->setGameFromRecord(sgfRecord,moveNumber,allowNewPassForKo,failedMoveIdx,failedAsNewPassForKo)) {
+              if(sgfRules.komi != oldRecord.rules.komi) {
+                ostringstream out;
+                out << "Changing komi to " << sgfRules.komi;
+                logger.write(out.str());
+                if(!logger.isLoggingToStderr())
+                  cerr << out.str() << endl;
+              }
+            }
+            else {
+              //Put back the game from before the loadsgf.
+              engine->setOrResetBoardSize(cfg,logger,seedRand,oldXSize,oldYSize,logger.isLoggingToStderr());
+              size_t restoreFailedMoveIdx;
+              bool restoreFailedAsNewPassForKo;
+              bool restored = engine->setGameFromRecord(
+                oldRecord,oldRecord.moves.size(),false,restoreFailedMoveIdx,restoreFailedAsNewPassForKo
+              );
+              testAssert(restored);
+              responseIsError = true;
+              response =
+                "Could not load sgf: Illegal move in " + filename + " turn " + Global::uint64ToString(failedMoveIdx) +
+                " move " + Location::toString(sgfRecord.moves[failedMoveIdx].loc, sgfInitialBoard.x_size, sgfInitialBoard.y_size);
+            }
           }
         }
       }
@@ -3620,7 +3833,7 @@ int MainCmds::gtp(const vector<string>& args) {
             engine->computeAnticipatedWinnerAndScore(winner,finalWhiteMinusBlackScore);
             overrideFinalScore = finalWhiteMinusBlackScore;
           }
-          WriteSgf::writeSgf(out,"","",engine->bot->getRootHist(),NULL,true,false,overrideFinalScore);
+          engine->writeSgfOfRecord(out,overrideFinalScore);
         };
 
         if(pieces.size() == 0 || pieces[0] == "-") {
@@ -3852,7 +4065,7 @@ int MainCmds::gtp(const vector<string>& args) {
       break;
 
     if(maybeStartPondering && ponderingEnabled)
-      engine->ponder();
+      engine->ponder(searchFactorWhenWinningThreshold,searchFactorWhenWinning);
 
   } //Close read loop
 

@@ -380,6 +380,24 @@ void BoardHistory::clear(const Board& board, Player pla, const Rules& r, int ePh
   whiteHandicapBonusScore = (float)computeWhiteHandicapBonus();
 }
 
+void BoardHistory::restartWithPlayerToMove(Board& board, Player pla) {
+  testAssert(pla != presumedNextMovePla);
+  const Rules rulesToKeep = rules;
+  const int encorePhaseToKeep = encorePhase;
+  const int64_t turnNumber = getCurrentTurnNumber();
+  const bool assumeMultipleStartingBlackMovesAreHandicapToKeep = assumeMultipleStartingBlackMovesAreHandicap;
+  //Once final, the count would otherwise be lost, since the restarted history starts from a board that may also
+  //have white stones. Before that, the handicap stones played so far are on the board and are still counted.
+  const int numHandicapStonesToKeep = (overrideNumHandicapStones >= 0 || handicapBonusIsFinal) ? computeNumHandicapStones() : -1;
+
+  board.clearSimpleKoLoc();
+  clear(board,pla,rulesToKeep,encorePhaseToKeep);
+  setInitialTurnNumber(turnNumber);
+  setAssumeMultipleStartingBlackMovesAreHandicap(assumeMultipleStartingBlackMovesAreHandicapToKeep);
+  if(numHandicapStonesToKeep >= 0)
+    setOverrideNumHandicapStones(numHandicapStonesToKeep);
+}
+
 BoardHistory BoardHistory::copyToInitial() const {
   BoardHistory hist(initialBoard, initialPla, rules, initialEncorePhase, modes);
   hist.setInitialTurnNumber(initialTurnNumber);
