@@ -1950,9 +1950,9 @@ xo.o.
   {
     //SGFs written without self-play game data still read back with the right first player and starting phase.
     auto roundTrip = [](const BoardHistory& hist, string& sgfStr) {
-      ostringstream out;
-      WriteSgf::writeSgf(out,"foo","bar",hist,NULL,false,false);
-      sgfStr = out.str();
+      ostringstream out2;
+      WriteSgf::writeSgf(out2,"foo","bar",hist,NULL,false,false);
+      sgfStr = out2.str();
       std::unique_ptr<CompactSgf> sgf = CompactSgf::parse(sgfStr);
       Board board;
       Player nextPla;
