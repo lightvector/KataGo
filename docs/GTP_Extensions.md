@@ -262,7 +262,7 @@ In addition to a basic set of [GTP commands](https://www.lysator.liu.se/~gunnar/
      * Prints the result, in some user-readable format.
      * Will halt any ongoing search, may have the side effect of clearing the nn cache.
   * `printsgf [FILENAME]`
-     * Dumps the current position as a static sgf file to FILENAME, or as output if FILENAME missing or "-".
+     * Dumps the current game as a static sgf file to FILENAME, or as output if FILENAME missing or "-". The sgf contains the game from its starting position through all moves made, under the current rules.
 
 ----
 
