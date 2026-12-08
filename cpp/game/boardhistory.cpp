@@ -380,6 +380,24 @@ void BoardHistory::clear(const Board& board, Player pla, const Rules& r, int ePh
   whiteHandicapBonusScore = (float)computeWhiteHandicapBonus();
 }
 
+void BoardHistory::restartWithPlayerToMove(Board& board, Player pla) {
+  testAssert(pla != presumedNextMovePla);
+  const Rules rulesToKeep = rules;
+  const int encorePhaseToKeep = encorePhase;
+  const int64_t turnNumber = getCurrentTurnNumber();
+  const bool assumeMultipleStartingBlackMovesAreHandicapToKeep = assumeMultipleStartingBlackMovesAreHandicap;
+  //Once final, the count would otherwise be lost, since the restarted history starts from a board that may also
+  //have white stones. Before that, the handicap stones played so far are on the board and are still counted.
+  const int numHandicapStonesToKeep = (overrideNumHandicapStones >= 0 || handicapBonusIsFinal) ? computeNumHandicapStones() : -1;
+
+  board.clearSimpleKoLoc();
+  clear(board,pla,rulesToKeep,encorePhaseToKeep);
+  setInitialTurnNumber(turnNumber);
+  setAssumeMultipleStartingBlackMovesAreHandicap(assumeMultipleStartingBlackMovesAreHandicapToKeep);
+  if(numHandicapStonesToKeep >= 0)
+    setOverrideNumHandicapStones(numHandicapStonesToKeep);
+}
+
 BoardHistory BoardHistory::copyToInitial() const {
   BoardHistory hist(initialBoard, initialPla, rules, initialEncorePhase, modes);
   hist.setInitialTurnNumber(initialTurnNumber);
@@ -1341,19 +1359,19 @@ size_t KoHashTable::size() const {
   return koHashHistorySortedByLowBits.size();
 }
 
+static bool koHashTableCmpFirstByLowBits(const Hash128& a, const Hash128& b) {
+  if((a.hash0 & KoHashTable::TABLE_MASK) < (b.hash0 & KoHashTable::TABLE_MASK))
+    return true;
+  if((a.hash0 & KoHashTable::TABLE_MASK) > (b.hash0 & KoHashTable::TABLE_MASK))
+    return false;
+  return a < b;
+}
+
 void KoHashTable::recompute(const BoardHistory& history) {
   koHashHistorySortedByLowBits = history.koHashHistory;
   firstTurnIdxWithKoHistory = history.firstTurnIdxWithKoHistory;
 
-  auto cmpFirstByLowBits = [](const Hash128& a, const Hash128& b) {
-    if((a.hash0 & TABLE_MASK) < (b.hash0 & TABLE_MASK))
-      return true;
-    if((a.hash0 & TABLE_MASK) > (b.hash0 & TABLE_MASK))
-      return false;
-    return a < b;
-  };
-
-  std::sort(koHashHistorySortedByLowBits.begin(),koHashHistorySortedByLowBits.end(),cmpFirstByLowBits);
+  std::sort(koHashHistorySortedByLowBits.begin(),koHashHistorySortedByLowBits.end(),koHashTableCmpFirstByLowBits);
 
   //Just in case, since we're using 32 bits for indices.
   if(koHashHistorySortedByLowBits.size() > 1000000000)
@@ -1366,6 +1384,26 @@ void KoHashTable::recompute(const BoardHistory& history) {
       idx++;
     idxTable[bits] = idx;
   }
+}
+
+void KoHashTable::updateAfterMove(const BoardHistory& history) {
+  //Anything other than exactly one appended ko hash, such as the ko history being cleared by a pass or a phase
+  //change, needs a full recompute.
+  if(history.firstTurnIdxWithKoHistory != firstTurnIdxWithKoHistory ||
+     history.koHashHistory.size() != koHashHistorySortedByLowBits.size() + 1 ||
+     history.koHashHistory.size() > 1000000000) {
+    recompute(history);
+    return;
+  }
+  const Hash128 hash = history.koHashHistory.back();
+  koHashHistorySortedByLowBits.insert(
+    std::upper_bound(koHashHistorySortedByLowBits.begin(),koHashHistorySortedByLowBits.end(),hash,koHashTableCmpFirstByLowBits),
+    hash
+  );
+  //idxTable[bits] is the index of the first hash whose low bits are at least bits, which moves up by one exactly for
+  //the buckets after the new hash's bucket.
+  for(uint64_t bits = (hash.hash0 & TABLE_MASK) + 1; bits < TABLE_SIZE; bits++)
+    idxTable[bits] += 1;
 }
 
 bool KoHashTable::containsHash(Hash128 hash) const {

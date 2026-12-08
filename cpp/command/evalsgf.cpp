@@ -188,7 +188,9 @@ int MainCmds::evalsgf(const vector<string>& args) {
   BoardHistoryModes historyModes;
   auto setUpBoardUsingRules = [&board,&nextPla,&hist,overrideKomi,&sgf,&extraMoves,&historyModes](const Rules& initialRules, int moveNum) {
     //Set up before replaying moves so any adjudication during replay is consistent with the searches.
-    sgf->setupInitialBoardAndHist(initialRules, board, nextPla, hist, historyModes);
+    //Moves are replayed below without preventing cleanup phases, so also start in any recorded cleanup phase.
+    const bool useBeganInEncorePhase = true;
+    sgf->setupInitialBoardAndHist(initialRules, board, nextPla, hist, historyModes, useBeganInEncorePhase);
     vector<Move>& moves = sgf->moves;
 
     if(!isnan(overrideKomi)) {

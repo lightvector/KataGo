@@ -151,6 +151,11 @@ struct BoardHistory {
 
   //Clears all history and status and bonus points, sets encore phase and rules
   void clear(const Board& board, Player pla, const Rules& rules, int encorePhase);
+  //Restarts the history at the current position with pla to move. pla must not be the player to move, as for
+  //consecutive moves by the same player. Like clear(), but keeps the rules, the cleanup phase, the turn number,
+  //assumeMultipleStartingBlackMovesAreHandicap, and the number of handicap stones once later moves can no longer
+  //change it. Also clears the simple ko location on board, since that ko ban was for the other player.
+  void restartWithPlayerToMove(Board& board, Player pla);
   //Set only the komi field of the rules, does not clear history, does recompute game score if game is over.
   void setKomi(float newKomi);
   //Set the initial turn number. Affects nothing else.
@@ -271,6 +276,9 @@ struct KoHashTable {
   size_t size() const;
 
   void recompute(const BoardHistory& history);
+  //Same as recompute, but faster when the table was computed for history without its latest move and that move
+  //only appended one ko hash, since then that hash can be inserted without sorting everything again.
+  void updateAfterMove(const BoardHistory& history);
   bool containsHash(Hash128 hash) const;
   int numberOfOccurrencesOfHash(Hash128 hash) const;
 

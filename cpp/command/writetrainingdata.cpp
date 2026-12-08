@@ -1325,7 +1325,8 @@ int MainCmds::writetrainingdata(const vector<string>& args) {
 
         // If komi is unrecorded, just go ahead and use modern komi, maybe some results will differ but otherwise it's not too bad.
         if(sgfKomi != "") {
-          if(!Global::tryStringToFloat(sgfKomi,rules.komi)) {
+          //Also rejects NaN and huge values, for which the conversions to int below would be undefined.
+          if(!Global::tryStringToFloat(sgfKomi,rules.komi) || !(rules.komi >= Rules::MIN_USER_KOMI && rules.komi <= Rules::MAX_USER_KOMI)) {
             logger.write("Unable to handle rules, need more cases in sgf " + fileName + ": " + sgfRules + "|" + sgfKomi + "|" + sgfPlace + "|" + sgfEvent);
             reportSgfDone(false,"GameRulesParsing");
             return;
@@ -1386,7 +1387,10 @@ int MainCmds::writetrainingdata(const vector<string>& args) {
     try {
       //Set up before replaying so game replay/adjudication, featurization, and targets are all uniform
       //with each other and with the searches (whose setPosition resolves to the same value from params).
-      sgf->setupInitialBoardAndHist(rules, board, nextPla, hist, historyModes);
+      //Only main-phase positions are used below, where a game is cut off once it reaches a cleanup phase, so also
+      //start in the main phase even if the sgf records that the game began in a cleanup phase.
+      const bool useBeganInEncorePhase = false;
+      sgf->setupInitialBoardAndHist(rules, board, nextPla, hist, historyModes, useBeganInEncorePhase);
     }
     catch(const StringError& e) {
       logger.write("Bad initial setup in sgf " + fileName + " " + e.what());

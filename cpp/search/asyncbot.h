@@ -41,6 +41,7 @@ class AsyncBot {
   //Setup, same as in search.h
   //Calling any of these will stop any ongoing search, waiting for a full stop.
   void setPosition(Player pla, const Board& board, const BoardHistory& history);
+  //pla must not already be the player to move. See Search::setPlayerAndClearHistory.
   void setPlayerAndClearHistory(Player pla);
   void setPlayerIfNew(Player pla);
   void setKomiIfNew(float newKomi);

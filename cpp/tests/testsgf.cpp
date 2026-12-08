@@ -26,7 +26,7 @@ void Tests::runSgfTests() {
     Rules rules;
     Player pla;
     rules = sgf->getRulesOrFailAllowUnspecified(rules);
-    sgf->setupInitialBoardAndHist(rules,board,pla,hist,BoardHistoryModes(false,false));
+    sgf->setupInitialBoardAndHist(rules,board,pla,hist,BoardHistoryModes(false,false),false);
 
     out << "placements" << endl;
     for(int i = 0; i < sgf->placements.size(); i++) {
@@ -1885,13 +1885,35 @@ xo.o.
     std::unique_ptr<CompactSgf> sgf = CompactSgf::parse(
       "(;FF[4]GM[1]SZ[5]RU[Japanese]KM[0.5]AB[ba][ab][bc]AW[ca][bb][db][cc]C[startTurnIdx=0,gtype=cleanuptraining,beganInEncorePhase=2];B[cb])"
     );
+    testAssert(sgf->getBeganInEncorePhase() == 2);
     Board board;
     Player nextPla;
     BoardHistory hist;
-    sgf->setupInitialBoardAndHist(sgf->getRulesOrFail(),board,nextPla,hist,BoardHistoryModes());
+    sgf->setupInitialBoardAndHist(sgf->getRulesOrFail(),board,nextPla,hist,BoardHistoryModes(),true);
     testAssert(hist.encorePhase == 2 && hist.initialEncorePhase == 2);
-    sgf->setupInitialBoardAndHist(Rules::parseRules("chinese"),board,nextPla,hist,BoardHistoryModes());
+    sgf->setupInitialBoardAndHist(sgf->getRulesOrFail(),board,nextPla,hist,BoardHistoryModes(),false);
     testAssert(hist.encorePhase == 0);
+    sgf->setupInitialBoardAndHist(Rules::parseRules("chinese"),board,nextPla,hist,BoardHistoryModes(),true);
+    testAssert(hist.encorePhase == 0);
+  }
+
+  {
+    //Replaying while preventing cleanup phases also ignores a recorded starting cleanup phase, and a marked pass
+    //for ko is then an ordinary pass.
+    std::unique_ptr<CompactSgf> sgf = CompactSgf::parse(
+      "(;FF[4]GM[1]SZ[9]KM[6.5]RU[Japanese]AB[ce][dd][df]AW[fe][ed][ef][de]C[beganInEncorePhase=1];B[ee];W[]TR[de]C[Pass for ko];B[ia])"
+    );
+    Loc koLoc = Location::getLoc(3,4,9);
+    Board board;
+    Player nextPla;
+    BoardHistory hist;
+    sgf->setupBoardAndHistTolerant(sgf->getRulesOrFail(),board,nextPla,hist,sgf->moves.size(),false,BoardHistoryModes());
+    testAssert(hist.initialEncorePhase == 1 && hist.encorePhase == 1);
+    testAssert(hist.moveHistory[1].loc == koLoc);
+    sgf->setupBoardAndHistTolerant(sgf->getRulesOrFail(),board,nextPla,hist,sgf->moves.size(),true,BoardHistoryModes());
+    testAssert(hist.initialEncorePhase == 0 && hist.encorePhase == 0);
+    testAssert(hist.moveHistory[1].loc == Board::PASS_LOC);
+    testAssert(board.colors[koLoc] == C_EMPTY);
     cout << "Sgf pass for ko and cleanup phase tests passed" << endl;
   }
 

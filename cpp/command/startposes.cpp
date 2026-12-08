@@ -440,7 +440,14 @@ int MainCmds::samplesgfs(const vector<string>& args) {
       BoardHistory hist;
       Rules rules = compactSgf.getRulesOrFailAllowUnspecified(Rules::getSimpleTerritory());
       //Featurize per the model's own declaration (no user-level search params in this mode).
-      compactSgf.setupInitialBoardAndHist(rules, board, nextPla, hist, BoardHistoryModes(valueFluctuationNNEval->modelPreferPassAliveUnderSuicideRules(), valueFluctuationNNEval->modelPreferExcludeTerritoryAdjacentToAtari()));
+      //Like the other modes, which iterate positions with Sgf::iterAllUniquePositions, use sgfs only as a source of
+      //ordinary positions, starting in the main phase even if the game began in a cleanup phase.
+      const bool useBeganInEncorePhase = false;
+      compactSgf.setupInitialBoardAndHist(
+        rules, board, nextPla, hist,
+        BoardHistoryModes(valueFluctuationNNEval->modelPreferPassAliveUnderSuicideRules(), valueFluctuationNNEval->modelPreferExcludeTerritoryAdjacentToAtari()),
+        useBeganInEncorePhase
+      );
 
       if(valueFluctuationMakeKomiFair) {
         Rand rand;
@@ -1436,7 +1443,10 @@ int MainCmds::dataminesgfs(const vector<string>& args) {
     Player nextPla;
     BoardHistory hist;
     //Keep pass-alive computations and featurization consistent with how the search performs them.
-    sgf.setupInitialBoardAndHist(rules, board, nextPla, hist, search->getRootHist().modes);
+    //Use sgfs only as a source of ordinary positions, starting in the main phase even if the game began in a
+    //cleanup phase. Otherwise whether such a game is mined would depend on the randomly chosen scoring rule.
+    const bool useBeganInEncorePhase = false;
+    sgf.setupInitialBoardAndHist(rules, board, nextPla, hist, search->getRootHist().modes, useBeganInEncorePhase);
     if(!gameInit->isAllowedBSize(board.x_size,board.y_size)) {
       numFilteredSgfs.fetch_add(1);
       return;
