@@ -392,10 +392,12 @@ Setup::LoadedNNEvaluators Setup::initializeNNEvaluators(
       int derived;
       if(batchPolicy == NeuralNet::BatchPolicy::FixedShape) {
         // Every batch gets padded up to this size, so overshooting wastes real arithmetic on every
-        // evaluation. Server threads sharing a device share its concurrency, hence dividing by the
-        // number of distinct devices rather than by the thread count.
+        // evaluation. Size per device for threadsPerDevice batches in flight plus one queued on
+        // the host (dividing per-device concurrency by threadsPerDevice + 1 rather than by
+        // 2 * threadsPerDevice).
         const int numDevices = NeuralNet::getNumEffectiveDevices(cfg, gpuIdxByServerThread);
-        derived = computeFixedShapeMaxBatchSize(expectedConcurrentEvals, numDevices);
+        const int threadsPerDevice = std::max(1, (numNNServerThreadsPerModel + numDevices - 1) / numDevices);
+        derived = computeFixedShapeMaxBatchSize(expectedConcurrentEvals, numDevices, threadsPerDevice);
       }
       else if(maxBatchSizeRequest.kind == MaxBatchSizeRequest::FROM_CONCURRENCY_STRICT) {
         // The caller means exactly the concurrency it gave.
@@ -458,9 +460,11 @@ Setup::LoadedNNEvaluators Setup::initializeNNEvaluators(
   return result;
 }
 
-int Setup::computeFixedShapeMaxBatchSize(int expectedConcurrentEvals, int numDevices) {
+int Setup::computeFixedShapeMaxBatchSize(int expectedConcurrentEvals, int numDevices, int threadsPerDevice) {
   numDevices = std::max(1, numDevices);
+  threadsPerDevice = std::max(1, threadsPerDevice);
   const int perDevice = (expectedConcurrentEvals + numDevices - 1) / numDevices;
+  const int batchesPerDevice = threadsPerDevice + 1;
   // The ONNX backend uses a floor of 2 rather than 1: batch size 1 makes OpenVINO's NPU inference
   // produce nonfinite policy outputs (a provider bug, observed with OpenVINO 2026.2.1), and a 2-row
   // batch costs low-thread-count configurations only a little on the other providers. On Metal a
@@ -471,7 +475,7 @@ int Setup::computeFixedShapeMaxBatchSize(int expectedConcurrentEvals, int numDev
 #else
   const int minBatchSize = 1;
 #endif
-  return std::max(minBatchSize, (perDevice + 1) / 2);
+  return std::max(minBatchSize, (perDevice + batchesPerDevice - 1) / batchesPerDevice);
 }
 
 int Setup::computeDefaultEigenBackendThreads(int expectedConcurrentEvals, Logger& logger) {
