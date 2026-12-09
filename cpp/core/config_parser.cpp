@@ -389,7 +389,10 @@ void ConfigParser::overrideKeys(const map<string, string>& newkvs) {
     else
       keyValues[iter->first] = iter->second;
   }
-  fileName += " and/or command-line and query overrides";
+  // Append only once, since repeated overrides (e.g. one per GTP kata-set-param) would otherwise grow it each time.
+  const string overrideDesc = " and/or command-line and query overrides";
+  if(!Global::isSuffix(fileName,overrideDesc))
+    fileName += overrideDesc;
 }
 
 

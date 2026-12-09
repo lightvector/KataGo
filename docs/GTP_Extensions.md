@@ -249,7 +249,7 @@ In addition to a basic set of [GTP commands](https://www.lysator.liu.se/~gunnar/
 
   * `kata-set-params PARAMS`
      * Set multiple parameters at once. `PARAMS` should be a JSON dictionary of parameter names and values.
-     * All settings are validated before any are applied. Invalid JSON or a rejected setting returns a GTP error and leaves all current parameter settings unchanged, including those used by subsequent commands.
+     * All settings are validated before any are applied. Invalid JSON or a rejected setting returns a GTP error and leaves all current parameter settings unchanged.
 
   * `kata-get-models`
      * Returns a JSON array with information about the loaded models (main model and human SL model if available).

@@ -34,10 +34,11 @@ trtUseFP16 = false
 : Using TrompTaylor rules initially, unless GTP/GUI overrides this
 : Using 1 CPU thread(s) for search
 : nnRandSeed0 = forTesting
-: After dedups: nnModelFile0 = tests/models/g170-b6c96-s175395328-d26788732.bin.gz useFP16 auto
+: After dedups: nnModelFile0 = tests/models/g170-b6c96-s175395328-d26788732.bin.gz useFP16 false
 : Initializing neural net buffer to be size 19 * 19 exactly
-: Eigen (CPU) backend thread 0: Model version 8
-: Eigen (CPU) backend thread 0: Model name: g170-b6c96-s175395328-d26788732 (convnet, 1027911 params)
+: Cuda backend thread 0: Found GPU NVIDIA RTX A5000 memory 25285623808 compute capability major 8 minor 6
+: Cuda backend thread 0: Model version 8 useFP16 = false useNHWC = false
+: Cuda backend thread 0: Model name: g170-b6c96-s175395328-d26788732 (convnet, 1027911 params)
 : Loaded neural net with nnXLen 19 nnYLen 19
 : Initializing board with boardXSize 19 boardYSize 19
 : Loaded config configs/gtp_example.cfg and/or command-line and query overrides
@@ -62,7 +63,7 @@ trtUseFP16 = false
 : Controller: 1 kata-set-params {"maxVisits":37,"allowResignation":true,"ponderingEnabled":false,"delayMoveScale":1.25,"delayMoveMax":12.5,"numSearchThreads":1}
 : =1 
 : Controller: 2 kata-set-param allowResignation invalid
-: ?2 Could not set params: Could not parse 'invalid' as bool for key 'allowResignation' in config file configs/gtp_example.cfg and/or command-line and query overrides and/or command-line and query overrides and/or command-line and query overrides
+: ?2 Could not set params: Could not parse 'invalid' as bool for key 'allowResignation' in config file configs/gtp_example.cfg and/or command-line and query overrides
 : Controller: 3 kata-get-param allowResignation
 : =3 true
 : Controller: 4 kata-set-param maxVisits 41
@@ -70,7 +71,7 @@ trtUseFP16 = false
 : Controller: 5 kata-get-param maxVisits
 : =5 41
 : Controller: 6 kata-set-param ponderingEnabled invalid
-: ?6 Could not set params: Could not parse 'invalid' as bool for key 'ponderingEnabled' in config file configs/gtp_example.cfg and/or command-line and query overrides and/or command-line and query overrides and/or command-line and query overrides and/or command-line and query overrides
+: ?6 Could not set params: Could not parse 'invalid' as bool for key 'ponderingEnabled' in config file configs/gtp_example.cfg and/or command-line and query overrides
 : Controller: 7 kata-get-param ponderingEnabled
 : =7 false
 : Controller: 8 kata-set-param maxVisits 43
@@ -78,7 +79,7 @@ trtUseFP16 = false
 : Controller: 9 kata-get-param maxVisits
 : =9 43
 : Controller: 10 kata-set-param delayMoveScale -1
-: ?10 Could not set params: Key 'delayMoveScale' must be in the range 0 to 10000 in config file configs/gtp_example.cfg and/or command-line and query overrides and/or command-line and query overrides and/or command-line and query overrides and/or command-line and query overrides and/or command-line and query overrides
+: ?10 Could not set params: Key 'delayMoveScale' must be in the range 0 to 10000 in config file configs/gtp_example.cfg and/or command-line and query overrides
 : Controller: 11 kata-get-param delayMoveScale
 : =11 1.25
 : Controller: 12 kata-set-param maxVisits 47
@@ -86,7 +87,7 @@ trtUseFP16 = false
 : Controller: 13 kata-get-param maxVisits
 : =13 47
 : Controller: 14 kata-set-param delayMoveMax 1000001
-: ?14 Could not set params: Key 'delayMoveMax' must be in the range 0 to 1e+06 in config file configs/gtp_example.cfg and/or command-line and query overrides and/or command-line and query overrides and/or command-line and query overrides and/or command-line and query overrides and/or command-line and query overrides and/or command-line and query overrides
+: ?14 Could not set params: Key 'delayMoveMax' must be in the range 0 to 1e+06 in config file configs/gtp_example.cfg and/or command-line and query overrides
 : Controller: 15 kata-get-param delayMoveMax
 : =15 12.5
 : Controller: 16 kata-set-param maxVisits 53
@@ -100,7 +101,7 @@ trtUseFP16 = false
 : Controller: 20 kata-get-param maxVisits
 : =20 59
 : Controller: 21 kata-set-param numSearchThreads
-: ?21 Could not set params: Could not find key 'numSearchThreads' in config file configs/gtp_example.cfg and/or command-line and query overrides and/or command-line and query overrides and/or command-line and query overrides and/or command-line and query overrides and/or command-line and query overrides and/or command-line and query overrides and/or command-line and query overrides and/or command-line and query overrides
+: ?21 Could not set params: Could not find key 'numSearchThreads' in config file configs/gtp_example.cfg and/or command-line and query overrides
 : Controller: 22 kata-get-param numSearchThreads
 : =22 1
 : Controller: 23 kata-set-param maxVisits 61
@@ -108,7 +109,7 @@ trtUseFP16 = false
 : Controller: 24 kata-get-param maxVisits
 : =24 61
 : Controller: 25 kata-set-params {"maxVisits":5,"allowResignation":"invalid"}
-: ?25 Could not set params: Could not parse 'invalid' as bool for key 'allowResignation' in config file configs/gtp_example.cfg and/or command-line and query overrides and/or command-line and query overrides and/or command-line and query overrides and/or command-line and query overrides and/or command-line and query overrides and/or command-line and query overrides and/or command-line and query overrides and/or command-line and query overrides and/or command-line and query overrides
+: ?25 Could not set params: Could not parse 'invalid' as bool for key 'allowResignation' in config file configs/gtp_example.cfg and/or command-line and query overrides
 : Controller: 26 kata-get-param maxVisits
 : =26 61
 : Controller: 27 kata-get-param allowResignation
