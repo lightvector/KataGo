@@ -11,6 +11,7 @@ match 指令完全不會放牆。所以這裡改成開 `katago gtp`，用 genmov
 結果另外記在 <輸出資料夾>/summary.csv（含 komi 欄）。
 用 --komis 7.5,5.5,3.5 或 --plan plan.csv 可以掃描貼目，棋譜存在 <牆名稱>/komi_<貼目>/。
 用 --workers N 可以同時開 N 個 KataGo。
+用 --range 1-150 可以只下其中幾盤，讓兩張卡用同一個 --out 分攤同一組牆。
 牆的名稱和位置記在 SGF 根節點的 WS[名稱]、WP[D4,E5,...]（自訂欄位），
 改過的 LizzieYzy 載入時會自動換牆。
 每一手的黑方勝率、黑方領先目數寫在該手的註解 C[...]，
@@ -202,10 +203,14 @@ def play_task(task):
     name, komi, games, wall_dir, args = task
     os.makedirs(wall_dir, exist_ok=True)
     tag = "%s komi %g" % (name, komi)
-    todo = [g for g in range(1, games + 1)
+    lo, hi = 1, games
+    if args.range:
+        lo, hi = (int(x) for x in args.range.split("-"))
+        hi = min(hi, games)
+    todo = [g for g in range(lo, hi + 1)
             if not os.path.exists(os.path.join(wall_dir, "game_%02d.sgf" % g))]
     if not todo:
-        print("[%s] 已經下完 %d 盤，跳過" % (tag, games), flush=True)
+        print("[%s] 第 %d-%d 盤已經下完，跳過" % (tag, lo, hi), flush=True)
         return
     summary_path = os.path.join(args.out, "summary.csv")
 
@@ -312,6 +317,8 @@ def main():
     ap.add_argument("--plan", default="",
                     help="CSV 檔，欄位 wallSet,komi,games，每列指定一組牆用哪個貼目下幾盤（會蓋過 --sets/--komis/--games）")
     ap.add_argument("--workers", type=int, default=1, help="同時開幾個 KataGo 一起下（共用同一張 GPU）")
+    ap.add_argument("--range", default="",
+                    help="只下第 a 到 b 盤，例如 1-150；讓兩張卡（兩個指令）分攤同一組牆的盤數，用同一個 --out")
     ap.add_argument("--max-moves", type=int, default=600, help="超過這麼多手就停 (避免無限下)")
     ap.add_argument("--override", default="", help="額外的 -override-config，例如 maxVisits=500,numSearchThreads=6")
     args = ap.parse_args()
