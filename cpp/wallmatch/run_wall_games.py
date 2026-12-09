@@ -15,7 +15,8 @@ match 指令完全不會放牆。所以這裡改成開 `katago gtp`，用 genmov
 牆的名稱和位置記在 SGF 根節點的 WS[名稱]、WP[D4,E5,...]（自訂欄位），
 改過的 LizzieYzy 載入時會自動換牆。
 每一手的黑方勝率、黑方領先目數寫在該手的註解 C[...]，
-也另外存成 <牆名稱>/game_01_moves.csv。
+也另外存成 <牆名稱>/game_01_moves.csv（seconds 欄 = 這一手想了幾秒）。
+summary.csv 的 avg_move_seconds = 這一盤平均每手花幾秒（含認輸那一手）。
 另外每個節點也寫入 LizzieYzy 的 LZ[...] 分析格式，所以 LizzieYzy 的勝率曲線和候選點會顯示。
 """
 import argparse
@@ -239,9 +240,12 @@ def play_task(task):
             infos = []
             lzs = []
             rows = []
+            move_secs = []  # 每一手 genmove 花的秒數（含認輸那一手）
             while moves < args.max_moves:
                 # interval 很大 = 只在搜尋結束時回報一次分析
+                tm = time.time()
                 resp = gtp.send("kata-genmove_analyze %s interval 100000 rootInfo true" % color)
+                move_secs.append(time.time() - tm)
                 mv, info = parse_info(resp)
                 lzs.append(make_lz(resp, color))
                 mv = mv.lower()
@@ -249,7 +253,7 @@ def play_task(task):
                 if info is not None:
                     wr, lead, visits, best, best_visits = info
                     rows.append([moves, color.upper(), mv, "%.4f" % wr, "%.2f" % lead,
-                                 visits, best.lower(), best_visits])
+                                 visits, best.lower(), best_visits, "%.3f" % move_secs[-1]])
                 if mv != "resign":
                     infos.append(info)
                 if mv == "resign":
@@ -266,27 +270,33 @@ def play_task(task):
             with open(os.path.join(wall_dir, "game_%02d_moves.csv" % g), "w", newline="") as f:
                 w = csv.writer(f)
                 w.writerow(["move", "color", "coord", "black_winrate", "black_scoreLead",
-                            "total_visits", "best_move", "best_move_visits"])
+                            "total_visits", "best_move", "best_move_visits", "seconds"])
                 w.writerows(rows)
             if not result:
                 result = "unfinished(%d moves)" % moves
             os.replace(tmp_path, sgf_path)
             secs = time.time() - t0
-            print("[%s] 第 %d/%d 盤：%d 手，結果 %s，用了 %.0f 秒" %
-                  (tag, g, games, moves, result, secs), flush=True)
+            avg_move = sum(move_secs) / len(move_secs) if move_secs else 0.0
+            print("[%s] 第 %d/%d 盤：%d 手，結果 %s，用了 %.0f 秒，平均每手 %.2f 秒" %
+                  (tag, g, games, moves, result, secs, avg_move), flush=True)
             with SUMMARY_LOCK:
                 new_file = not os.path.exists(summary_path)
-                with_komi = True
+                with_komi = with_avg = True
                 if not new_file:
                     with open(summary_path, encoding="utf-8") as f:
-                        with_komi = "komi" in f.readline()
+                        header = f.readline()
+                    with_komi = "komi" in header
+                    with_avg = "avg_move_seconds" in header
                 with open(summary_path, "a", newline="") as f:
                     w = csv.writer(f)
                     if new_file:
-                        w.writerow(["wallSet", "game", "moves", "result", "seconds", "komi"])
+                        w.writerow(["wallSet", "game", "moves", "result", "seconds", "komi",
+                                    "avg_move_seconds"])
                     row = [name, g, moves, result, "%.0f" % secs]
                     if with_komi:
                         row.append("%g" % komi)
+                        if with_avg:
+                            row.append("%.3f" % avg_move)
                     w.writerow(row)
     finally:
         gtp.close()
