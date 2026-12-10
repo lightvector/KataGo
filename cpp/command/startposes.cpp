@@ -703,14 +703,14 @@ int MainCmds::samplesgfs(const vector<string>& args) {
     );
   };
 
-  for(size_t i = 0; i<sgfsFiles.size(); i++) {
+  for(const string& sgfsFile : sgfsFiles) {
     std::vector<std::unique_ptr<Sgf>> sgfs;
     try {
-      sgfs = Sgf::loadSgfsFile(sgfsFiles[i]);
+      sgfs = Sgf::loadSgfsFile(sgfsFile);
     }
     catch(const StringError& e) {
       if(tolerateIllegalMoves)
-        logger.write("Invalid SGFS " + sgfsFiles[i] + ": " + e.what());
+        logger.write("Invalid SGFS " + sgfsFile + ": " + e.what());
       else
         throw;
       continue;
@@ -723,7 +723,7 @@ int MainCmds::samplesgfs(const vector<string>& args) {
       }
       catch(const StringError& e) {
         if(tolerateIllegalMoves)
-          logger.write("Bad sgf in SGFS" + sgfsFiles[index] + ": " + e.what());
+          logger.write("Bad sgf in SGFS " + sgfsFile + ": " + e.what());
         else
           throw;
       }
