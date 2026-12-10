@@ -83,6 +83,9 @@ void TestCommon::overrideForBackends(bool& inputsNHWC, bool& useNHWC) {
     cout << "Backend is TensorRT, ignoring args and forcing useNHWC=false" << endl;
     useNHWC = false;
   }
+#elif defined(USE_PJRT_BACKEND)
+  inputsNHWC = false;
+  (void)useNHWC;
 #else
   (void)inputsNHWC;
   (void)useNHWC;

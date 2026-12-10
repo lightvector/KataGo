@@ -2,7 +2,7 @@
 
 *Applies to KataGo 1.18.0 and later. Earlier versions have neither the `dumponnx` command nor the ability to load `.onnx` model files.*
 
-The TensorRT and ONNX Runtime backends do not evaluate KataGo's `.bin.gz` model files directly. They translate the model into an [ONNX](https://onnx.ai/) graph in memory and hand that to TensorRT's `nvonnxparser` or to ONNX Runtime. This document covers:
+The TensorRT, ONNX Runtime, and PJRT backends do not evaluate KataGo's `.bin.gz` model files directly. They translate the model into an [ONNX](https://onnx.ai/) graph in memory and hand that to TensorRT's `nvonnxparser`, ONNX Runtime, or KataGo's StableHLO converter (PJRT). This document covers:
 
 * [Dumping the graph](#dumping-the-graph) that a backend builds, with `katago dumponnx`.
 * [Running a `.onnx` file](#running-a-onnx-file) as a model.
@@ -11,7 +11,7 @@ The TensorRT and ONNX Runtime backends do not evaluate KataGo's `.bin.gz` model 
 * [Checking your model](#checking-your-model).
 * [Versioning](#versioning), for extending the format.
 
-Only the TensorRT and ONNX backends can do any of this. The CUDA, OpenCL, Eigen and Metal backends read `.bin.gz` models only.
+Only the TensorRT, ONNX, and PJRT backends can do any of this. The CUDA, OpenCL, Eigen and Metal backends read `.bin.gz` models only.
 
 ## Dumping the graph
 
@@ -25,14 +25,14 @@ Options (the defaults match an ordinary 19x19 run):
 |---|---|
 | `-nn-x-len N`, `-nn-y-len N` | Board buffer size the graph is built for. Default 19. Must match the buffer size at run time, normally set by `maxBoardSizeForNNBuffer`. |
 | `-require-exact-nnlen` | Build a graph with no board masking, matching `requireMaxBoardSize = true`. Such a graph is only correct for positions that fill the whole buffer. |
-| `-transformer-nhwc true\|false` | Run the transformer trunk channel-last, matching `trtTransformerNHWC` / `onnxTransformerNHWC`. Default true. Ignored for models with no transformer blocks. |
+| `-transformer-nhwc true\|false` | Run the transformer trunk channel-last, matching `trtTransformerNHWC` / `onnxTransformerNHWC` / `pjrtTransformerNHWC`. Default true. Ignored for models with no transformer blocks. |
 | `-skip-scale8` | Skip the 1/8 activation rescaling that keeps convnet activations inside the FP16 range, matching `onnxSkipScale8 = true`. |
 
 The output is byte-for-byte what the backend builds in memory with the same settings, so it is also a way to inspect exactly what KataGo feeds to TensorRT or ONNX Runtime.
 
 ## Running a .onnx file
 
-Pass the file to `-model` in place of the `.bin.gz`, on the TensorRT or ONNX backend:
+Pass the file to `-model` in place of the `.bin.gz`, on the TensorRT, ONNX, or PJRT backend:
 
 ```
 katago gtp -model model.onnx -config configs/gtp_example.cfg
@@ -214,6 +214,8 @@ Both keys are optional:
 * Omitting them is allowed, since your graph may have no such hazard, but TensorRT warns when it builds an FP16 engine for a graph that declares none.
 
 The ONNX Runtime backend ignores these keys. It has no per-node precision control, and precision is up to the execution provider.
+
+The PJRT backend honors any `katago.fp32Nodes.*` keys by keeping matching nodes in FP32 alongside its built-in semantic FP32 rules (for masks, reductions, softmax, and RMSNorm normalization), and does not error if keys are omitted.
 
 ## Versioning
 
