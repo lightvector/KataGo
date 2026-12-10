@@ -38,6 +38,15 @@ class KataGoCommandLine : public TCLAP::CmdLine
   void addOverrideConfigArg();
 
   void logOverrides(Logger& logger) const;
+  //Log the command line arguments, quoting any argument that contains whitespace.
+  static void logCommandLine(Logger& logger, const std::vector<std::string>& args);
+
+  //The non-empty -override-config arguments, in the order given.
+  std::vector<std::string> getOverrideConfigArgs() const;
+  //Write -override-config arguments to a file, one per line. Applying the file with applyOverrideConfigArgsFile
+  //to a config loaded from the same config files reproduces the config that was used.
+  static void writeOverrideConfigArgsFile(const std::string& path, const std::vector<std::string>& overrideConfigArgs);
+  static void applyOverrideConfigArgsFile(ConfigParser& cfg, const std::string& path);
 
   std::string getModelFile() const;
   bool modelFileIsDefault() const;
@@ -51,6 +60,7 @@ class KataGoCommandLine : public TCLAP::CmdLine
  private:
   std::vector<std::string> getConfigFiles() const;
   void maybeApplyOverrideConfigArg(ConfigParser& cfg) const;
+  static void applyOverrideConfigArg(ConfigParser& cfg, const std::string& overrideConfig);
 };
 
 #endif //COMMANDLINE_H_

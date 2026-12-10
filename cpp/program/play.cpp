@@ -211,7 +211,7 @@ void GameInitializer::initShared(ConfigParser& cfg, Logger& logger) {
   sgfCompensateKomiProb = cfg.contains("sgfCompensateKomiProb") ? cfg.getDouble("sgfCompensateKomiProb",0.0,1.0) : forkCompensateKomiProb;
   komiAllowIntegerProb = cfg.contains("komiAllowIntegerProb") ? cfg.getDouble("komiAllowIntegerProb",0.0,1.0) : 1.0;
 
-  auto generateCumProbs = [](const vector<Sgf::PositionSample>& poses, double lambda, double& effectiveSampleSize) {
+  auto generateCumProbs = [](const vector<Sgf::PositionSample>& poses, double lambda, const string& posesDesc, double& effectiveSampleSize) {
     int64_t minInitialTurnNumber = 0;
     for(size_t i = 0; i<poses.size(); i++)
       minInitialTurnNumber = std::min(minInitialTurnNumber, poses[i].initialTurnNumber);
@@ -225,7 +225,7 @@ void GameInitializer::initShared(ConfigParser& cfg, Logger& logger) {
     }
     for(size_t i = 0; i<poses.size(); i++) {
       if(!(cumProbs[i] > -1e200 && cumProbs[i] < 1e200)) {
-        throw StringError("startPos found bad unnormalized probability: " + Global::doubleToString(cumProbs[i]));
+        throw StringError("Invalid weight for one of the " + posesDesc + ": " + Global::doubleToString(cumProbs[i]));
       }
     }
 
@@ -241,6 +241,9 @@ void GameInitializer::initShared(ConfigParser& cfg, Logger& logger) {
     // Make cumulative
     for(size_t i = 1; i<poses.size(); i++)
       cumProbs[i] += cumProbs[i-1];
+
+    if(poses.size() > 0 && !(cumProbs[poses.size()-1] > 0.0))
+      throw StringError("Total weight of the " + posesDesc + " must be positive but is " + Global::doubleToString(cumProbs[poses.size()-1]));
 
     return cumProbs;
   };
@@ -293,14 +296,14 @@ void GameInitializer::initShared(ConfigParser& cfg, Logger& logger) {
     logger.write("Excluded " + Global::int64ToString(numExcluded) + "/" + Global::uint64ToString(files.size()) + " sgf files");
 
     double ess = 0.0;
-    startPosCumProbs = generateCumProbs(startPoses, startPosesTurnWeightLambda, ess);
+    startPosCumProbs = generateCumProbs(startPoses, startPosesTurnWeightLambda, "start positions in startPosesFromSgfDir, after applying startPosesTurnWeightLambda", ess);
 
     if(startPoses.size() <= 0) {
       logger.write("No start positions loaded, disabling start position logic");
       startPosesProb = 0;
     }
     else {
-      logger.write("Cumulative unnormalized probability for start poses: " + Global::doubleToString(startPosCumProbs[startPoses.size()-1]));
+      logger.write("Total weight of start positions: " + Global::doubleToString(startPosCumProbs[startPoses.size()-1]));
       logger.write("Effective sample size for start poses: " + Global::doubleToString(ess));
     }
   }
@@ -355,14 +358,14 @@ void GameInitializer::initShared(ConfigParser& cfg, Logger& logger) {
     logger.write("Loaded " + Global::uint64ToString(hintPoses.size()) + " hint positions");
 
     double ess = 0.0;
-    hintPosCumProbs = generateCumProbs(hintPoses, 0.0, ess);
+    hintPosCumProbs = generateCumProbs(hintPoses, 0.0, "hint positions in hintPosesDir", ess);
 
     if(hintPoses.size() <= 0) {
       logger.write("No hint positions loaded, disabling hint position logic");
       hintPosesProb = 0;
     }
     else {
-      logger.write("Cumulative unnormalized probability for hint poses: " + Global::doubleToString(hintPosCumProbs[hintPoses.size()-1]));
+      logger.write("Total weight of hint positions: " + Global::doubleToString(hintPosCumProbs[hintPoses.size()-1]));
       logger.write("Effective sample size for hint poses: " + Global::doubleToString(ess));
     }
   }

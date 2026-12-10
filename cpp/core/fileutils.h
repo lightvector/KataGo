@@ -35,6 +35,9 @@ namespace FileUtils {
   bool tryRemoveFile(const std::string& filename);
 
   std::string weaklyCanonical(const std::string& path);
+  //True if the path starts at a filesystem root or drive (such as /x, or \x or C:\x on Windows), so it should not
+  //be resolved relative to another directory.
+  bool isAbsolutePath(const std::string& path);
 
   bool tryRename(const std::string& src, const std::string& dst);
   void rename(const std::string& src, const std::string& dst);

@@ -22647,7 +22647,7 @@ cpuctUtilityStdevScale: 0
 fpuReductionMax: 0.2
 fpuLossProp: 0
 fpuParentWeightByVisitedPolicy: 0
-fpuParentWeightByVisitedPolicyPow: 1
+fpuParentWeightByVisitedPolicyPow: 2
 fpuParentWeight: 0
 policyOptimism: 0
 valueWeightExponent: 0.25
@@ -25921,6 +25921,12 @@ tests/data/configs/folded/analysis_example.cfg
 tests/data/configs/folded/test-parent.cfg
 tests/data/configs/matchtest.cfg
 tests/data/configs/matchtest2.cfg
+tests/data/configs/rules-individual.cfg
+tests/data/configs/samename/a/common.cfg
+tests/data/configs/samename/a/inc.cfg
+tests/data/configs/samename/b/common.cfg
+tests/data/configs/samename/b/inc.cfg
+tests/data/configs/samename/main.cfg
 tests/data/configs/test-circular0.cfg
 tests/data/configs/test-circular1.cfg
 tests/data/configs/test-duplicate.cfg

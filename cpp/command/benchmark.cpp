@@ -945,6 +945,39 @@ static vector<PlayUtils::BenchmarkResults> doAutoTuneThreads(
   return results;
 }
 
+//The settings that genconfig's performance tuning chooses.
+struct TunedSettings {
+  int numSearchThreads = -1;
+  int serverThreadsPerDevice = 1;
+  int nnMaxBatchSize = -1;
+};
+
+//Read the tuned settings back from a config written earlier by genconfig.
+//Returns false if the config has no numSearchThreads or could not be parsed.
+static bool loadTunedSettings(const string& configFile, TunedSettings& ret) {
+  try {
+    ConfigParser cfg(configFile);
+    ret.numSearchThreads = cfg.getInt("numSearchThreads",1,4096);
+    if(cfg.contains("nnMaxBatchSize"))
+      ret.nnMaxBatchSize = cfg.getInt("nnMaxBatchSize",1,65536);
+    //genconfig writes numNNServerThreadsPerModel = (number of devices) * (server threads per device), with a
+    //device key for each server thread when devices were selected explicitly.
+    int numServerThreads = cfg.contains("numNNServerThreadsPerModel") ? cfg.getInt("numNNServerThreadsPerModel",1,1024) : 1;
+    std::set<int> devices;
+    for(int i = 0; i<numServerThreads; i++) {
+      for(const string& prefix: Setup::getBackendPrefixes()) {
+        string key = prefix + "DeviceToUseThread" + Global::intToString(i);
+        if(cfg.contains(key))
+          devices.insert(cfg.getInt(key,0,1023));
+      }
+    }
+    ret.serverThreadsPerDevice = std::max(1, numServerThreads / std::max(1, (int)devices.size()));
+    return true;
+  }
+  catch(const StringError&) {
+    return false;
+  }
+}
 
 int MainCmds::genconfig(const vector<string>& args, const string& firstCommand) {
   Board::initHash();
@@ -1173,8 +1206,8 @@ int MainCmds::genconfig(const vector<string>& args, const string& firstCommand) 
         for(size_t i = 0; i<pieces.size(); i++) {
           string piece = Global::trim(pieces[i]);
           int idx = Global::stringToInt(piece);
-          if(idx < 0 || idx > 10000)
-            throw StringError("Invalid device idx: " + Global::intToString(idx));
+          if(idx < 0 || idx > 1023)
+            throw StringError("Invalid device idx, must be from 0 to 1023: " + Global::intToString(idx));
           configDeviceIdxs.push_back(idx);
         }
       });
@@ -1220,24 +1253,22 @@ int MainCmds::genconfig(const vector<string>& args, const string& firstCommand) 
 
   bool skipThreadTuning = false;
   if(FileUtils::exists(outputFile)) {
-    int oldConfigNumSearchThreads = -1;
-    try {
-      ConfigParser oldCfg(outputFile);
-      oldConfigNumSearchThreads = oldCfg.getInt("numSearchThreads",1,4096);
-    }
-    catch(const StringError&) {
+    TunedSettings oldTuned;
+    if(!loadTunedSettings(outputFile, oldTuned)) {
       cout << "NOTE: Overwritten config does not specify numSearchThreads or otherwise could not be parsed." << endl;
       cout << "Beginning performance tuning to set this." << endl;
     }
-    if(oldConfigNumSearchThreads > 0) {
+    else {
       promptAndParseInput(
         "Actually " + outputFile + " already exists, can skip performance tuning if desired and just use\nthe number of threads (" +
-        Global::intToString(oldConfigNumSearchThreads) + ") "
+        Global::intToString(oldTuned.numSearchThreads) + "), NN server threads per GPU, and nnMaxBatchSize "
         "already in that config (all other settings will still be overwritten).\nSkip performance tuning (y/n)?\n",
         [&](const string& line) { parseYN(line,skipThreadTuning); }
       );
       if(skipThreadTuning) {
-        configNumSearchThreads = oldConfigNumSearchThreads;
+        configNumSearchThreads = oldTuned.numSearchThreads;
+        configServerThreadsPerDevice = oldTuned.serverThreadsPerDevice;
+        configNNMaxBatchSize = oldTuned.nnMaxBatchSize;
       }
     }
   }

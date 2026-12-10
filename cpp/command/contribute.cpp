@@ -147,7 +147,8 @@ static void runAndUploadSingleGame(
     forkData = NULL;
 
   istringstream taskCfgIn(gameTask.task.config);
-  ConfigParser taskCfg(taskCfgIn);
+  const bool allowIncludes = false; //Task configs come from the server
+  ConfigParser taskCfg(taskCfgIn, false, true, allowIncludes);
   //Consumed at model load time by the backend reference output check rather than here, so just
   //suppress the unused key warning.
   taskCfg.markKeyUsed("backendRefTestLenienceFactor");
@@ -552,19 +553,28 @@ int MainCmds::contribute(const vector<string>& args) {
     }
   }
   else {
+    //The proxy value can contain a password, so neither log it nor include it in errors. The connection setup logs
+    //the parsed proxy host, port, and username.
     const char* proxy = NULL;
-    if(proxy == NULL) {
-      proxy = std::getenv("https_proxy");
-      if(proxy != NULL)
-        logger.write(string("Using proxy from environment variable https_proxy: ") + proxy);
-    }
-    if(proxy == NULL) {
-      proxy = std::getenv("http_proxy");
-      if(proxy != NULL)
-        logger.write(string("Using proxy from environment variable http_proxy: ") + proxy);
+    string proxyEnvVar;
+    for(const char* envVar: {"https_proxy", "http_proxy"}) {
+      proxy = std::getenv(envVar);
+      if(proxy != NULL) {
+        proxyEnvVar = envVar;
+        break;
+      }
     }
     if(proxy != NULL) {
-      proxyUrl = Url::parse(proxy,true);
+      logger.write("Using proxy from environment variable " + proxyEnvVar);
+      try {
+        proxyUrl = Url::parse(proxy,true);
+      }
+      catch(const StringError&) {
+        throw StringError(
+          "Could not parse the proxy in environment variable " + proxyEnvVar +
+          ", expected the form http://host:port or http://username:password@host:port"
+        );
+      }
     }
   }
 
@@ -1195,7 +1205,7 @@ int MainCmds::contribute(const vector<string>& args) {
       bool allowSelfplayTask = !onlyPlayRatingMatches;
 
       Client::Task task;
-      bool suc = connection->getNextTask(task,baseDir,retryOnFailure,allowSelfplayTask,allowRatingTask,taskRepFactor,shouldStopGracefullyFunc);
+      bool suc = connection->getNextTask(task,baseDir,retryOnFailure,allowSelfplayTask,allowRatingTask,taskRepFactor,runParams.dataBoardLen,shouldStopGracefullyFunc);
       if(!suc)
         continue;
       lastTaskQueryTime = timer.getSeconds();
@@ -1302,7 +1312,8 @@ int MainCmds::contribute(const vector<string>& args) {
       double backendRefLenienceFactor = 1.0;
       try {
         istringstream taskCfgIn(task.config);
-        ConfigParser taskCfg(taskCfgIn);
+        const bool allowIncludes = false; //Task configs come from the server
+        ConfigParser taskCfg(taskCfgIn, false, true, allowIncludes);
         if(taskCfg.contains("backendRefTestLenienceFactor"))
           backendRefLenienceFactor = taskCfg.getDouble("backendRefTestLenienceFactor", 0.01, 10000.0);
       }

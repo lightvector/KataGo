@@ -84,6 +84,10 @@ void FileUtils::open(FILE*& file, const string& filename, const char* mode) {
     throw IOError("Could not open file " + filename + " - does not exist or invalid path or permissions?");
 }
 
+bool FileUtils::isAbsolutePath(const std::string& path) {
+  return gfs::u8path(path).has_root_path();
+}
+
 std::string FileUtils::weaklyCanonical(const std::string& path) {
   gfs::path srcPath(gfs::u8path(path));
   try {

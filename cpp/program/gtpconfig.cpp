@@ -2,6 +2,8 @@
 
 #include "../core/test.h"
 
+#include <sstream>
+
 using namespace std;
 
 static const string gtpBasePart1 = R"%%(
@@ -425,7 +427,7 @@ $$MULTIPLE_GPUS
 # (only on startup, will not reload unless engine is restarted)
 # avoidSgfPatternDirs = path/to/directory/with/sgfs/
 # You can also surround the file path in double quotes if the file path contains trailing spaces or hash signs.
-# Within double quotes, backslashes are escape characters.
+# Within double quotes, write \" for a double quote and \\ for a backslash.
 # avoidSgfPatternDirs = "path/to/directory/with/sgfs/"
 
 # Penalize this much utility per matching move.
@@ -463,6 +465,17 @@ $$MULTIPLE_GPUS
 
 )%%";
 
+//The shortest decimal form of x that reads back as exactly x, so that values written to the config are not rounded.
+static string doubleToExactString(double x) {
+  for(int precision = 6; precision < 17; precision++) {
+    ostringstream out;
+    out.precision(precision);
+    out << x;
+    if(Global::stringToDouble(out.str()) == x)
+      return out.str();
+  }
+  return Global::doubleToStringHighPrecision(x);
+}
 
 string GTPConfig::makeConfig(
   const Rules& rules,
@@ -518,11 +531,11 @@ string GTPConfig::makeConfig(
   else                               replace("$$MAX_VISITS", "# maxVisits = 500");
   if(maxPlayouts < ((int64_t)1 << 50)) replace("$$MAX_PLAYOUTS", "maxPlayouts = " + Global::int64ToString(maxPlayouts));
   else                                 replace("$$MAX_PLAYOUTS", "# maxPlayouts = 300");
-  if(maxTime < 1e20)                   replace("$$MAX_TIME", "maxTime = " + Global::doubleToString(maxTime));
+  if(maxTime < 1e20)                   replace("$$MAX_TIME", "maxTime = " + doubleToExactString(maxTime));
   else                                 replace("$$MAX_TIME", "# maxTime = 10.0");
 
   if(maxPonderTime <= 0)               replace("$$PONDERING", "ponderingEnabled = false\n# maxTimePondering = 60.0");
-  else if(maxPonderTime < 1e20)        replace("$$PONDERING", "ponderingEnabled = true\nmaxTimePondering = " + Global::doubleToString(maxPonderTime));
+  else if(maxPonderTime < 1e20)        replace("$$PONDERING", "ponderingEnabled = true\nmaxTimePondering = " + doubleToExactString(maxPonderTime));
   else                                 replace("$$PONDERING", "ponderingEnabled = true\n# maxTimePondering = 60.0");
 
   replace("$$NUM_SEARCH_THREADS", Global::intToString(numSearchThreads));

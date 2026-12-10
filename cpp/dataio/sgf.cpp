@@ -1249,9 +1249,9 @@ string Sgf::PositionSample::toJsonLine(const Sgf::PositionSample& sample) {
 }
 
 Sgf::PositionSample Sgf::PositionSample::ofJsonLine(const string& s) {
-  json data = json::parse(s);
   PositionSample sample;
   try {
+    json data = json::parse(s);
     int xSize = data["xSize"].get<int>();
     int ySize = data["ySize"].get<int>();
     sample.board = Board::parseBoard(xSize,ySize,data["board"].get<string>(),'/');

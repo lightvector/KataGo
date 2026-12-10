@@ -34,8 +34,15 @@ PlaySettings::~PlaySettings()
 PlaySettings PlaySettings::loadForMatch(ConfigParser& cfg) {
   PlaySettings playSettings;
   playSettings.allowResignation = cfg.getBool("allowResignation");
-  playSettings.resignThreshold = cfg.getDouble("resignThreshold",-1.0,0.0); //Threshold on [-1,1], regardless of winLossUtilityFactor
-  playSettings.resignConsecTurns = cfg.getInt("resignConsecTurns",1,100);
+  if(playSettings.allowResignation) {
+    playSettings.resignThreshold = cfg.getDouble("resignThreshold",-1.0,0.0); //Threshold on [-1,1], regardless of winLossUtilityFactor
+    playSettings.resignConsecTurns = cfg.getInt("resignConsecTurns",1,100);
+  }
+  else {
+    //Not needed when resignation is off, but a config may still set them for when it is turned on.
+    cfg.markKeyUsed("resignThreshold");
+    cfg.markKeyUsed("resignConsecTurns");
+  }
   playSettings.compensateKomiVisits = cfg.contains("compensateKomiVisits") ? cfg.getInt("compensateKomiVisits",1,10000) : 100;
   playSettings.komiBidding = cfg.contains("komiBidding") ? cfg.getBool("komiBidding") : false;
   playSettings.initGamesWithPolicy =  cfg.contains("initGamesWithPolicy") ? cfg.getBool("initGamesWithPolicy") : false;
@@ -65,8 +72,15 @@ PlaySettings PlaySettings::loadForGatekeeper(ConfigParser& cfg) {
   if(cfg.contains("komiBidding") && cfg.getBool("komiBidding"))
     throw StringError("komiBidding is only supported for matches");
   playSettings.allowResignation = cfg.getBool("allowResignation");
-  playSettings.resignThreshold = cfg.getDouble("resignThreshold",-1.0,0.0); //Threshold on [-1,1], regardless of winLossUtilityFactor
-  playSettings.resignConsecTurns = cfg.getInt("resignConsecTurns",1,100);
+  if(playSettings.allowResignation) {
+    playSettings.resignThreshold = cfg.getDouble("resignThreshold",-1.0,0.0); //Threshold on [-1,1], regardless of winLossUtilityFactor
+    playSettings.resignConsecTurns = cfg.getInt("resignConsecTurns",1,100);
+  }
+  else {
+    //Not needed when resignation is off, but a config may still set them for when it is turned on.
+    cfg.markKeyUsed("resignThreshold");
+    cfg.markKeyUsed("resignConsecTurns");
+  }
   playSettings.compensateKomiVisits = cfg.contains("compensateKomiVisits") ? cfg.getInt("compensateKomiVisits",1,10000) : 100;
   playSettings.logSearchTreeOptions = Setup::loadLogSearchTreeOptions(cfg);
   return playSettings;
@@ -80,7 +94,7 @@ PlaySettings PlaySettings::loadForSelfplay(ConfigParser& cfg, bool isDistributed
   playSettings.policyInitAreaProp = cfg.contains("policyInitAreaProp") ? cfg.getDouble("policyInitAreaProp",0.0,1.0) : 0.04;
   playSettings.startPosesPolicyInitAreaProp = cfg.contains("startPosesPolicyInitAreaProp") ? cfg.getDouble("startPosesPolicyInitAreaProp",0.0,1.0) : 0.0;
   playSettings.compensateAfterPolicyInitProb = cfg.getDouble("compensateAfterPolicyInitProb",0.0,1.0);
-  playSettings.policyInitGammaShape = cfg.contains("policyInitGammaShape") ? cfg.getDouble("policyInitGammaShape",0.5,10.0) : 1.0;
+  playSettings.policyInitGammaShape = cfg.contains("policyInitGammaShape") ? cfg.getDouble("policyInitGammaShape",0.5,100.0) : 1.0;
   playSettings.sidePositionProb =
     //forkSidePositionProb is the legacy name, included for backward compatibility
     (cfg.contains("forkSidePositionProb") && !cfg.contains("sidePositionProb")) ?

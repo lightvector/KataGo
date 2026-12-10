@@ -554,7 +554,7 @@ vector<SearchParams> Setup::loadParams(
 
   if(loadSingleConfigOnly) {
     if(numBots != 1)
-      throw ConfigParsingError("The config for this command cannot have numBots > 0");
+      throw ConfigParsingError("The config for this command cannot have numBots > 1");
   }
 
   for(int i = 0; i<numBots; i++) {
@@ -648,16 +648,14 @@ vector<SearchParams> Setup::loadParams(
     if(cfg.contains("fpuParentWeightByVisitedPolicy"+idxStr)) params.fpuParentWeightByVisitedPolicy = cfg.getBool("fpuParentWeightByVisitedPolicy"+idxStr);
     else if(cfg.contains("fpuParentWeightByVisitedPolicy"))   params.fpuParentWeightByVisitedPolicy = cfg.getBool("fpuParentWeightByVisitedPolicy");
     else                                                      params.fpuParentWeightByVisitedPolicy = (setupFor != SETUP_FOR_DISTRIBUTED);
-    if(params.fpuParentWeightByVisitedPolicy) {
-      if(cfg.contains("fpuParentWeightByVisitedPolicyPow"+idxStr)) params.fpuParentWeightByVisitedPolicyPow = cfg.getDouble("fpuParentWeightByVisitedPolicyPow"+idxStr, 0.0, 5.0);
-      else if(cfg.contains("fpuParentWeightByVisitedPolicyPow"))   params.fpuParentWeightByVisitedPolicyPow = cfg.getDouble("fpuParentWeightByVisitedPolicyPow",        0.0, 5.0);
-      else                                                         params.fpuParentWeightByVisitedPolicyPow = 2.0;
-    }
-    else {
-      if(cfg.contains("fpuParentWeight"+idxStr)) params.fpuParentWeight = cfg.getDouble("fpuParentWeight"+idxStr,        0.0, 1.0);
-      else if(cfg.contains("fpuParentWeight"))   params.fpuParentWeight = cfg.getDouble("fpuParentWeight",        0.0, 1.0);
-      else                                       params.fpuParentWeight = 0.0;
-    }
+    //The search uses only one of these two, depending on fpuParentWeightByVisitedPolicy. Both are read regardless, so
+    //that either can be set, for example via kata-set-param, before switching to it.
+    if(cfg.contains("fpuParentWeightByVisitedPolicyPow"+idxStr)) params.fpuParentWeightByVisitedPolicyPow = cfg.getDouble("fpuParentWeightByVisitedPolicyPow"+idxStr, 0.0, 5.0);
+    else if(cfg.contains("fpuParentWeightByVisitedPolicyPow"))   params.fpuParentWeightByVisitedPolicyPow = cfg.getDouble("fpuParentWeightByVisitedPolicyPow",        0.0, 5.0);
+    else                                                         params.fpuParentWeightByVisitedPolicyPow = 2.0;
+    if(cfg.contains("fpuParentWeight"+idxStr)) params.fpuParentWeight = cfg.getDouble("fpuParentWeight"+idxStr, 0.0, 1.0);
+    else if(cfg.contains("fpuParentWeight"))   params.fpuParentWeight = cfg.getDouble("fpuParentWeight",        0.0, 1.0);
+    else                                       params.fpuParentWeight = 0.0;
 
     if(cfg.contains("policyOptimism"+idxStr)) params.policyOptimism = cfg.getDouble("policyOptimism"+idxStr, 0.0, 1.0);
     else if(cfg.contains("policyOptimism"))   params.policyOptimism = cfg.getDouble("policyOptimism",        0.0, 1.0);
@@ -1109,6 +1107,8 @@ Rules Setup::loadSingleRules(
 
   if(loadKomi) {
     rules.komi = cfg.getFloat("komi",Rules::MIN_USER_KOMI,Rules::MAX_USER_KOMI);
+    if(!Rules::komiIsIntOrHalfInt(rules.komi))
+      throw IOError("komi must be an integer or half-integer in config file " + cfg.getFileName());
   }
 
   return rules;
@@ -1143,6 +1143,14 @@ vector<pair<set<string>,set<string>>> Setup::getMutexKeySets() {
   vector<pair<set<string>,set<string>>> mutexKeySets = {
     std::make_pair<set<string>,set<string>>(
     {"rules"},{"koRule","scoringRule","multiStoneSuicideLegal","taxRule","hasButton","whiteBonusPerHandicapStone","friendlyPassOk","whiteHandicapBonus"}
+    ),
+    //The analysis engine accepts numSearchThreadsPerAnalysisThread as an alias for numSearchThreads
+    std::make_pair<set<string>,set<string>>(
+    {"numSearchThreads"},{"numSearchThreadsPerAnalysisThread"}
+    ),
+    //whiteBonusPerHandicapStone is the legacy form of whiteHandicapBonus
+    std::make_pair<set<string>,set<string>>(
+    {"whiteHandicapBonus"},{"whiteBonusPerHandicapStone"}
     ),
   };
   return mutexKeySets;

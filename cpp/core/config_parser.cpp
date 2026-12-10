@@ -9,10 +9,37 @@
 
 using namespace std;
 
+//Appended to the description of a config once overrides are applied to it.
+static const string OVERRIDES_DESC = " and/or command-line and query overrides";
+
+//Read a double-quoted value starting at s[i], which must be a double quote. Within it, \" and \\ are escapes for a
+//double quote and a backslash, and any other backslash is kept as is, so that paths like "C:\dir" work. On success,
+//sets out to the unquoted value and i to just past the closing quote. Returns false if there is no closing quote.
+static bool readDoubleQuotedValue(const string& s, size_t& i, string& out) {
+  out.clear();
+  size_t j = i+1;
+  while(j < s.size()) {
+    char c = s[j];
+    if(c == '\\' && j+1 < s.size() && (s[j+1] == '"' || s[j+1] == '\\')) {
+      out += s[j+1];
+      j += 2;
+    }
+    else if(c == '"') {
+      i = j+1;
+      return true;
+    }
+    else {
+      out += c;
+      j++;
+    }
+  }
+  return false;
+}
+
 ConfigParser::ConfigParser(bool keysOverride, bool keysOverrideFromIncludes_)
-  :initialized(false),fileName(),contents(),keyValues(),
-   keysOverrideEnabled(keysOverride),keysOverrideFromIncludes(keysOverrideFromIncludes_),
-   curLineNum(0),curFilename(),includedFiles(),baseDirs(),logMessages(),
+  :initialized(false),fileName(),overridesApplied(false),contents(),keyValues(),
+   keysOverrideEnabled(keysOverride),keysOverrideFromIncludes(keysOverrideFromIncludes_),allowIncludes(true),
+   curLineNum(0),curFilename(),openFilePaths(),baseDirs(),logMessages(),
    usedKeysMutex(),usedKeys()
 {}
 
@@ -26,9 +53,10 @@ ConfigParser::ConfigParser(const char* fname, bool keysOverride, bool keysOverri
   :ConfigParser(std::string(fname), keysOverride, keysOverrideFromIncludes_)
 {}
 
-ConfigParser::ConfigParser(istream& in, bool keysOverride, bool keysOverrideFromIncludes_)
+ConfigParser::ConfigParser(istream& in, bool keysOverride, bool keysOverrideFromIncludes_, bool allowIncludes_)
   :ConfigParser(keysOverride, keysOverrideFromIncludes_)
 {
+  allowIncludes = allowIncludes_;
   initialize(in);
 }
 
@@ -44,11 +72,13 @@ ConfigParser::ConfigParser(const ConfigParser& source) {
   std::lock_guard<std::mutex> lock(source.usedKeysMutex);
   initialized = source.initialized;
   fileName = source.fileName;
+  overridesApplied = source.overridesApplied;
   baseDirs = source.baseDirs;
   contents = source.contents;
   keyValues = source.keyValues;
   keysOverrideEnabled = source.keysOverrideEnabled;
   keysOverrideFromIncludes = source.keysOverrideFromIncludes;
+  allowIncludes = source.allowIncludes;
   usedKeys = source.usedKeys;
 }
 
@@ -58,10 +88,10 @@ void ConfigParser::initialize(const string& fname) {
   ifstream in;
   FileUtils::open(in,fname);
   fileName = fname;
-  string baseDir = extractBaseDir(fname);
-  if(!baseDir.empty())
-    baseDirs.push_back(baseDir);
+  baseDirs.push_back(extractBaseDir(fname));
+  openFilePaths.push_back(FileUtils::weaklyCanonical(fname));
   initializeInternal(in);
+  openFilePaths.pop_back();
   initialized = true;
 }
 
@@ -87,31 +117,24 @@ void ConfigParser::initializeInternal(istream& in) {
 }
 
 void ConfigParser::processIncludedFile(const std::string &fname) {
-  if(fname == fileName || find(includedFiles.begin(), includedFiles.end(), fname) != includedFiles.end()) {
-    throw ConfigParsingError("Circular or multiple inclusion of the same file: '" + fname + "'" + lineAndFileInfo());
+  //A relative path is relative to the directory of the file being read. A path that starts at a root or drive is
+  //used as is.
+  string fpath = (FileUtils::isAbsolutePath(fname) || baseDirs.empty()) ? fname : baseDirs.back() + fname;
+  string normalizedPath = FileUtils::weaklyCanonical(fpath);
+  if(find(openFilePaths.begin(), openFilePaths.end(), normalizedPath) != openFilePaths.end()) {
+    throw ConfigParsingError("Circular inclusion of config file '" + fname + "'" + lineAndFileInfo());
   }
-  includedFiles.push_back(fname);
+  const string includingFilename = curFilename;
   curFilename = fname;
 
-  string fpath;
-  for(const std::string& p: baseDirs) {
-    fpath += p;
-  }
-  fpath += fname;
-
-  string baseDir = extractBaseDir(fname);
-  if(!baseDir.empty()) {
-    if(baseDir[0] == '\\' || baseDir[0] == '/')
-      throw ConfigParsingError("Absolute paths in the included files are not supported yet");
-    baseDirs.push_back(baseDir);
-  }
-
+  openFilePaths.push_back(normalizedPath);
+  baseDirs.push_back(extractBaseDir(fpath));
   ifstream in;
   FileUtils::open(in,fpath);
   readStreamContent(in);
-
-  if(!baseDir.empty())
-    baseDirs.pop_back();
+  baseDirs.pop_back();
+  openFilePaths.pop_back();
+  curFilename = includingFilename;
 }
 
 bool ConfigParser::parseKeyValue(const std::string& trimmedLine, std::string& key, std::string& value) const {
@@ -176,58 +199,27 @@ bool ConfigParser::parseKeyValue(const std::string& trimmedLine, std::string& ke
       break;
   }
 
-  // Maybe parse double quotes
+  // Parse value, which may be in double quotes
   bool isDoubleQuotes = false;
+  bool foundAnyValue = false;
   if(i < trimmedLine.size() && trimmedLine[i] == '"') {
     isDoubleQuotes = true;
-    i++;
-  }
-
-  // Parse value
-  bool foundAnyValue = false;
-  for(; i<trimmedLine.size(); i++) {
-    char c = trimmedLine[i];
-    if(isDoubleQuotes) {
-      if(c == '\\') {
-        if(i+1 >= trimmedLine.size())
-          throw ConfigParsingError("Could not parse key value pair" + lineAndFileInfo());
-        i++;
-        value += trimmedLine[i];
-        foundAnyValue = true;
-        continue;
-      }
-      else if(c == '"') {
-        break;
-      }
-      else {
-        value += c;
-        foundAnyValue = true;
-        continue;
-      }
-    }
-    else {
-      if(c == '#')
-        break;
-      else {
-        value += c;
-        foundAnyValue = true;
-        continue;
-      }
-    }
-  }
-
-  if(isDoubleQuotes) {
-    // Consume the trailing double quote
-    if(i < trimmedLine.size() && trimmedLine[i] == '"')
-      i++;
-    else
+    if(!readDoubleQuotedValue(trimmedLine, i, value))
       throw ConfigParsingError("Could not parse key value pair" + lineAndFileInfo());
+    foundAnyValue = value.size() > 0;
     // The rest of the line can only be whitespace followed by a comment
     string remainder = Global::trim(trimmedLine.substr(i));
     if(remainder.size() > 0 && remainder[0] != '#')
       throw ConfigParsingError("Could not parse key value pair" + lineAndFileInfo());
   }
   else {
+    for(; i<trimmedLine.size(); i++) {
+      char c = trimmedLine[i];
+      if(c == '#')
+        break;
+      value += c;
+      foundAnyValue = true;
+    }
     // We stopped at a pound sign, the remainder is just comment or nothing
     // Trim whitespace off of unquoted values
     value = Global::trim(value);
@@ -271,6 +263,8 @@ void ConfigParser::readStreamContent(istream& in) {
       string key = Global::trim(line.substr(0,pos0));
       if(key != "@include")
         throw ConfigParsingError("Unsupported @ directive '" + key + "'" + lineAndFileInfo());
+      if(!allowIncludes)
+        throw ConfigParsingError("@include is not allowed in this config" + lineAndFileInfo());
 
       string value = line.substr(pos0+1);
       size_t pos1 = value.find_first_not_of(" \t\v\f=");
@@ -295,17 +289,17 @@ void ConfigParser::readStreamContent(istream& in) {
 
     if(curFileKeys.find(key) != curFileKeys.end()) {
       if(!keysOverrideEnabled)
-        throw ConfigParsingError("Key '" + key + "' + was specified multiple times in " +
+        throw ConfigParsingError("Key '" + key + "' was specified multiple times in " +
                       curFilename + ", you probably didn't mean to do this, please delete one of them");
       else
-        logMessages.push_back("Key '" + key + "' + was overriden by new value '" + value + "'" + lineAndFileInfo());
+        logMessages.push_back("Key '" + key + "' was overriden by new value '" + value + "'" + lineAndFileInfo());
     }
     if(keyValues.find(key) != keyValues.end()) {
       if(!keysOverrideFromIncludes)
-        throw ConfigParsingError("Key '" + key + "' + was specified multiple times in " +
+        throw ConfigParsingError("Key '" + key + "' was specified multiple times in " +
                       curFilename + " or its included files, and key overriding is disabled");
       else
-        logMessages.push_back("Key '" + key + "' + was overriden by new value '" + value + "'" + lineAndFileInfo());
+        logMessages.push_back("Key '" + key + "' was overriden by new value '" + value + "'" + lineAndFileInfo());
     }
     keyValues[key] = value;
     curFileKeys.insert(key);
@@ -329,7 +323,13 @@ ConfigParser::~ConfigParser()
 {}
 
 string ConfigParser::getFileName() const {
-  return fileName;
+  return fileName + (overridesApplied ? OVERRIDES_DESC : string());
+}
+
+string ConfigParser::sourceDescription() const {
+  if(fileName.empty())
+    return overridesApplied ? " in command-line and query overrides" : "";
+  return " in config file " + getFileName();
 }
 
 string ConfigParser::getContents() const {
@@ -389,31 +389,37 @@ void ConfigParser::overrideKeys(const map<string, string>& newkvs) {
     else
       keyValues[iter->first] = iter->second;
   }
-  // Append only once, since repeated overrides (e.g. one per GTP kata-set-param) would otherwise grow it each time.
-  const string overrideDesc = " and/or command-line and query overrides";
-  if(!Global::isSuffix(fileName,overrideDesc))
-    fileName += overrideDesc;
+  overridesApplied = true;
 }
 
 
 void ConfigParser::overrideKeys(const map<string, string>& newkvs, const vector<pair<set<string>,set<string>>>& mutexKeySets) {
+  eraseMutexKeyConflicts(newkvs, mutexKeySets);
+  overrideKeys(newkvs);
+}
+
+void ConfigParser::overrideKeys(const std::string& fname, const vector<pair<set<string>,set<string>>>& mutexKeySets) {
+  //Read the file by itself first just to find which keys it sets.
+  ConfigParser fileCfg(fname);
+  eraseMutexKeyConflicts(fileCfg.keyValues, mutexKeySets);
+  overrideKeys(fname);
+}
+
+void ConfigParser::eraseMutexKeyConflicts(const map<string, string>& newkvs, const vector<pair<set<string>,set<string>>>& mutexKeySets) {
+  //Only a key being set to a value counts. An empty value deletes the key, which conflicts with nothing.
+  auto setsAnyOf = [&newkvs](const set<string>& keys) {
+    for(const string& key: keys) {
+      auto iter = newkvs.find(key);
+      if(iter != newkvs.end() && iter->second.size() > 0)
+        return true;
+    }
+    return false;
+  };
   for(size_t i = 0; i<mutexKeySets.size(); i++) {
     const set<string>& a = mutexKeySets[i].first;
     const set<string>& b = mutexKeySets[i].second;
-    bool hasA = false;
-    for(auto iter = a.begin(); iter != a.end(); ++iter) {
-      if(newkvs.find(*iter) != newkvs.end()) {
-        hasA = true;
-        break;
-      }
-    }
-    bool hasB = false;
-    for(auto iter = b.begin(); iter != b.end(); ++iter) {
-      if(newkvs.find(*iter) != newkvs.end()) {
-        hasB = true;
-        break;
-      }
-    }
+    bool hasA = setsAnyOf(a);
+    bool hasB = setsAnyOf(b);
     if(hasA) {
       for(auto iter = b.begin(); iter != b.end(); ++iter)
         keyValues.erase(*iter);
@@ -423,24 +429,50 @@ void ConfigParser::overrideKeys(const map<string, string>& newkvs, const vector<
         keyValues.erase(*iter);
     }
   }
-
-  overrideKeys(newkvs);
 }
 
 map<string,string> ConfigParser::parseCommaSeparated(const string& commaSeparatedValues) {
+  //Items are key=value separated by commas. A value that starts with a double quote is quoted with the same rules as
+  //in config files: it ends at the next unescaped double quote, \" and \\ are escapes for a double quote and a
+  //backslash, and it may contain commas. Any other value is taken as is up to the next comma, with surrounding
+  //whitespace trimmed.
   map<string,string> keyValues;
-  vector<string> pieces = Global::split(commaSeparatedValues,',');
-  for(size_t i = 0; i<pieces.size(); i++) {
-    string s = Global::trim(pieces[i]);
-    if(s.length() <= 0)
+  const string& s = commaSeparatedValues;
+  size_t i = 0;
+  while(i < s.size()) {
+    size_t itemStart = i;
+    while(i < s.size() && s[i] != '=' && s[i] != ',')
+      i++;
+    if(i >= s.size() || s[i] == ',') {
+      string item = Global::trim(s.substr(itemStart, i-itemStart));
+      if(item.length() > 0)
+        throw ConfigParsingError("Could not parse kv pair, could not find '=' in:" + item);
+      i++;
       continue;
-    size_t pos = s.find("=");
-    if(pos == string::npos)
-      throw ConfigParsingError("Could not parse kv pair, could not find '=' in:" + s);
+    }
+    string key = Global::trim(s.substr(itemStart, i-itemStart));
+    i++; //Skip '='
+    while(i < s.size() && Global::isWhitespace(s[i]))
+      i++;
 
-    string key = Global::trim(s.substr(0,pos));
-    string value = Global::trim(s.substr(pos+1));
+    string value;
+    if(i < s.size() && s[i] == '"') {
+      size_t quoteStart = i;
+      if(!readDoubleQuotedValue(s, i, value))
+        throw ConfigParsingError("Could not parse kv pair, missing closing double quote in:" + s.substr(itemStart));
+      while(i < s.size() && Global::isWhitespace(s[i]))
+        i++;
+      if(i < s.size() && s[i] != ',')
+        throw ConfigParsingError("Could not parse kv pair, unexpected characters after closing double quote in:" + s.substr(quoteStart));
+    }
+    else {
+      size_t valueStart = i;
+      while(i < s.size() && s[i] != ',')
+        i++;
+      value = Global::trim(s.substr(valueStart, i-valueStart));
+    }
     keyValues[key] = value;
+    i++; //Skip ','
   }
   return keyValues;
 }
@@ -464,10 +496,10 @@ void ConfigParser::warnUnusedKeys(ostream& out, Logger* logger) const {
   vector<string> messages;
   if(unused.size() > 0) {
     messages.emplace_back("--------------");
-    messages.push_back("WARNING: Config had unused keys! You may have a typo, an option you specified is being unused from " + fileName);
+    messages.push_back("WARNING: Config had unused keys! You may have a typo, an option you specified is being unused from " + getFileName());
   }
   for(size_t i = 0; i<unused.size(); i++) {
-    messages.push_back("WARNING: Unused key '" + unused[i] + "' in " + fileName);
+    messages.push_back("WARNING: Unused key '" + unused[i] + "' in " + getFileName());
   }
   if(unused.size() > 0) {
     messages.emplace_back("--------------");
@@ -521,7 +553,7 @@ std::string ConfigParser::firstFoundOrFail(const std::vector<std::string>& possi
   for(const string& key : possibleKeys) {
     message += " '" + key + "'";
   }
-  throw IOError(message + " in config file " + fileName);
+  throw IOError(message + sourceDescription());
 }
 
 std::string ConfigParser::firstFoundOrEmpty(const std::vector<std::string>& possibleKeys) const {
@@ -536,7 +568,7 @@ std::string ConfigParser::firstFoundOrEmpty(const std::vector<std::string>& poss
 string ConfigParser::getString(const string& key) {
   auto iter = keyValues.find(key);
   if(iter == keyValues.end())
-    throw IOError("Could not find key '" + key + "' in config file " + fileName);
+    throw IOError("Could not find key '" + key + "'" + sourceDescription());
 
   {
     std::lock_guard<std::mutex> lock(usedKeysMutex);
@@ -549,7 +581,7 @@ string ConfigParser::getString(const string& key) {
 string ConfigParser::getString(const string& key, const set<string>& possibles) {
   string value = getString(key);
   if(possibles.find(value) == possibles.end())
-    throw IOError("Key '" + key + "' must be one of (" + Global::concat(possibles,"|") + ") in config file " + fileName);
+    throw IOError("Key '" + key + "' must be one of (" + Global::concat(possibles,"|") + ")" + sourceDescription());
   return value;
 }
 
@@ -572,9 +604,10 @@ vector<string> ConfigParser::getStringsNonEmptyTrim(const string& key) {
 vector<string> ConfigParser::getStrings(const string& key, const set<string>& possibles) {
   vector<string> values = getStrings(key);
   for(size_t i = 0; i<values.size(); i++) {
+    values[i] = Global::trim(values[i]);
     const string& value = values[i];
     if(possibles.find(value) == possibles.end())
-      throw IOError("Key '" + key + "' must be one of (" + Global::concat(possibles,"|") + ") in config file " + fileName);
+      throw IOError("Key '" + key + "' must be one of (" + Global::concat(possibles,"|") + ")" + sourceDescription());
   }
   return values;
 }
@@ -584,7 +617,7 @@ bool ConfigParser::getBool(const string& key) {
   string value = getString(key);
   bool x;
   if(!Global::tryStringToBool(value,x))
-    throw IOError("Could not parse '" + value + "' as bool for key '" + key + "' in config file " + fileName);
+    throw IOError("Could not parse '" + value + "' as bool for key '" + key + "'" + sourceDescription());
   return x;
 }
 vector<bool> ConfigParser::getBools(const string& key) {
@@ -594,7 +627,7 @@ vector<bool> ConfigParser::getBools(const string& key) {
     const string& value = values[i];
     bool x;
     if(!Global::tryStringToBool(value,x))
-      throw IOError("Could not parse '" + value + "' as bool for key '" + key + "' in config file " + fileName);
+      throw IOError("Could not parse '" + value + "' as bool for key '" + key + "'" + sourceDescription());
     ret.push_back(x);
   }
   return ret;
@@ -604,7 +637,7 @@ enabled_t ConfigParser::getEnabled(const string& key) {
   string value = Global::trim(Global::toLower(getString(key)));
   enabled_t x;
   if(!enabled_t::tryParse(value,x))
-    throw IOError("Could not parse '" + value + "' as bool or auto for key '" + key + "' in config file " + fileName);
+    throw IOError("Could not parse '" + value + "' as bool or auto for key '" + key + "'" + sourceDescription());
   return x;
 }
 
@@ -613,9 +646,9 @@ int ConfigParser::getInt(const string& key, const int min, const int max) {
   string value = getString(key);
   int x;
   if(!Global::tryStringToInt(value,x))
-    throw IOError("Could not parse '" + value + "' as int for key '" + key + "' in config file " + fileName);
+    throw IOError("Could not parse '" + value + "' as int for key '" + key + "'" + sourceDescription());
   if(x < min || x > max)
-    throw IOError("Key '" + key + "' must be in the range " + Global::intToString(min) + " to " + Global::intToString(max) + " in config file " + fileName);
+    throw IOError("Key '" + key + "' must be in the range " + Global::intToString(min) + " to " + Global::intToString(max) + sourceDescription());
   return x;
 }
 
@@ -626,9 +659,9 @@ vector<int> ConfigParser::getInts(const string& key, const int min, const int ma
     const string& value = values[i];
     int x;
     if(!Global::tryStringToInt(value,x))
-      throw IOError("Could not parse '" + value + "' as int for key '" + key + "' in config file " + fileName);
+      throw IOError("Could not parse '" + value + "' as int for key '" + key + "'" + sourceDescription());
     if(x < min || x > max)
-      throw IOError("Key '" + key + "' must be in the range " + Global::intToString(min) + " to " + Global::intToString(max) + " in config file " + fileName);
+      throw IOError("Key '" + key + "' must be in the range " + Global::intToString(min) + " to " + Global::intToString(max) + sourceDescription());
     ret.push_back(x);
   }
   return ret;
@@ -641,7 +674,7 @@ vector<std::pair<int,int>> ConfigParser::getNonNegativeIntDashedPairs(const stri
       continue;
     std::vector<string> pieces = Global::split(Global::trim(pairStr),'-');
     if(pieces.size() != 2) {
-      throw IOError("Could not parse '" + pairStr + "' as a pair of integers separated by a dash for key '" + key + "' in config file " + fileName);
+      throw IOError("Could not parse '" + pairStr + "' as a pair of integers separated by a dash for key '" + key + "'" + sourceDescription());
     }
 
     bool suc;
@@ -649,13 +682,13 @@ vector<std::pair<int,int>> ConfigParser::getNonNegativeIntDashedPairs(const stri
     int p1;
     suc = Global::tryStringToInt(pieces[0],p0);
     if(!suc)
-      throw IOError("Could not parse '" + pairStr + "' as a pair of integers separated by a dash for key '" + key + "' in config file " + fileName);
+      throw IOError("Could not parse '" + pairStr + "' as a pair of integers separated by a dash for key '" + key + "'" + sourceDescription());
     suc = Global::tryStringToInt(pieces[1],p1);
     if(!suc)
-      throw IOError("Could not parse '" + pairStr + "' as a pair of integers separated by a dash for key '" + key + "' in config file " + fileName);
+      throw IOError("Could not parse '" + pairStr + "' as a pair of integers separated by a dash for key '" + key + "'" + sourceDescription());
 
     if(p0 < min || p0 > max || p1 < min || p1 > max)
-      throw IOError("Expected key '" + key + "' to have all values range " + Global::intToString(min) + " to " + Global::intToString(max) + " in config file " + fileName);
+      throw IOError("Expected key '" + key + "' to have all values range " + Global::intToString(min) + " to " + Global::intToString(max) + sourceDescription());
 
     ret.emplace_back(p0,p1);
   }
@@ -667,9 +700,9 @@ int64_t ConfigParser::getInt64(const string& key, const int64_t min, const int64
   string value = getString(key);
   int64_t x;
   if(!Global::tryStringToInt64(value,x))
-    throw IOError("Could not parse '" + value + "' as int64_t for key '" + key + "' in config file " + fileName);
+    throw IOError("Could not parse '" + value + "' as int64_t for key '" + key + "'" + sourceDescription());
   if(x < min || x > max)
-    throw IOError("Key '" + key + "' must be in the range " + Global::int64ToString(min) + " to " + Global::int64ToString(max) + " in config file " + fileName);
+    throw IOError("Key '" + key + "' must be in the range " + Global::int64ToString(min) + " to " + Global::int64ToString(max) + sourceDescription());
   return x;
 }
 
@@ -680,9 +713,9 @@ vector<int64_t> ConfigParser::getInt64s(const string& key, const int64_t min, co
     const string& value = values[i];
     int64_t x;
     if(!Global::tryStringToInt64(value,x))
-      throw IOError("Could not parse '" + value + "' as int64_t for key '" + key + "' in config file " + fileName);
+      throw IOError("Could not parse '" + value + "' as int64_t for key '" + key + "'" + sourceDescription());
     if(x < min || x > max)
-      throw IOError("Key '" + key + "' must be in the range " + Global::int64ToString(min) + " to " + Global::int64ToString(max) + " in config file " + fileName);
+      throw IOError("Key '" + key + "' must be in the range " + Global::int64ToString(min) + " to " + Global::int64ToString(max) + sourceDescription());
     ret.push_back(x);
   }
   return ret;
@@ -693,9 +726,9 @@ uint64_t ConfigParser::getUInt64(const string& key, const uint64_t min, const ui
   string value = getString(key);
   uint64_t x;
   if(!Global::tryStringToUInt64(value,x))
-    throw IOError("Could not parse '" + value + "' as int64_t for key '" + key + "' in config file " + fileName);
+    throw IOError("Could not parse '" + value + "' as uint64_t for key '" + key + "'" + sourceDescription());
   if(x < min || x > max)
-    throw IOError("Key '" + key + "' must be in the range " + Global::uint64ToString(min) + " to " + Global::uint64ToString(max) + " in config file " + fileName);
+    throw IOError("Key '" + key + "' must be in the range " + Global::uint64ToString(min) + " to " + Global::uint64ToString(max) + sourceDescription());
   return x;
 }
 
@@ -706,9 +739,9 @@ vector<uint64_t> ConfigParser::getUInt64s(const string& key, const uint64_t min,
     const string& value = values[i];
     uint64_t x;
     if(!Global::tryStringToUInt64(value,x))
-      throw IOError("Could not parse '" + value + "' as uint64_t for key '" + key + "' in config file " + fileName);
+      throw IOError("Could not parse '" + value + "' as uint64_t for key '" + key + "'" + sourceDescription());
     if(x < min || x > max)
-      throw IOError("Key '" + key + "' must be in the range " + Global::uint64ToString(min) + " to " + Global::uint64ToString(max) + " in config file " + fileName);
+      throw IOError("Key '" + key + "' must be in the range " + Global::uint64ToString(min) + " to " + Global::uint64ToString(max) + sourceDescription());
     ret.push_back(x);
   }
   return ret;
@@ -719,11 +752,11 @@ float ConfigParser::getFloat(const string& key, const float min, const float max
   string value = getString(key);
   float x;
   if(!Global::tryStringToFloat(value,x))
-    throw IOError("Could not parse '" + value + "' as float for key '" + key + "' in config file " + fileName);
+    throw IOError("Could not parse '" + value + "' as float for key '" + key + "'" + sourceDescription());
   if(isnan(x))
-    throw IOError("Key '" + key + "' is nan in config file " + fileName);
+    throw IOError("Key '" + key + "' is nan" + sourceDescription());
   if(x < min || x > max)
-    throw IOError("Key '" + key + "' must be in the range " + Global::floatToString(min) + " to " + Global::floatToString(max) + " in config file " + fileName);
+    throw IOError("Key '" + key + "' must be in the range " + Global::floatToString(min) + " to " + Global::floatToString(max) + sourceDescription());
   return x;
 }
 
@@ -734,11 +767,11 @@ vector<float> ConfigParser::getFloats(const string& key, const float min, const 
     const string& value = values[i];
     float x;
     if(!Global::tryStringToFloat(value,x))
-      throw IOError("Could not parse '" + value + "' as float for key '" + key + "' in config file " + fileName);
+      throw IOError("Could not parse '" + value + "' as float for key '" + key + "'" + sourceDescription());
     if(isnan(x))
-      throw IOError("Key '" + key + "' is nan in config file " + fileName);
+      throw IOError("Key '" + key + "' is nan" + sourceDescription());
     if(x < min || x > max)
-      throw IOError("Key '" + key + "' must be in the range " + Global::floatToString(min) + " to " + Global::floatToString(max) + " in config file " + fileName);
+      throw IOError("Key '" + key + "' must be in the range " + Global::floatToString(min) + " to " + Global::floatToString(max) + sourceDescription());
     ret.push_back(x);
   }
   return ret;
@@ -749,11 +782,11 @@ double ConfigParser::getDouble(const string& key, const double min, const double
   string value = getString(key);
   double x;
   if(!Global::tryStringToDouble(value,x))
-    throw IOError("Could not parse '" + value + "' as double for key '" + key + "' in config file " + fileName);
+    throw IOError("Could not parse '" + value + "' as double for key '" + key + "'" + sourceDescription());
   if(isnan(x))
-    throw IOError("Key '" + key + "' is nan in config file " + fileName);
+    throw IOError("Key '" + key + "' is nan" + sourceDescription());
   if(x < min || x > max)
-    throw IOError("Key '" + key + "' must be in the range " + Global::doubleToString(min) + " to " + Global::doubleToString(max) + " in config file " + fileName);
+    throw IOError("Key '" + key + "' must be in the range " + Global::doubleToString(min) + " to " + Global::doubleToString(max) + sourceDescription());
   return x;
 }
 
@@ -764,11 +797,11 @@ vector<double> ConfigParser::getDoubles(const string& key, const double min, con
     const string& value = values[i];
     double x;
     if(!Global::tryStringToDouble(value,x))
-      throw IOError("Could not parse '" + value + "' as double for key '" + key + "' in config file " + fileName);
+      throw IOError("Could not parse '" + value + "' as double for key '" + key + "'" + sourceDescription());
     if(isnan(x))
-      throw IOError("Key '" + key + "' is nan in config file " + fileName);
+      throw IOError("Key '" + key + "' is nan" + sourceDescription());
     if(x < min || x > max)
-      throw IOError("Key '" + key + "' must be in the range " + Global::doubleToString(min) + " to " + Global::doubleToString(max) + " in config file " + fileName);
+      throw IOError("Key '" + key + "' must be in the range " + Global::doubleToString(min) + " to " + Global::doubleToString(max) + sourceDescription());
     ret.push_back(x);
   }
   return ret;

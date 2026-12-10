@@ -148,6 +148,10 @@ int MainCmds::evalsgf(const vector<string>& args) {
     rawNN = rawNNArg.getValue();
     dumpNpzInputTo = dumpNpzInputToArg.getValue();
 
+    if(!isnan(overrideKomi) && !Rules::komiIsIntOrHalfInt(overrideKomi)) {
+      cerr << "Error: -override-komi must be an integer or half-integer" << endl;
+      return 1;
+    }
     if(printBranch.length() > 0 && print.length() > 0) {
       cerr << "Error: -print-branch and -print both specified" << endl;
       return 1;
@@ -361,9 +365,11 @@ int MainCmds::evalsgf(const vector<string>& args) {
     //   continue;
     // }
 
-    //Check for unused config keys
-    cfg.warnUnusedKeys(cerr,&logger);
-    Setup::maybeWarnHumanSLParams(params,nnEval,NULL,cerr,&logger);
+    //Check for unused config keys, once
+    if(moveNum == moveNumStart) {
+      cfg.warnUnusedKeys(cerr,&logger);
+      Setup::maybeWarnHumanSLParams(params,nnEval,NULL,cerr,&logger);
+    }
 
     if(rawNN) {
       NNResultBuf buf;

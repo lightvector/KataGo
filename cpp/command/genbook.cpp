@@ -93,19 +93,28 @@ static std::map<string,string> parseKeyValLines(const string& s) {
 
 // Log every config key that differs between this run's config and the config saved next to the book, other than
 // the book cost parameters and settings that only affect hardware, logging or how many nodes run at once.
-static void logConfigDifferencesFromBookCfg(ConfigParser& cfg, const string& bookCfgFile, Logger& logger) {
+// The -override-config arguments saved next to the book, if present, are applied to the saved config first.
+static void logConfigDifferencesFromBookCfg(ConfigParser& cfg, const string& bookCfgFile, const string& bookOverridesFile, Logger& logger) {
   if(!FileUtils::exists(bookCfgFile)) {
     logger.write("No " + bookCfgFile + " to compare the search settings against");
     return;
   }
   std::map<string,string> runKvs = parseKeyValLines(cfg.getAllKeyVals());
   std::map<string,string> bookKvs;
+  string bookCfgDesc = bookCfgFile;
   try {
     ConfigParser bookCfg(bookCfgFile);
+    if(FileUtils::exists(bookOverridesFile)) {
+      KataGoCommandLine::applyOverrideConfigArgsFile(bookCfg, bookOverridesFile);
+      bookCfgDesc = bookCfgFile + " with " + bookOverridesFile;
+    }
+    else {
+      logger.write("No " + bookOverridesFile + ", comparing against " + bookCfgFile + " without any -override-config arguments the book was built with");
+    }
     bookKvs = parseKeyValLines(bookCfg.getAllKeyVals());
   }
   catch(const StringError& e) {
-    logger.write("WARNING: could not parse " + bookCfgFile + " to compare search settings: " + e.what());
+    logger.write("WARNING: could not parse " + bookCfgFile + " or " + bookOverridesFile + " to compare search settings: " + e.what());
     return;
   }
   std::set<string> ignored;
@@ -136,12 +145,12 @@ static void logConfigDifferencesFromBookCfg(ConfigParser& cfg, const string& boo
     string runVal = runKvs.count(key) ? runKvs[key] : "(unset)";
     string bookVal = bookKvs.count(key) ? bookKvs[key] : "(unset)";
     if(runVal != bookVal) {
-      logger.write("WARNING: config key " + key + " is " + runVal + " in this run but " + bookVal + " in " + bookCfgFile);
+      logger.write("WARNING: config key " + key + " is " + runVal + " in this run but " + bookVal + " in " + bookCfgDesc);
       numDiffs += 1;
     }
   }
   if(numDiffs == 0)
-    logger.write("Search-related config keys match " + bookCfgFile);
+    logger.write("Search-related config keys match " + bookCfgDesc);
 }
 
 // Book re-evaluation chunk files start with a header line "# bookreeval key=value ...". These are the keys that
@@ -449,12 +458,57 @@ static void maybeParseBonusFile(
   }
 }
 
+//Throws if the config's board size, repBound, or rules do not match the book, or if a bonus sgf was given and its
+//initial position does not match the book's. Bonus hashes include these, so with a mismatch no bonus would apply.
+static void checkBookMatchesConfig(
+  const Book* book,
+  int boardSizeX,
+  int boardSizeY,
+  int repBound,
+  const Rules& rules,
+  bool hasBonusSgf,
+  const Board& bonusInitialBoard,
+  Player bonusInitialPla
+) {
+  const BoardHistory bookHist = book->getInitialHist();
+  const Board& bookBoard = bookHist.getRecentBoard(0);
+  if(boardSizeX != bookBoard.x_size || boardSizeY != bookBoard.y_size)
+    throw StringError(
+      "Book parameters do not match: board size is " + Global::intToString(boardSizeX) + "x" + Global::intToString(boardSizeY) +
+      " in this config but " + Global::intToString(bookBoard.x_size) + "x" + Global::intToString(bookBoard.y_size) + " in the book"
+    );
+  if(repBound != book->repBound)
+    throw StringError(
+      "Book parameters do not match: repBound is " + Global::intToString(repBound) + " in this config but " +
+      Global::intToString(book->repBound) + " in the book"
+    );
+  if(rules != book->getInitialHist().rules)
+    throw StringError(
+      "Book parameters do not match: rules are " + rules.toJsonString() + " in this config but " +
+      book->getInitialHist().rules.toJsonString() + " in the book"
+    );
+  if(hasBonusSgf) {
+    if(!bonusInitialBoard.isEqualForTesting(book->getInitialHist().getRecentBoard(0), false, false))
+      throw StringError(
+        "Book initial board and initial board in bonus sgf file do not match\n" +
+        Board::toStringSimple(book->getInitialHist().getRecentBoard(0)) + "\n" +
+        Board::toStringSimple(bonusInitialBoard)
+      );
+    if(bonusInitialPla != book->initialPla)
+      throw StringError(
+        "Book initial player and initial player in bonus sgf file do not match\n" +
+        PlayerIO::playerToString(book->initialPla) + " book \n" +
+        PlayerIO::playerToString(bonusInitialPla) + " bonus"
+      );
+  }
+}
 
 int MainCmds::genbook(const vector<string>& args) {
   Board::initHash();
   ScoreValue::initTables();
 
   ConfigParser cfg;
+  vector<string> overrideConfigArgs;
   string modelFile;
   string humanModelFile;
   string htmlDir;
@@ -532,6 +586,7 @@ int MainCmds::genbook(const vector<string>& args) {
     cmd.parseArgs(args);
 
     cmd.getConfig(cfg);
+    overrideConfigArgs = cmd.getOverrideConfigArgs();
     modelFile = cmd.getModelFile();
     humanModelFile = cmd.getHumanModelFile();
     htmlDir = htmlDirArg.getValue();
@@ -556,6 +611,14 @@ int MainCmds::genbook(const vector<string>& args) {
   }
   catch (TCLAP::ArgException &e) {
     cerr << "Error: " << e.error() << " for argument " << e.argId() << endl;
+    return 1;
+  }
+  if(numIterations < 0) {
+    cerr << "Error: -num-iters must be at least 0" << endl;
+    return 1;
+  }
+  if(numIterations > 0 && saveEveryIterations < 1) {
+    cerr << "Error: -save-every must be at least 1 when -num-iters is greater than 0" << endl;
     return 1;
   }
   if(reevalOutDir == "" && anyReevalChunkArgSet) {
@@ -585,6 +648,7 @@ int MainCmds::genbook(const vector<string>& args) {
   const bool logToStdoutDefault = true;
   Logger logger(&cfg, logToStdoutDefault);
   logger.addFile(logFile);
+  KataGoCommandLine::logCommandLine(logger, args);
 
   const bool loadKomiFromCfg = true;
   Rules rules = Setup::loadSingleRules(cfg,loadKomiFromCfg);
@@ -694,9 +758,13 @@ int MainCmds::genbook(const vector<string>& args) {
   params.alwaysComputePassAliveUnderSuicideRules = bookHistoryModes.alwaysComputePassAliveUnderSuicideRules ? enabled_t::True : enabled_t::False;
   params.excludeTerritoryAdjacentToAtari = bookHistoryModes.excludeTerritoryAdjacentToAtari ? enabled_t::True : enabled_t::False;
 
-  for(const std::string& bonusFile: bonusFiles) {
+  //Each bonus file is parsed onto its own board. All of them must start from the same position, which is then
+  //checked against the book.
+  for(size_t i = 0; i<bonusFiles.size(); i++) {
+    Board fileInitialBoard(boardSizeX,boardSizeY);
+    Player fileInitialPla = P_BLACK;
     maybeParseBonusFile(
-      bonusFile,
+      bonusFiles[i],
       boardSizeX,
       boardSizeY,
       rules,
@@ -708,9 +776,16 @@ int MainCmds::genbook(const vector<string>& args) {
       expandBonusByHash,
       visitsRequiredByHash,
       branchRequiredByHash,
-      bonusInitialBoard,
-      bonusInitialPla
+      fileInitialBoard,
+      fileInitialPla
     );
+    if(i == 0) {
+      bonusInitialBoard = fileInitialBoard;
+      bonusInitialPla = fileInitialPla;
+    }
+    else if(!fileInitialBoard.isEqualForTesting(bonusInitialBoard, false, false) || fileInitialPla != bonusInitialPla) {
+      throw StringError("Bonus sgf file " + bonusFiles[i] + " starts from a different position than " + bonusFiles[0]);
+    }
   }
 
   vector<Search*> searches;
@@ -731,28 +806,7 @@ int MainCmds::genbook(const vector<string>& args) {
   if(bookFileExists) {
     book = Book::loadFromFile(bookFile,numBookThreads);
     testAssert(book->historyModes == bookHistoryModes);
-    if(
-      boardSizeX != book->getInitialHist().getRecentBoard(0).x_size ||
-      boardSizeY != book->getInitialHist().getRecentBoard(0).y_size ||
-      repBound != book->repBound ||
-      rules != book->getInitialHist().rules
-    ) {
-      throw StringError("Book parameters do not match");
-    }
-    if(bonusFiles.size() > 0) {
-      if(!bonusInitialBoard.isEqualForTesting(book->getInitialHist().getRecentBoard(0), false, false))
-        throw StringError(
-          "Book initial board and initial board in bonus sgf file do not match\n" +
-          Board::toStringSimple(book->getInitialHist().getRecentBoard(0)) + "\n" +
-          Board::toStringSimple(bonusInitialBoard)
-        );
-      if(bonusInitialPla != book->initialPla)
-        throw StringError(
-          "Book initial player and initial player in bonus sgf file do not match\n" +
-          PlayerIO::playerToString(book->initialPla) + " book \n" +
-          PlayerIO::playerToString(bonusInitialPla) + " bonus"
-        );
-    }
+    checkBookMatchesConfig(book, boardSizeX, boardSizeY, repBound, rules, bonusFiles.size() > 0, bonusInitialBoard, bonusInitialPla);
 
     if(reevalOutDir != "") {
       // Re-evaluation redoes each node's own search and the raw policy of its book moves. Those do not use the
@@ -766,12 +820,19 @@ int MainCmds::genbook(const vector<string>& args) {
             Global::doubleToString(d.second.first) + " in this config; keeping the book's value"
           );
       }
-      logConfigDifferencesFromBookCfg(cfg, bookFile + ".cfg", logger);
+      logConfigDifferencesFromBookCfg(cfg, bookFile + ".cfg", bookFile + ".overrides.txt", logger);
     }
     else if(!allowChangingBookParams) {
       for(const auto& d: compareBookParams(cfgParams, book->getParams())) {
-        if(d.second.first != d.second.second)
-          throw StringError("Book parameters do not match");
+        if(d.second.first != d.second.second) {
+          string msg =
+            "Book parameters do not match: " + d.first + " is " + Global::doubleToString(d.second.first) +
+            " in this config but " + Global::doubleToString(d.second.second) + " in the book. " +
+            "Use -allow-changing-book-params to replace the book's parameters with the config's.";
+          if(d.first == "visitsScale" || d.first == "visitsScaleLeaves")
+            msg += " If not set in the config, visitsScale defaults to (maxVisits+1)/2 and visitsScaleLeaves to maxVisitsForLeaves.";
+          throw StringError(msg);
+        }
       }
     }
     else {
@@ -801,6 +862,7 @@ int MainCmds::genbook(const vector<string>& args) {
     FileUtils::open(out,bookFile + ".cfg");
     out << cfg.getContents() << endl;
     out.close();
+    KataGoCommandLine::writeOverrideConfigArgsFile(bookFile + ".overrides.txt", overrideConfigArgs);
   }
 
   if(traceBookFile.size() > 0 && traceSgfFile.size() > 0)
@@ -1900,6 +1962,7 @@ int MainCmds::genbook(const vector<string>& args) {
         FileUtils::open(out, bookFile + ".cfg");
         out << cfg.getContents() << endl;
         out.close();
+        KataGoCommandLine::writeOverrideConfigArgsFile(bookFile + ".overrides.txt", overrideConfigArgs);
       }
 
       logger.write("BEGINNING BOOK EXPANSION ITERATION " + Global::intToString(iteration));
@@ -1964,6 +2027,7 @@ int MainCmds::genbook(const vector<string>& args) {
     FileUtils::open(out, bookFile + ".cfg");
     out << cfg.getContents() << endl;
     out.close();
+    KataGoCommandLine::writeOverrideConfigArgsFile(bookFile + ".overrides.txt", overrideConfigArgs);
   }
 
   if(htmlDir != "") {
@@ -2049,8 +2113,8 @@ int MainCmds::writebook(const vector<string>& args) {
   std::map<BookHash,double> expandBonusByHash;
   std::map<BookHash,double> visitsRequiredByHash;
   std::map<BookHash,int> branchRequiredByHash;
-  Board bonusInitialBoard;
-  Player bonusInitialPla;
+  Board bonusInitialBoard(boardSizeX,boardSizeY);
+  Player bonusInitialPla = C_EMPTY;
 
   maybeParseBonusFile(
     bonusFile,
@@ -2076,6 +2140,7 @@ int MainCmds::writebook(const vector<string>& args) {
   MakeDir::make(htmlDir);
 
   Book* book = Book::loadFromFile(bookFile);
+  checkBookMatchesConfig(book, boardSizeX, boardSizeY, repBound, rules, bonusFile != "", bonusInitialBoard, bonusInitialPla);
   book->setParams(cfgParams);
   book->setBonusByHash(bonusByHash);
   book->setExpandBonusByHash(expandBonusByHash);
@@ -2708,6 +2773,10 @@ int MainCmds::findbookbottlenecks(const vector<string>& args) {
     cerr << "Error: " << e.error() << " for argument " << e.argId() << endl;
     return 1;
   }
+  if(!(discretizationIncrement > 0.0) || !std::isfinite(discretizationIncrement)) {
+    cerr << "Error: -discretization-increment must be greater than 0" << endl;
+    return 1;
+  }
 
   const bool logToStdout = true;
   const bool logToStderr = false;
@@ -3234,13 +3303,22 @@ int MainCmds::mergebookreeval(const vector<string>& args) {
 
   logger.write("Saving to " + outputBookFile);
   book->saveToFile(outputBookFile);
-  // Keep the config that genbook saved next to the input book with the output book too, since the merged book
-  // was made with the same search settings.
+  // Keep the config and -override-config arguments that genbook saved next to the input book with the output book
+  // too, since the merged book was made with the same search settings.
   if(FileUtils::exists(bookFile + ".cfg")) {
     std::ofstream out;
     FileUtils::open(out, outputBookFile + ".cfg");
     out << FileUtils::readFile(bookFile + ".cfg");
     out.close();
+  }
+  if(FileUtils::exists(bookFile + ".overrides.txt")) {
+    std::ofstream out;
+    FileUtils::open(out, outputBookFile + ".overrides.txt");
+    out << FileUtils::readFile(bookFile + ".overrides.txt");
+    out.close();
+  }
+  else {
+    FileUtils::tryRemoveFile(outputBookFile + ".overrides.txt");
   }
   delete book;
   ScoreValue::freeTables();

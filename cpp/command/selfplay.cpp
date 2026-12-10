@@ -40,6 +40,7 @@ int MainCmds::selfplay(const vector<string>& args) {
   Rand seedRand;
 
   ConfigParser cfg;
+  vector<string> overrideConfigArgs;
   string modelsDir;
   string outputDir;
   int64_t maxGamesTotal = ((int64_t)1) << 62;
@@ -73,6 +74,7 @@ int MainCmds::selfplay(const vector<string>& args) {
     checkDirNonEmpty("output-dir",outputDir);
 
     cmd.getConfig(cfg);
+    overrideConfigArgs = cmd.getOverrideConfigArgs();
   }
   catch (TCLAP::ArgException &e) {
     cerr << "Error: " << e.error() << " for argument " << e.argId() << endl;
@@ -88,6 +90,7 @@ int MainCmds::selfplay(const vector<string>& args) {
 
   logger.write("Self Play Engine starting...");
   logger.write(string("Git revision: ") + Version::getGitRevision());
+  KataGoCommandLine::logCommandLine(logger, args);
 
   //Load runner settings
   const int numGameThreads = cfg.getInt("numGameThreads",1,16384);
@@ -147,7 +150,7 @@ int MainCmds::selfplay(const vector<string>& args) {
   //Returns true if a new net was loaded.
   auto loadLatestNeuralNetIntoManager =
     [inputsVersion,&manager,maxRowsPerTrainFile,firstFileRandMinProp,dataBoardLen,
-     &modelsDir,&outputDir,&logger,&cfg,numGameThreads,
+     &modelsDir,&outputDir,&logger,&cfg,&overrideConfigArgs,numGameThreads,
      minBoardXSizeUsed,maxBoardXSizeUsed,minBoardYSizeUsed,maxBoardYSizeUsed](const string* lastNetName) -> bool {
 
     string modelName;
@@ -227,10 +230,13 @@ int MainCmds::selfplay(const vector<string>& args) {
     Setup::checkNNBufferFitsBoardSize(nnEval, maxBoardXSizeUsed, maxBoardYSizeUsed);
 
     {
+      string cfgPathPrefix = modelOutputDir + "/" + "selfplay-" + Global::uint64ToHexString(rand.nextUInt64());
       ofstream out;
-      FileUtils::open(out,modelOutputDir + "/" + "selfplay-" + Global::uint64ToHexString(rand.nextUInt64()) + ".cfg");
+      FileUtils::open(out,cfgPathPrefix + ".cfg");
       out << cfg.getContents();
       out.close();
+      if(!overrideConfigArgs.empty())
+        KataGoCommandLine::writeOverrideConfigArgsFile(cfgPathPrefix + ".overrides.txt", overrideConfigArgs);
     }
 
     //Note that this inputsVersion passed here is NOT necessarily the same as the one used in the neural net self play, it

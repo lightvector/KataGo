@@ -153,6 +153,22 @@ int MainCmds::match(const vector<string>& args) {
     botIsUsed[pair.second] = true;
   }
 
+  //Logs, stats, and sgfs identify bots by name, so the bots that play must have distinct names.
+  {
+    std::map<string,int> botIdxByName;
+    for(int i = 0; i<numBots; i++) {
+      if(!botIsUsed[i])
+        continue;
+      auto iter = botIdxByName.find(botNames[i]);
+      if(iter != botIdxByName.end())
+        throw StringError(
+          "Bots " + Global::intToString(iter->second) + " and " + Global::intToString(i) + " both have the name '" + botNames[i] +
+          "', but bots that play must have distinct names"
+        );
+      botIdxByName[botNames[i]] = i;
+    }
+  }
+
   //Load match runner settings
   int numGameThreads = cfg.getInt("numGameThreads",1,16384);
   const string gameSeedBase = Global::uint64ToHexString(seedRand.nextUInt64());

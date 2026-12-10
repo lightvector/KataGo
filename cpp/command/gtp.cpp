@@ -2422,7 +2422,8 @@ int MainCmds::gtp(const vector<string>& args) {
     throw StringError("Cannot specify both cleanupBeforePass = true and friendlyPass = true at the same time");
 
   bool allowResignation = cfg.contains("allowResignation") ? cfg.getBool("allowResignation") : false;
-  const double resignThreshold = cfg.contains("allowResignation") ? cfg.getDouble("resignThreshold",-1.0,0.0) : -1.0; //Threshold on [-1,1], regardless of winLossUtilityFactor
+  //Read regardless of allowResignation, since allowResignation can be turned on later via kata-set-param.
+  const double resignThreshold = cfg.contains("resignThreshold") ? cfg.getDouble("resignThreshold",-1.0,0.0) : -0.90; //Threshold on [-1,1], regardless of winLossUtilityFactor
   const int resignConsecTurns = cfg.contains("resignConsecTurns") ? cfg.getInt("resignConsecTurns",1,100) : 3;
   const double resignMinScoreDifference = cfg.contains("resignMinScoreDifference") ? cfg.getDouble("resignMinScoreDifference",0.0,1000.0) : -1e10;
   const double resignMinMovesPerBoardArea = cfg.contains("resignMinMovesPerBoardArea") ? cfg.getDouble("resignMinMovesPerBoardArea",0.0,1.0) : 0.0;
@@ -2507,15 +2508,36 @@ int MainCmds::gtp(const vector<string>& args) {
     }
   };
 
-  //If nobody specified any time limit in any way, then assume a relatively fast time control
-  if(!cfg.contains("maxPlayouts") && !cfg.contains("maxVisits") && !cfg.contains("maxTime")) {
-    double mainTime = 1.0;
-    double byoYomiTime = 5.0;
-    int byoYomiPeriods = 5;
-    TimeControls tc = TimeControls::canadianOrByoYomiTime(mainTime,byoYomiTime,byoYomiPeriods,1);
+  //Until the controller sends any time command, the time controls follow the config: if it specifies no search
+  //limit at all, assume a relatively fast time control, otherwise no time limit. Applied at startup and after every
+  //parameter change. Once the controller has sent time settings, they are never changed here.
+  bool controllerSetTimeControls = false;
+  bool usingFallbackTimeControls = false;
+  auto updateFallbackTimeControls = [&]() {
+    if(controllerSetTimeControls)
+      return;
+    bool hasSearchLimit = cfg.contains("maxPlayouts") || cfg.contains("maxVisits") || cfg.contains("maxTime");
+    if(!hasSearchLimit && !usingFallbackTimeControls) {
+      double mainTime = 1.0;
+      double byoYomiTime = 5.0;
+      int byoYomiPeriods = 5;
+      TimeControls tc = TimeControls::canadianOrByoYomiTime(mainTime,byoYomiTime,byoYomiPeriods,1);
+      engine->bTimeControls = tc;
+      engine->wTimeControls = tc;
+      usingFallbackTimeControls = true;
+    }
+    else if(hasSearchLimit && usingFallbackTimeControls) {
+      engine->bTimeControls = TimeControls();
+      engine->wTimeControls = TimeControls();
+      usingFallbackTimeControls = false;
+    }
+  };
+  auto setControllerTimeControls = [&](const TimeControls& tc) {
     engine->bTimeControls = tc;
     engine->wTimeControls = tc;
-  }
+    controllerSetTimeControls = true;
+  };
+  updateFallbackTimeControls();
 
   //Check for unused config keys
   cfg.warnUnusedKeys(cerr,&logger);
@@ -2589,7 +2611,11 @@ int MainCmds::gtp(const vector<string>& args) {
           id = Global::parseDigits(line,0,digitPrefixLen);
         }
         catch(const IOError& e) {
-          cout << "? GTP id '" << id << "' could not be parsed: " << e.what() << endl;
+          //Echo the id as given, since it could not be parsed as a number. End with a blank line like any response.
+          string response = "?" + line.substr(0,digitPrefixLen) + " GTP id could not be parsed: " + e.what();
+          cout << response << endl << endl;
+          if(logAllGTPCommunication)
+            logger.write(response);
           continue;
         }
         line = line.substr(digitPrefixLen);
@@ -2597,7 +2623,10 @@ int MainCmds::gtp(const vector<string>& args) {
 
       line = Global::trim(line);
       if(line.length() <= 0) {
-        cout << "? empty command" << endl;
+        string response = (hasId ? "?" + Global::intToString(id) : string("?")) + " empty command";
+        cout << response << endl << endl;
+        if(logAllGTPCommunication)
+          logger.write(response);
         continue;
       }
 
@@ -2796,6 +2825,7 @@ int MainCmds::gtp(const vector<string>& args) {
 
     else if(command == "kata-get-rules") {
       if(pieces.size() != 0) {
+        responseIsError = true;
         response = "Expected no arguments for kata-get-rules but got '" + Global::concat(pieces," ") + "'";
       }
       else {
@@ -3046,32 +3076,48 @@ int MainCmds::gtp(const vector<string>& args) {
 
       if(!responseIsError) {
         try {
-          // First validate that everything in here is used by checking it by itself
-          {
-            ConfigParser cleanCfg;
-            cleanCfg.overrideKeys(overrideSettings);
-            // Add required parameter so that it passes validation
-            if(!cleanCfg.contains("numSearchThreads"))
-              cleanCfg.overrideKey("numSearchThreads",Global::intToString(engine->getGenmoveParams().numThreads));
+          // These parameters have special handling elsewhere, so they cannot be changed here.
+          if(contains(overrideSettings,"dynamicPlayoutDoublingAdvantageCapPerOppLead")) throw StringError("Cannot be overridden in kata-set-param: dynamicPlayoutDoublingAdvantageCapPerOppLead");
+          if(contains(overrideSettings,"avoidRepeatedPatternUtility")) throw StringError("Cannot be overridden in kata-set-param: avoidRepeatedPatternUtility");
 
-            SearchParams buf1;
-            SearchParams buf2;
-            loadParams(cleanCfg, buf1, buf2);
-
-            // These parameters have a bit of special handling so we can't change them easily right now
-            if(contains(overrideSettings,"dynamicPlayoutDoublingAdvantageCapPerOppLead")) throw StringError("Cannot be overridden in kata-set-param: dynamicPlayoutDoublingAdvantageCapPerOppLead");
-            if(contains(overrideSettings,"avoidRepeatedPatternUtility")) throw StringError("Cannot be overridden in kata-set-param: avoidRepeatedPatternUtility");
-            cleanCfg.markKeyUsed("allowResignation");
-            cleanCfg.markKeyUsed("ponderingEnabled");
-            cleanCfg.markKeyUsed("delayMoveScale");
-            cleanCfg.markKeyUsed("delayMoveMax");
-
-            vector<string> unusedKeys = cleanCfg.unusedKeys();
-            for(const string& unused: unusedKeys) {
-              throw StringError("Unrecognized or non-overridable parameter in kata-set-params: " + unused);
+          // An empty value deletes the key, resetting it to its default. Deleting a key that is not set does nothing.
+          std::map<string,string> nonEmptySettings;
+          std::set<string> keysToCheck;
+          for(auto it = overrideSettings.begin(); it != overrideSettings.end(); ++it) {
+            if(it->second.size() > 0) {
+              nonEmptySettings[it->first] = it->second;
+              keysToCheck.insert(it->first);
             }
+            else if(cfg.contains(it->first)) {
+              keysToCheck.insert(it->first);
+            }
+          }
+
+          // Check that each key being set or deleted is one that this command can change: load the parameters from the
+          // current config with the new values applied, and check that each such key was read. Deleted keys are checked
+          // with their current values still in place. This uses the actual config rather than the new keys alone,
+          // because whether some keys are read depends on the values of others, such as fpuParentWeight on
+          // fpuParentWeightByVisitedPolicy.
+          {
+            ConfigParser checkCfg(cfg);
+            checkCfg.overrideKeys(nonEmptySettings);
+            for(const string& key: keysToCheck)
+              checkCfg.unsetUsedKey(key);
+            SearchParams checkGenmoveParams;
+            SearchParams checkAnalysisParams;
+            loadParams(checkCfg, checkGenmoveParams, checkAnalysisParams);
+            //Read by GTP itself rather than by loadParams, and validated below
+            for(const char* key: {"allowResignation", "ponderingEnabled", "delayMoveScale", "delayMoveMax"})
+              checkCfg.markKeyUsed(key);
+
+            vector<string> unusedKeys = checkCfg.unusedKeys();
+            for(const string& key: keysToCheck) {
+              if(contains(unusedKeys,key))
+                throw StringError("Unrecognized or non-overridable parameter in kata-set-params: " + key);
+            }
+            bool settingHumanSLProfile = contains(nonEmptySettings,"humanSLProfile");
             ostringstream out;
-            if(Setup::maybeWarnHumanSLParams(buf1,engine->nnEval,engine->humanEval,out,NULL)) {
+            if(settingHumanSLProfile && Setup::maybeWarnHumanSLParams(checkGenmoveParams,engine->nnEval,engine->humanEval,out,NULL)) {
               throw StringError(out.str());
             }
           }
@@ -3084,10 +3130,11 @@ int MainCmds::gtp(const vector<string>& args) {
           SearchParams analysisParams;
           loadParams(nextCfg,genmoveParams,analysisParams);
 
-          bool desiredAllowResignation = nextCfg.contains("allowResignation") ? nextCfg.getBool("allowResignation") : allowResignation;
-          bool desiredPonderingEnabled = nextCfg.contains("ponderingEnabled") ? nextCfg.getBool("ponderingEnabled") : ponderingEnabled;
-          double desiredDelayMoveScale = nextCfg.contains("delayMoveScale") ? nextCfg.getDouble("delayMoveScale",0.0,10000.0) : engine->delayMoveScale;
-          double desiredDelayMoveMax = nextCfg.contains("delayMoveMax") ? nextCfg.getDouble("delayMoveMax",0.0,1000000.0) : engine->delayMoveMax;
+          // These are only ever set from the config, so a key absent from it means the default, the same as at startup.
+          bool desiredAllowResignation = nextCfg.contains("allowResignation") ? nextCfg.getBool("allowResignation") : false;
+          bool desiredPonderingEnabled = nextCfg.contains("ponderingEnabled") ? nextCfg.getBool("ponderingEnabled") : false;
+          double desiredDelayMoveScale = nextCfg.contains("delayMoveScale") ? nextCfg.getDouble("delayMoveScale",0.0,10000.0) : 0.0;
+          double desiredDelayMoveMax = nextCfg.contains("delayMoveMax") ? nextCfg.getDouble("delayMoveMax",0.0,1000000.0) : 1000000.0;
           bool desiredStaticPDATakesPrecedence = nextCfg.contains("playoutDoublingAdvantage") && !nextCfg.contains("dynamicPlayoutDoublingAdvantageCapPerOppLead");
 
           SearchParams::failIfParamsDifferOnUnchangeableParameter(initialGenmoveParams,genmoveParams);
@@ -3111,6 +3158,7 @@ int MainCmds::gtp(const vector<string>& args) {
           ponderingEnabled = desiredPonderingEnabled;
           engine->delayMoveScale = desiredDelayMoveScale;
           engine->delayMoveMax = desiredDelayMoveMax;
+          updateFallbackTimeControls();
         }
         catch(const StringError& exception) {
           responseIsError = true;
@@ -3143,8 +3191,7 @@ int MainCmds::gtp(const vector<string>& args) {
           tc = TimeControls::absoluteTime(mainTime);
         else
           tc = TimeControls::canadianOrByoYomiTime(mainTime,byoYomiTime,1,byoYomiStones);
-        engine->bTimeControls = tc;
-        engine->wTimeControls = tc;
+        setControllerTimeControls(tc);
       }
     }
 
@@ -3174,8 +3221,7 @@ int MainCmds::gtp(const vector<string>& args) {
         string what = Global::toLower(Global::trim(pieces[0]));
         if(what == "none") {
           TimeControls tc = TimeControls();
-          engine->bTimeControls = tc;
-          engine->wTimeControls = tc;
+          setControllerTimeControls(tc);
         }
         else if(what == "absolute") {
           double mainTime;
@@ -3191,8 +3237,7 @@ int MainCmds::gtp(const vector<string>& args) {
             response = e.what();
           }
           if(success) {
-            engine->bTimeControls = tc;
-            engine->wTimeControls = tc;
+            setControllerTimeControls(tc);
           }
         }
         else if(what == "canadian") {
@@ -3219,8 +3264,7 @@ int MainCmds::gtp(const vector<string>& args) {
             response = e.what();
           }
           if(success) {
-            engine->bTimeControls = tc;
-            engine->wTimeControls = tc;
+            setControllerTimeControls(tc);
           }
         }
         else if(what == "byoyomi") {
@@ -3244,8 +3288,7 @@ int MainCmds::gtp(const vector<string>& args) {
             response = e.what();
           }
           if(success) {
-            engine->bTimeControls = tc;
-            engine->wTimeControls = tc;
+            setControllerTimeControls(tc);
           }
         }
         else if(what == "fischer" && command == "kata-time_settings") {
@@ -3264,8 +3307,7 @@ int MainCmds::gtp(const vector<string>& args) {
             response = e.what();
           }
           if(success) {
-            engine->bTimeControls = tc;
-            engine->wTimeControls = tc;
+            setControllerTimeControls(tc);
           }
         }
         else if(what == "fischer-capped" && command == "kata-time_settings") {
@@ -3292,8 +3334,7 @@ int MainCmds::gtp(const vector<string>& args) {
             response = e.what();
           }
           if(success) {
-            engine->bTimeControls = tc;
-            engine->wTimeControls = tc;
+            setControllerTimeControls(tc);
           }
         }
         else {
@@ -3364,6 +3405,7 @@ int MainCmds::gtp(const vector<string>& args) {
             engine->bTimeControls = tc;
           else
             engine->wTimeControls = tc;
+          controllerSetTimeControls = true;
 
           //In case the controller tells us komi every move, restart pondering afterward.
           maybeStartPondering = engine->bot->getRootHist().moveHistory.size() > 0;
@@ -3649,20 +3691,22 @@ int MainCmds::gtp(const vector<string>& args) {
           if(!suc || loc == Board::PASS_LOC) {
             responseIsError = true;
             response = "Invalid handicap location: " + pieces[i];
+            break;
           }
           locs.emplace_back(loc,P_BLACK);
         }
-        bool suc = board.setStonesFailIfNoLibs(locs);
-        if(!suc) {
-          responseIsError = true;
-          response = "Handicap placement is invalid";
-        }
-        else {
-          maybeSaveAvoidPatterns(false);
-          Player pla = P_WHITE;
-          BoardHistory hist(board,pla,engine->getCurrentRules(),0,Search::resolveHistoryModes(engine->getGenmoveParams(),engine->nnEval));
-          hist.setInitialTurnNumber(board.numStonesOnBoard()); //Should give more accurate temperaure and time control behavior
-          engine->setPositionAndRules(pla,board,hist,0);
+        if(!responseIsError) {
+          if(!board.setStonesFailIfNoLibs(locs)) {
+            responseIsError = true;
+            response = "Handicap placement is invalid";
+          }
+          else {
+            maybeSaveAvoidPatterns(false);
+            Player pla = P_WHITE;
+            BoardHistory hist(board,pla,engine->getCurrentRules(),0,Search::resolveHistoryModes(engine->getGenmoveParams(),engine->nnEval));
+            hist.setInitialTurnNumber(board.numStonesOnBoard()); //Should give more accurate temperaure and time control behavior
+            engine->setPositionAndRules(pla,board,hist,0);
+          }
         }
       }
     }
@@ -4055,11 +4099,13 @@ int MainCmds::gtp(const vector<string>& args) {
       }
       else {
         bool suc = Global::tryStringToInt64(pieces[0],numVisits);
-        if(!suc) {
+        if(!suc || numVisits < 1) {
           responseIsError = true;
-          response = "Could not parse number of visits: " + pieces[0];
+          response = "Could not parse number of visits, expected a positive integer: " + pieces[0];
         }
-        parsed = true;
+        else {
+          parsed = true;
+        }
       }
 
       if(parsed) {

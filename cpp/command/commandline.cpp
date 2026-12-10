@@ -8,6 +8,9 @@
 #include "../program/setup.h"
 #include "../main.h"
 
+#include <algorithm>
+#include <fstream>
+
 using namespace std;
 
 //--------------------------------------------------------------------------------------
@@ -312,18 +315,62 @@ vector<string> KataGoCommandLine::getConfigFiles() const {
   return configFiles;
 }
 
+void KataGoCommandLine::applyOverrideConfigArg(ConfigParser& cfg, const string& overrideConfig) {
+  map<string,string> newkvs = ConfigParser::parseCommaSeparated(overrideConfig);
+  //HACK to avoid a common possible conflict - if we specify some of the rules options on one side, the other side should be erased.
+  vector<pair<set<string>,set<string>>> mutexKeySets = Setup::getMutexKeySets();
+  cfg.overrideKeys(newkvs,mutexKeySets);
+}
+
 void KataGoCommandLine::maybeApplyOverrideConfigArg(ConfigParser& cfg) const {
+  for(const string& overrideConfig : getOverrideConfigArgs())
+    applyOverrideConfigArg(cfg, overrideConfig);
+}
+
+vector<string> KataGoCommandLine::getOverrideConfigArgs() const {
+  vector<string> ret;
   if(overrideConfigArg != NULL) {
-    vector<string> overrideConfigs = overrideConfigArg->getValue();
-    for(const string& overrideConfig : overrideConfigs) {
-      if(overrideConfig != "") {
-        map<string,string> newkvs = ConfigParser::parseCommaSeparated(overrideConfig);
-        //HACK to avoid a common possible conflict - if we specify some of the rules options on one side, the other side should be erased.
-        vector<pair<set<string>,set<string>>> mutexKeySets = Setup::getMutexKeySets();
-        cfg.overrideKeys(newkvs,mutexKeySets);
-      }
+    for(const string& overrideConfig : overrideConfigArg->getValue()) {
+      if(overrideConfig != "")
+        ret.push_back(overrideConfig);
     }
   }
+  return ret;
+}
+
+void KataGoCommandLine::writeOverrideConfigArgsFile(const string& path, const vector<string>& overrideConfigArgs) {
+  ofstream out;
+  FileUtils::open(out, path);
+  out << "# -override-config arguments, one per line, applied in order after the config files" << "\n";
+  for(const string& overrideConfig : overrideConfigArgs) {
+    //Newlines cannot appear in a valid override, but keep the one-per-line format intact regardless.
+    string line = overrideConfig;
+    std::replace(line.begin(), line.end(), '\n', ' ');
+    std::replace(line.begin(), line.end(), '\r', ' ');
+    out << line << "\n";
+  }
+  out.close();
+}
+
+void KataGoCommandLine::applyOverrideConfigArgsFile(ConfigParser& cfg, const string& path) {
+  vector<string> lines = FileUtils::readFileLines(path,'\n');
+  for(const string& rawLine : lines) {
+    string line = Global::trim(rawLine);
+    if(line.size() <= 0 || line[0] == '#')
+      continue;
+    applyOverrideConfigArg(cfg, line);
+  }
+}
+
+void KataGoCommandLine::logCommandLine(Logger& logger, const vector<string>& args) {
+  string s;
+  for(size_t i = 0; i<args.size(); i++) {
+    if(i > 0)
+      s += " ";
+    bool hasWhitespace = args[i].find_first_of(" \t\n\r") != string::npos;
+    s += hasWhitespace ? "'" + args[i] + "'" : args[i];
+  }
+  logger.write("Command line: " + s);
 }
 
 void KataGoCommandLine::logOverrides(Logger& logger) const {
@@ -348,7 +395,7 @@ void KataGoCommandLine::getConfig(ConfigParser& cfg) const {
   if(configFiles.size() > 1) {
     configFiles.erase(configFiles.begin());
     for(const string& overrideFile : configFiles) {
-      cfg.overrideKeys(overrideFile);
+      cfg.overrideKeys(overrideFile, Setup::getMutexKeySets());
     }
   }
   maybeApplyOverrideConfigArg(cfg);

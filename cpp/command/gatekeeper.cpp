@@ -250,6 +250,7 @@ int MainCmds::gatekeeper(const vector<string>& args) {
   Rand seedRand;
 
   ConfigParser cfg;
+  vector<string> overrideConfigArgs;
   string testModelsDir;
   string acceptedModelsDir;
   string rejectedModelsDir;
@@ -306,6 +307,7 @@ int MainCmds::gatekeeper(const vector<string>& args) {
     //checkDirNonEmpty("selfplay-dir",selfplayDir);
 
     cmd.getConfig(cfg);
+    overrideConfigArgs = cmd.getOverrideConfigArgs();
   }
   catch (TCLAP::ArgException &e) {
     cerr << "Error: " << e.error() << " for argument " << e.argId() << endl;
@@ -325,6 +327,7 @@ int MainCmds::gatekeeper(const vector<string>& args) {
 
   logger.write("Gatekeeper Engine starting...");
   logger.write(string("Git revision: ") + Version::getGitRevision());
+  KataGoCommandLine::logCommandLine(logger, args);
   logger.write(string("Required candidate win prop: ") + Global::doubleToString(requiredCandidateWinProp));
 
   //Load runner settings
@@ -376,7 +379,7 @@ int MainCmds::gatekeeper(const vector<string>& args) {
   };
 
   auto loadLatestNeuralNet =
-    [&testModelsDir,&rejectedModelsDir,&acceptedModelsDir,&sgfOutputDir,&logger,&cfg,numGameThreads,noAutoRejectOldModels,
+    [&testModelsDir,&rejectedModelsDir,&acceptedModelsDir,&sgfOutputDir,&logger,&cfg,&overrideConfigArgs,numGameThreads,noAutoRejectOldModels,
      requiredCandidateWinProp,
      minBoardXSizeUsed,maxBoardXSizeUsed,minBoardYSizeUsed,maxBoardYSizeUsed]() -> NetAndStuff* {
     Rand rand;
@@ -433,10 +436,13 @@ int MainCmds::gatekeeper(const vector<string>& args) {
     string sgfOutputDirThisModel = sgfOutputDir + "/" + testModelName;
     MakeDir::make(sgfOutputDirThisModel);
     {
+      string cfgPathPrefix = sgfOutputDirThisModel + "/" + "gatekeeper-" + Global::uint64ToHexString(rand.nextUInt64());
       ofstream out;
-      FileUtils::open(out, sgfOutputDirThisModel + "/" + "gatekeeper-" + Global::uint64ToHexString(rand.nextUInt64()) + ".cfg");
+      FileUtils::open(out, cfgPathPrefix + ".cfg");
       out << cfg.getContents();
       out.close();
+      if(!overrideConfigArgs.empty())
+        KataGoCommandLine::writeOverrideConfigArgsFile(cfgPathPrefix + ".overrides.txt", overrideConfigArgs);
     }
 
     ofstream* sgfOut = NULL;

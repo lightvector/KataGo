@@ -522,7 +522,7 @@ static string parseString(const json& response, const char* field, size_t maxLen
   try {
     string x = response[field].get<string>();
     if(x.size() > maxLen)
-      throw StringError(string("Field ") + " had Invalid response, length too long: " + Global::uint64ToString(x.size()));
+      throw StringError(string("Field ") + field + " had invalid response, length too long: " + Global::uint64ToString(x.size()));
     return x;
   }
   catch(nlohmann::detail::exception& e) {
@@ -532,11 +532,25 @@ static string parseString(const json& response, const char* field, size_t maxLen
   throw StringError("BUG, should not reach here");
 }
 
+//Names from the server are used as file and directory names, so allow only characters that cannot change which
+//directory a path refers to.
+static string parseNameForPath(const json& response, const char* field, size_t maxLen) {
+  string x = parseString(response,field,maxLen);
+  bool valid = x.size() > 0 && x != "." && x != "..";
+  for(char c: x) {
+    if(!(Global::isAlpha(c) || Global::isDigit(c) || c == '_' || c == '-' || c == '.'))
+      valid = false;
+  }
+  if(!valid)
+    throw StringError(string("Field ") + field + " had invalid response, not a valid name: '" + x + "'");
+  return x;
+}
+
 static string parseStringElt(const json& responseElt, const char* field, size_t maxLen) {
   try {
     string x = responseElt.get<string>();
     if(x.size() > maxLen)
-      throw StringError(string("Field ") + " had Invalid response, length too long: " + Global::uint64ToString(x.size()));
+      throw StringError(string("Field ") + field + " had invalid response, length too long: " + Global::uint64ToString(x.size()));
     return x;
   }
   catch(nlohmann::detail::exception& e) {
@@ -555,7 +569,7 @@ static string parseStringOrNull(const json& response, const char* field, size_t 
       return string();
     string x = fieldJson.get<string>();
     if(x.size() > maxLen)
-      throw StringError(string("Field ") + " had Invalid response, length too long: " + Global::uint64ToString(x.size()));
+      throw StringError(string("Field ") + field + " had invalid response, length too long: " + Global::uint64ToString(x.size()));
     return x;
   }
   catch(nlohmann::detail::exception& e) {
@@ -571,12 +585,17 @@ static T parseInteger(const json& response, const char* field, T min, T max) {
   if(response.find(field) == response.end())
     throwFieldNotFound(response,field);
   try {
-    if(!response[field].is_number_integer())
+    static_assert(std::is_signed<T>::value && sizeof(T) <= sizeof(int64_t), "parseInteger supports signed types up to 64 bits");
+    const json& value = response[field];
+    if(!value.is_number_integer())
       throwInvalidValue(response,field);
-    T x = response[field].get<T>();
-    if(x < min || x > max)
+    //Check the range before converting to T, so that out-of-range values cannot wrap around into range.
+    if(value.is_number_unsigned() && value.get<uint64_t>() > (uint64_t)std::numeric_limits<int64_t>::max())
       throwInvalidValue(response,field);
-    return x;
+    int64_t x = value.get<int64_t>();
+    if(x < (int64_t)min || x > (int64_t)max)
+      throwInvalidValue(response,field);
+    return (T)x;
   }
   catch(nlohmann::detail::exception& e) {
     (void)e;
@@ -613,7 +632,7 @@ RunParameters Connection::getRunParameters() {
       gotRunParams = false;
       json run = parseJson(get("/api/runs/current_for_client/"));
       runParams = RunParameters();
-      runParams.runName = parseString(run,"name",MAX_RUN_NAME_LEN);
+      runParams.runName = parseNameForPath(run,"name",MAX_RUN_NAME_LEN);
       runParams.infoUrl = parseString(run,"url",MAX_URL_LEN);
       runParams.dataBoardLen = parseInteger<int>(run,"data_board_len",3,Board::MAX_LEN);
       runParams.inputsVersion = parseInteger<int>(run,"inputs_version",NNModelVersion::oldestInputsVersionImplemented,NNModelVersion::latestInputsVersionImplemented);
@@ -705,10 +724,10 @@ bool Connection::retryLoop(const char* errorLabel, int maxTries, std::function<b
 
 static Client::ModelInfo parseModelInfo(const json& networkProperties) {
   Client::ModelInfo model;
-  model.name = parseString(networkProperties,"name",MAX_NETWORK_NAME_LEN);
+  model.name = parseNameForPath(networkProperties,"name",MAX_NETWORK_NAME_LEN);
   model.infoUrl = parseStringOrNull(networkProperties,"url",MAX_URL_LEN);
   model.downloadUrl = parseStringOrNull(networkProperties,"model_file",MAX_URL_LEN);
-  model.bytes = parse<size_t>(networkProperties,"model_file_bytes");
+  model.bytes = (size_t)parseInteger<int64_t>(networkProperties,"model_file_bytes",0,(int64_t)1 << 40);
   model.sha256 = parseString(networkProperties,"model_file_sha256",64);
   model.isRandom = parse<bool>(networkProperties,"is_random");
   //Optional. Ignore bad values rather than failing, so that server-side experimentation with
@@ -725,7 +744,8 @@ static Client::ModelInfo parseModelInfo(const json& networkProperties) {
 
 void Connection::parseTask(
   Task& task,
-  const json& response
+  const json& response,
+  int dataBoardLen
 ) {
   std::vector<Sgf::PositionSample> startPosesList;
   if(response.find("start_poses") != response.end()) {
@@ -737,6 +757,12 @@ void Connection::parseTask(
       string errorMessage;
       if(!sample.hasValidWeights(errorMessage))
         throw StringError("Invalid start position from server: " + errorMessage + "\n" + elt.dump());
+      if(sample.board.x_size > dataBoardLen || sample.board.y_size > dataBoardLen)
+        throw StringError(
+          "Start position from server has board size " + Global::intToString(sample.board.x_size) + "x" +
+          Global::intToString(sample.board.y_size) + ", larger than the run's data board length " +
+          Global::intToString(dataBoardLen) + "\n" + elt.dump()
+        );
       startPosesList.push_back(sample);
     }
   }
@@ -757,8 +783,8 @@ void Connection::parseTask(
     json runProperties = parse<json>(response,"run");
 
     task.taskId = ""; //Not currently used by server
-    task.taskGroup = parseString(networkProperties,"name",MAX_NETWORK_NAME_LEN);
-    task.runName = parseString(runProperties,"name",MAX_RUN_NAME_LEN);
+    task.taskGroup = parseNameForPath(networkProperties,"name",MAX_NETWORK_NAME_LEN);
+    task.runName = parseNameForPath(runProperties,"name",MAX_RUN_NAME_LEN);
     task.runInfoUrl = parseString(runProperties,"url",MAX_URL_LEN);
     task.config = parseString(response,"config",MAX_CONFIG_NAME_LEN);
     task.modelBlack = parseModelInfo(networkProperties);
@@ -779,14 +805,14 @@ void Connection::parseTask(
     //lexicographic compare is correct to determine recency
     string mostRecentName;
     if(std::lexicographical_compare(blackCreatedAt.begin(),blackCreatedAt.end(),whiteCreatedAt.begin(),whiteCreatedAt.end()))
-      mostRecentName = parseString(whiteNetworkProperties,"name",MAX_NETWORK_NAME_LEN);
+      mostRecentName = parseNameForPath(whiteNetworkProperties,"name",MAX_NETWORK_NAME_LEN);
     else
-      mostRecentName = parseString(blackNetworkProperties,"name",MAX_NETWORK_NAME_LEN);
+      mostRecentName = parseNameForPath(blackNetworkProperties,"name",MAX_NETWORK_NAME_LEN);
 
     task.taskId = ""; //Not currently used by server
 
     task.taskGroup = "rating_" + mostRecentName;
-    task.runName = parseString(runProperties,"name",MAX_RUN_NAME_LEN);
+    task.runName = parseNameForPath(runProperties,"name",MAX_RUN_NAME_LEN);
     task.runInfoUrl = parseString(runProperties,"url",MAX_URL_LEN);
     task.config = parseString(response,"config",MAX_CONFIG_NAME_LEN);
     task.modelBlack = parseModelInfo(blackNetworkProperties);
@@ -804,9 +830,16 @@ void Connection::parseTask(
   //per-rep overrides applied, so as to catch errors early
   auto checkTaskConfig = [&](const string& overrides) {
     istringstream taskCfgIn(task.config);
-    ConfigParser taskCfg(taskCfgIn);
+    const bool allowIncludes = false; //Task configs come from the server
+    ConfigParser taskCfg(taskCfgIn, false, true, allowIncludes);
     if(overrides.size() > 0)
       taskCfg.overrideKeys(ConfigParser::parseCommaSeparated(overrides));
+    //Task configs come from the server, so they must not make the client read local files. These are the keys
+    //read from a task config that name local files or directories.
+    for(const char* key: {"startPosesFromSgfDir", "startPosesSgfExcludes", "hintPosesDir"}) {
+      if(taskCfg.contains(key))
+        throw StringError(string("Task configs from the server may not set ") + key + ", since it names local files");
+    }
     SearchParams baseParams = Setup::loadSingleParams(taskCfg,Setup::SETUP_FOR_DISTRIBUTED);
     PlaySettings playSettings;
     const bool isDistributed = true;
@@ -819,6 +852,14 @@ void Connection::parseTask(
     Logger silentLogger(nullptr, false, false);
     GameRunner gameRunner(taskCfg, playSettings, silentLogger);
     (void)baseParams;
+    //Training data rows are laid out for boards up to the run's data board length.
+    const GameInitializer* gameInit = gameRunner.getGameInitializer();
+    if(gameInit->getMaxBoardXSize() > dataBoardLen || gameInit->getMaxBoardYSize() > dataBoardLen)
+      throw StringError(
+        "Largest board size " + Global::intToString(gameInit->getMaxBoardXSize()) + "x" +
+        Global::intToString(gameInit->getMaxBoardYSize()) + " is larger than the run's data board length " +
+        Global::intToString(dataBoardLen)
+      );
   };
   try {
     checkTaskConfig(string());
@@ -845,40 +886,41 @@ bool Connection::getNextTask(
   bool allowSelfplayTask,
   bool allowRatingTask,
   int taskRepFactor,
+  int dataBoardLen,
   std::function<bool()> shouldStop
 ) {
   (void)baseDir;
 
+  //Set when the server has no task we can accept right now. Then we return without a task instead of retrying here,
+  //so that the caller can release its lock, clean up finished rating games, and recompute allowRatingTask.
+  bool noAcceptableTask = false;
   auto f = [&](int& loopFailMode) {
     (void)loopFailMode;
-    json response;
-
-    while(true) {
-      httplib::MultipartFormDataItems items = {
-        { "git_revision", gitRevisionWithBackendForServer, "", "" },
-        { "client_instance_id", clientInstanceId, "", "" },
-        { "task_rep_factor", Global::intToString(taskRepFactor), "", ""},
-        { "allow_selfplay_task", (allowSelfplayTask ? "true" : "false"), "", ""},
-        { "allow_rating_task", (allowRatingTask ? "true" : "false"), "", ""},
-      };
-      httplib::Result postResult = postMulti("/api/tasks/",items);
-      if(!allowRatingTask && postResult && postResult->status == 400 && postResult->body.find("server is only serving rating games right now") != string::npos) {
-        logger->write("Server is only serving rating games right now but we're full on how many we can accept, so we will sleep a while and then retry.");
-        loopFailMode = LOOP_PARTIAL_SUCCESS_NO_LOG;
-        std::this_thread::sleep_for(std::chrono::duration<double>(30.0));
-        throw StringError("Contacted server but rating games were full");
-      }
-      response = parseJson(postResult);
-      string kind = parseString(response,"kind",32);
-      if(kind == "rating" && !allowRatingTask) {
-        std::this_thread::sleep_for(std::chrono::duration<double>(1.0));
-        continue;
-      }
-      break;
+    httplib::MultipartFormDataItems items = {
+      { "git_revision", gitRevisionWithBackendForServer, "", "" },
+      { "client_instance_id", clientInstanceId, "", "" },
+      { "task_rep_factor", Global::intToString(taskRepFactor), "", ""},
+      { "allow_selfplay_task", (allowSelfplayTask ? "true" : "false"), "", ""},
+      { "allow_rating_task", (allowRatingTask ? "true" : "false"), "", ""},
+    };
+    httplib::Result postResult = postMulti("/api/tasks/",items);
+    if(!allowRatingTask && postResult && postResult->status == 400 && postResult->body.find("server is only serving rating games right now") != string::npos) {
+      logger->write("Server is only serving rating games right now but we're full on how many we can accept, so we will sleep a while and then retry.");
+      std::this_thread::sleep_for(std::chrono::duration<double>(30.0));
+      noAcceptableTask = true;
+      return;
     }
-    parseTask(task,response);
+    json response = parseJson(postResult);
+    string kind = parseString(response,"kind",32);
+    if(kind == "rating" && !allowRatingTask) {
+      std::this_thread::sleep_for(std::chrono::duration<double>(1.0));
+      noAcceptableTask = true;
+      return;
+    }
+    parseTask(task,response,dataBoardLen);
   };
-  return retryLoop("getNextTask",(retryOnFailure ? DEFAULT_MAX_TRIES : 1),shouldStop,f);
+  bool suc = retryLoop("getNextTask",(retryOnFailure ? DEFAULT_MAX_TRIES : 1),shouldStop,f);
+  return suc && !noAcceptableTask;
 }
 
 //STATIC method
