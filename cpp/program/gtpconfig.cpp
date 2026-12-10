@@ -572,6 +572,9 @@ string GTPConfig::makeConfig(
 #ifdef USE_ONNX_BACKEND
         replacement += "onnxDeviceToUseThread" + Global::intToString(threadIdx) + " = " + Global::intToString(deviceIdxs[i]) + "\n";
 #endif
+#ifdef USE_PJRT_BACKEND
+        replacement += "pjrtDeviceToUseThread" + Global::intToString(threadIdx) + " = " + Global::intToString(deviceIdxs[i]) + "\n";
+#endif
 #ifdef USE_ROCM_BACKEND
         replacement += "rocmDeviceToUseThread" + Global::intToString(threadIdx) + " = " + Global::intToString(deviceIdxs[i]) + "\n";
 #endif
