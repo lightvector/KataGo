@@ -112,7 +112,10 @@ struct PlaySettings {
   double handicapAsymmetricPlayoutProb; //Probability of asymmetric playouts on handicap games
   double normalAsymmetricPlayoutProb; //Probability of asymmetric playouts on normal games
   double maxAsymmetricRatio;
-  double minAsymmetricCompensateKomiProb; //Minimum probability to make game fair if asymmetric (other probs will also override)
+  //Minimum probability of makeGameFair for asymmetric games (a larger probability from another setting takes precedence).
+  //With komiAuto, asymmetric games always start with komi that offsets the playout advantage, whether or not makeGameFair
+  //is chosen. So for asymmetric games without handicap, this only sets how often komi is re-evened after the opening policy moves.
+  double minAsymmetricCompensateKomiProb;
 
   //Dynamic komi for matches
   double dynamicSelfKomiBonusMin;
