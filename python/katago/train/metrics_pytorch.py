@@ -109,13 +109,13 @@ class Metrics:
         ) / (sum_sqrtvisits + 1.0)  # Add 1.0 to sum of sqrt visits so that we don't divide by 0 if we have no such data.
 
         pred_score = pred_score_prescaled * mask * self.scoremean_multiplier
-        loss_qvalues_score_by_move = huber_loss(pred_score, target_score, delta = 12.0) * sqrtvisits
+        loss_qvalues_score_by_move = huber_loss(pred_score, target_score, delta = 12.0)
         loss_qvalues_score = torch.sum(
             loss_qvalues_score_by_move * sqrtvisits,
             dim=1,
         ) / (sum_sqrtvisits + 1.0)  # Add 1.0 to sum of sqrt visits so that we don't divide by 0 if we have no such data.
 
-        return 1.5 * global_weight * loss_qvalues_winloss, 0.0008 * global_weight * loss_qvalues_score
+        return 1.5 * global_weight * loss_qvalues_winloss, 0.01 * global_weight * loss_qvalues_score
 
 
     def loss_value_samplewise(self, pred_logits, target_probs, weight, global_weight):

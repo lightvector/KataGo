@@ -215,8 +215,8 @@ struct TrainingWriteBuffers {
   //C27: Weight assigned to the final board ownership target and score distr targets. Most training rows will have this be 1, some will be 0.
   //C28: Weight assigned to the next move policy target
   //C29: Weight assigned to the lead target
-  //C30: Policy Surprise (for statistical purposes)
-  //C31: Policy Entropy (for statistical purposes)
+  //C30: Policy Surprise (for statistical purposes), KL divergence of the policy target from the root policy after root noise and temperature
+  //C31: Policy Entropy (for statistical purposes), of the root policy after root noise and temperature (see C59 for the raw policy)
   //C32: Search Entropy (for statistical purposes)
   //C33: Weight assigned to the future position targets valueTargetsNCHW C1-C2
   //C34: Weight assigned to the area/territory target valueTargetsNCHW C4
