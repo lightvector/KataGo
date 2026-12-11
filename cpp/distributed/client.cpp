@@ -910,9 +910,21 @@ bool Connection::getNextTask(
       noAcceptableTask = true;
       return;
     }
+    if(!allowSelfplayTask && postResult && postResult->status == 400 && postResult->body.find("server is only serving selfplay games right now") != string::npos) {
+      logger->write("Server is only serving selfplay games right now but this client only plays rating games, so we will sleep a while and then retry.");
+      std::this_thread::sleep_for(std::chrono::duration<double>(30.0));
+      noAcceptableTask = true;
+      return;
+    }
     json response = parseJson(postResult);
     string kind = parseString(response,"kind",32);
     if(kind == "rating" && !allowRatingTask) {
+      std::this_thread::sleep_for(std::chrono::duration<double>(1.0));
+      noAcceptableTask = true;
+      return;
+    }
+    //The server may still send a selfplay task when it has no rating game to give.
+    if(kind == "selfplay" && !allowSelfplayTask) {
       std::this_thread::sleep_for(std::chrono::duration<double>(1.0));
       noAcceptableTask = true;
       return;

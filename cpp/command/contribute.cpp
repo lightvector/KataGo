@@ -1217,6 +1217,16 @@ int MainCmds::contribute(const vector<string>& args) {
           "\", you may need to re-start this client."
         );
       }
+      //Selfplay with a randomly initialized network is not supported, since the client checks the net with
+      //tests before uploading training data, and netless clients would also greatly outrun the server training loop.
+      //Rating games may still use such a network.
+      if(task.doWriteTrainingData && (task.modelBlack.isRandom || task.modelWhite.isRandom)) {
+        throw StringError(
+          "The server sent a selfplay task that uses a randomly initialized network (" +
+          (task.modelBlack.isRandom ? task.modelBlack.name : task.modelWhite.name) +
+          "), but this client only supports selfplay with trained networks."
+        );
+      }
 
       logger.write(
         "Number of nets loaded: selfplay " + Global::uint64ToString(selfplayManager->numModels())

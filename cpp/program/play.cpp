@@ -1224,6 +1224,9 @@ static SearchLimitsThisMove getSearchLimitsThisMove(
     if(otherGameProps.hintTurn == hist.moveHistory.size() &&
        otherGameProps.hintPosHash == toMoveBot->getRootBoard().pos_hash) {
       hintLoc = otherGameProps.hintLoc;
+      //Setting the hint clears the search (see Search::setRootHintLoc), including in matches between distinct bots,
+      //which otherwise keep their trees.
+      clearBotBeforeSearchThisMove = true;
       doAlterVisitsPlayouts = true;
       double cap = (double)((int64_t)1L << 50);
       numAlterVisits = (int64_t)ceil(std::min(cap, numAlterVisits * 4.0));
@@ -1613,7 +1616,7 @@ namespace {
 }
 
 //Each bot bids a fair komi using only its own searches. The higher bidder plays black, with ties broken at random.
-//Komi is the average bid, with quarter points rounded at random. hist should have the baseline komi without noise.
+//Komi is the average bid, with quarter points rounded at random. Both bots start their estimates from the komi in hist.
 //Swaps the bots and their specs if needed, and sets extraBlackAndKomi.komiMean.
 static KomiBid bidKomi(
   Search*& botB, Search*& botW,
@@ -1727,6 +1730,18 @@ FinishedGameData* Play::runGame(
   const bool useKomiBidding = playSettings.komiBidding && botB != botW;
   bool didKomiBid = false;
   KomiBid komiBid = {0.0, 0.0, false};
+  //Make the komi fair for this position and record it in extraBlackAndKomi.komiMean, either from both bots jointly
+  //or, with komi bidding, from the bots' bids, which may swap their colors. The last call during setup decides the komi.
+  auto makeKomiFair = [&](const Board& b, BoardHistory& h, Player p) {
+    if(useKomiBidding) {
+      komiBid = bidKomi(botB,botW,botSpecB,botSpecW,b,h,p,extraBlackAndKomi,playSettings,otherGameProps,gameRand);
+      didKomiBid = true;
+    }
+    else {
+      PlayUtils::adjustKomiToEven(botB,botW,b,h,p,playSettings.compensateKomiVisits,otherGameProps,gameRand);
+      extraBlackAndKomi.komiMean = h.rules.komi;
+    }
+  };
   if(extraBlackAndKomi.makeGameFairForEmptyBoard) {
     Board b(startBoard.x_size,startBoard.y_size);
     Player makeFairPla = P_BLACK;
@@ -1737,14 +1752,7 @@ FinishedGameData* Play::runGame(
     BoardHistory h(b,makeFairPla,startHist.rules,0,hist.modes);
     //Restore baseline on empty hist, adjust empty hist to fair, then apply to real history.
     PlayUtils::setKomiWithoutNoise(extraBlackAndKomi,h);
-    if(useKomiBidding) {
-      komiBid = bidKomi(botB,botW,botSpecB,botSpecW,b,h,makeFairPla,extraBlackAndKomi,playSettings,otherGameProps,gameRand);
-      didKomiBid = true;
-    }
-    else {
-      PlayUtils::adjustKomiToEven(botB,botW,b,h,makeFairPla,playSettings.compensateKomiVisits,otherGameProps,gameRand);
-      extraBlackAndKomi.komiMean = h.rules.komi;
-    }
+    makeKomiFair(b,h,makeFairPla);
     PlayUtils::setKomiWithNoise(extraBlackAndKomi,hist,gameRand);
   }
   if(extraBlackAndKomi.extraBlack > 0 && !hist.isGameFinished) {
@@ -1756,14 +1764,7 @@ FinishedGameData* Play::runGame(
   if(extraBlackAndKomi.makeGameFair) {
     //Restore baseline on hist, adjust hist to fair, then apply it with noise.
     PlayUtils::setKomiWithoutNoise(extraBlackAndKomi,hist);
-    if(useKomiBidding) {
-      komiBid = bidKomi(botB,botW,botSpecB,botSpecW,board,hist,pla,extraBlackAndKomi,playSettings,otherGameProps,gameRand);
-      didKomiBid = true;
-    }
-    else {
-      PlayUtils::adjustKomiToEven(botB,botW,board,hist,pla,playSettings.compensateKomiVisits,otherGameProps,gameRand);
-      extraBlackAndKomi.komiMean = hist.rules.komi;
-    }
+    makeKomiFair(board,hist,pla);
     PlayUtils::setKomiWithNoise(extraBlackAndKomi,hist,gameRand);
   }
   else if((extraBlackAndKomi.extraBlack > 0 || otherGameProps.isFork) &&
@@ -1790,24 +1791,9 @@ FinishedGameData* Play::runGame(
     PlayUtils::setKomiWithNoise(extraBlackAndKomi,hist,gameRand);
   }
 
-  gameData->bName = botSpecB.botName;
-  gameData->wName = botSpecW.botName;
-  gameData->bIdx = botSpecB.botIdx;
-  gameData->wIdx = botSpecW.botIdx;
-
   gameData->gameHash.hash0 = gameRand.nextUInt64();
   gameData->gameHash.hash1 = gameRand.nextUInt64();
-  if(didKomiBid) {
-    //Same hash format as the SGF's gameHash.
-    logger.write(
-      "Komi bid: black " + botSpecB.botName + " bid " + Global::doubleToString(komiBid.bidB) +
-      ", white " + botSpecW.botName + " bid " + Global::doubleToString(komiBid.bidW) +
-      ", komi " + Global::floatToString(hist.rules.komi) + (komiBid.swappedColors ? ", colors swapped" : "") +
-      ", gameHash " + gameData->gameHash.toString()
-    );
-  }
 
-  gameData->drawEquivalentWinsForWhite = botSpecB.baseParams.drawEquivalentWinsForWhite;
   gameData->playoutDoublingAdvantagePla = otherGameProps.playoutDoublingAdvantagePla;
   gameData->playoutDoublingAdvantage = otherGameProps.playoutDoublingAdvantage;
 
@@ -1883,11 +1869,26 @@ FinishedGameData* Play::runGame(
       if(gameData->mode != FinishedGameData::MODE_NORMAL)
         shouldCompensate = extraBlackAndKomi.makeGameFair;
       if(shouldCompensate) {
-        PlayUtils::adjustKomiToEven(botB,botW,board,hist,pla,playSettings.compensateKomiVisits,otherGameProps,gameRand);
-        extraBlackAndKomi.komiMean = hist.rules.komi;
+        makeKomiFair(board,hist,pla);
         PlayUtils::setKomiWithNoise(extraBlackAndKomi,hist,gameRand);
       }
     }
+  }
+
+  //Set only now, since a komi bid during setup may have swapped the bots' colors.
+  gameData->bName = botSpecB.botName;
+  gameData->wName = botSpecW.botName;
+  gameData->bIdx = botSpecB.botIdx;
+  gameData->wIdx = botSpecW.botIdx;
+  gameData->drawEquivalentWinsForWhite = botSpecB.baseParams.drawEquivalentWinsForWhite;
+  if(didKomiBid) {
+    //Same hash format as the SGF's gameHash.
+    logger.write(
+      "Komi bid: black " + botSpecB.botName + " bid " + Global::doubleToString(komiBid.bidB) +
+      ", white " + botSpecW.botName + " bid " + Global::doubleToString(komiBid.bidW) +
+      ", komi " + Global::floatToString(hist.rules.komi) + (komiBid.swappedColors ? ", colors swapped" : "") +
+      ", gameHash " + gameData->gameHash.toString()
+    );
   }
 
   //Make sure there's some minimum tiny amount of data about how the encore phases work
@@ -1942,6 +1943,7 @@ FinishedGameData* Play::runGame(
 
   vector<SidePosition*> sidePositionsToSearch;
 
+  const bool useDynamicSelfKomi = playSettings.dynamicSelfKomiBonusMin != 0.0 || playSettings.dynamicSelfKomiBonusMax != 0.0;
   vector<double> historicalMctsWinLossValues;
   vector<double> historicalMctsLeads;
   vector<double> historicalMctsScoreStdevs;
@@ -1962,7 +1964,7 @@ FinishedGameData* Play::runGame(
       break;
 
     Search* toMoveBot = pla == P_BLACK ? botB : botW;
-    if(playSettings.dynamicSelfKomiBonusMin != 0.0 || playSettings.dynamicSelfKomiBonusMax != 0.0) {
+    if(useDynamicSelfKomi) {
       //This might NOT work with selfplay data recording, we'd need to check on stuff like lead and such that
       //it doesn't get fiddled with. For now, use only for match
       if(botB == botW || recordFullData)
@@ -2075,7 +2077,7 @@ FinishedGameData* Play::runGame(
       }
     }
 
-    if(playSettings.allowResignation || playSettings.reduceVisits) {
+    if(playSettings.allowResignation || playSettings.reduceVisits || useDynamicSelfKomi) {
       ReportedSearchValues values = toMoveBot->getRootValuesRequireSuccess();
       historicalMctsWinLossValues.push_back(values.winLossValue);
       historicalMctsLeads.push_back(values.lead);

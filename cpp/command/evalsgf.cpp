@@ -442,7 +442,7 @@ int MainCmds::evalsgf(const vector<string>& args) {
 
     sout << "\n";
     logger.write(sout.str());
-    sout.clear();
+    sout.str("");
 
     //Search!----------------------------------------------------------------
 
@@ -565,22 +565,25 @@ int MainCmds::evalsgf(const vector<string>& args) {
       if(nnOutput != NULL) {
         const float* policyProbs = nnOutput->getPolicyProbsMaybeNoised();
         double alphaDistr[NNPos::MAX_NN_POLICY_SIZE];
-        int policySize = nnOutput->nnXLen * nnOutput->nnYLen;
+        int policySize = NNPos::getPolicySize(nnOutput->nnXLen, nnOutput->nnYLen);
+        //Only fills entries for legal moves, the ones with nonnegative policy.
         Search::computeDirichletAlphaDistribution(policySize, policyProbs, alphaDistr);
         cout << "Dirichlet alphas with 10.83 total concentration: " << endl;
         for(int y = 0; y<board.y_size; y++) {
           for(int x = 0; x<board.x_size; x++) {
             int pos = NNPos::xyToPos(x,y,nnOutput->nnXLen);
-            double alpha = alphaDistr[pos];
-            if(alpha < 0)
+            if(policyProbs[pos] < 0)
               cout << "  -  " << " ";
             else
-              cout << Global::strprintf("%5.4f",alpha * 10.83) << " ";
+              cout << Global::strprintf("%5.4f",alphaDistr[pos] * 10.83) << " ";
           }
           cout << endl;
         }
-        double alpha = alphaDistr[NNPos::locToPos(Board::PASS_LOC,board.x_size,nnOutput->nnXLen,nnOutput->nnYLen)];
-        cout << "Pass " << Global::strprintf("%5.2f",alpha * 10.83) << endl;
+        int passPos = NNPos::locToPos(Board::PASS_LOC,board.x_size,nnOutput->nnXLen,nnOutput->nnYLen);
+        if(policyProbs[passPos] < 0)
+          cout << "Pass -" << endl;
+        else
+          cout << "Pass " << Global::strprintf("%5.2f",alphaDistr[passPos] * 10.83) << endl;
       }
     }
 
@@ -691,7 +694,8 @@ int MainCmds::evalsgf(const vector<string>& args) {
       int numSpatialFeatures = NNModelVersion::getNumSpatialFeatures(modelVersion);
       int numGlobalFeatures = NNModelVersion::getNumGlobalFeatures(modelVersion);
 
-      NumpyBuffer<float> binaryInputNCHW(std::vector<int64_t>({1,numSpatialFeatures,nnXLen,nnYLen}));
+      //fillRowV7 writes each NCHW channel in row-major board order, y*nnXLen+x.
+      NumpyBuffer<float> binaryInputNCHW(std::vector<int64_t>({1,numSpatialFeatures,nnYLen,nnXLen}));
       NumpyBuffer<float> globalInputNC(std::vector<int64_t>({1,numGlobalFeatures}));
 
       MiscNNInputParams nnInputParams;

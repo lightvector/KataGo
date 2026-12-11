@@ -1,0 +1,137 @@
+: Running with following config:
+allowResignation = true
+cudaUseFP16 = false
+cudaUseNHWC = false
+forDeterministicTesting = true
+gtpForceMaxNNSize = true
+lagBuffer = 1.0
+logAllGTPCommunication = true
+logFile = tests/results/gtp/forcemaxnn_movesownership.txt.log
+logSearchInfo = true
+logSearchInfoForChosenMove = false
+logTimeStamp = false
+logToStderr = false
+maxPlayouts = 10000
+maxTimePondering = 60.0
+maxVisits = 100
+nnRandSeed = forTesting
+nnRandomize = false
+numSearchThreads = 1
+openclUseFP16 = false
+ponderingEnabled = false
+resignConsecTurns = 3
+resignThreshold = -0.90
+rootSymmetryPruning = false
+rules = tromp-taylor
+searchFactorAfterOnePass = 0.50
+searchFactorAfterTwoPass = 0.25
+searchFactorWhenWinning = 0.40
+searchFactorWhenWinningThreshold = 0.95
+searchRandSeed = forTesting
+trtUseFP16 = false
+
+: GTP Engine starting...
+: KataGo v1.18.2
+: Using TrompTaylor rules initially, unless GTP/GUI overrides this
+: Using 1 CPU thread(s) for search
+: nnRandSeed0 = forTesting
+: After dedups: nnModelFile0 = tests/models/g170-b6c96-s175395328-d26788732.bin.gz useFP16 false
+: Initializing neural net buffer to be size 19 * 19 allowing smaller boards
+: Cuda backend thread 0: Found GPU NVIDIA RTX A5000 memory 25285623808 compute capability major 8 minor 6
+: Cuda backend thread 0: Model version 8 useFP16 = false useNHWC = false
+: Cuda backend thread 0: Model name: g170-b6c96-s175395328-d26788732 (convnet, 1027911 params)
+: Loaded neural net with nnXLen 19 nnYLen 19
+: Initializing board with boardXSize 19 boardYSize 19
+: Loaded config configs/gtp_example.cfg and/or command-line and query overrides
+: Loaded model tests/models/g170-b6c96-s175395328-d26788732.bin.gz
+: Config override: cudaUseFP16 = false
+: Config override: cudaUseNHWC = false
+: Config override: forDeterministicTesting = true
+: Config override: gtpForceMaxNNSize = true
+: Config override: logDir = 
+: Config override: logFile = tests/results/gtp/forcemaxnn_movesownership.txt.log
+: Config override: logTimeStamp = false
+: Config override: maxPlayouts = 10000
+: Config override: maxVisits = 100
+: Config override: nnRandSeed = forTesting
+: Config override: nnRandomize = false
+: Config override: numSearchThreads = 1
+: Config override: openclUseFP16 = false
+: Config override: rootSymmetryPruning = false
+: Config override: searchRandSeed = forTesting
+: Config override: trtUseFP16 = false
+: Model name: g170-b6c96-s175395328-d26788732
+: GTP ready, beginning main protocol loop
+: Controller: boardsize 7
+: Cleaned up old bot
+: Initializing board with boardXSize 7 boardYSize 7
+: = 
+: Controller: clear_board
+: = 
+: Controller: play b D4
+: = 
+: Controller: play w C3
+: = 
+: Controller: kata-search_analyze b ownership true movesOwnership true movesOwnershipStdev true maxmoves 2
+: =
+: MoveNum: 2 HASH: B2A087637F6DD5488D9CCA13E809F027
+   A B C D E F G
+ 7 . . . . . . .
+ 6 . . . . . . .
+ 5 . . . . . . .
+ 4 . . . X1. . .
+ 3 . . O2@ . . .
+ 2 . . . . . . .
+ 1 . . . . . . .
+
+koPOSITIONALscoreAREAtaxNONEsui1komi7.5
+Time taken: ###
+Root visits: 100
+New playouts: 100
+NN rows: 100
+NN batches: 100
+NN avg batch size: 1
+PV: D3 C4 C5 D5 B5 E5 D2 C6 B6
+Tree:
+: T  46.68c W  47.58c S  -0.41c ( +3.1 L  +2.3) N     100  --  D3 C4 C5 D5 B5 E5 D2
+---Black(^)---
+D3  : T  49.11c W  49.34c S  -0.38c ( +3.2 L  +2.4) LCB   35.49c P 61.61% WF  78.1 PSV      77 N      77  --  D3 C4 C5 D5 B5 E5 D2 C6
+C4  : T  36.18c W  39.78c S  -0.68c ( +2.9 L  +1.9) LCB   14.32c P 37.70% WF  20.8 PSV      14 N      22  --  C4 D3 E3 E2 E4 F2 B3
+
+: play D3
+: Controller: rectangular_boardsize 6 4
+: Cleaned up old bot
+: Initializing board with boardXSize 6 boardYSize 4
+: = 
+: Controller: clear_board
+: = 
+: Controller: play b B2
+: = 
+: Controller: kata-search_analyze w ownership true movesOwnership true maxmoves 1
+: =
+: MoveNum: 1 HASH: B04963B4DC8B66C00E3DD2F1B11CD695
+   A B C D E F
+ 4 . . . . . .
+ 3 . . . . . .
+ 2 . X1. @ . .
+ 1 . . . . . .
+
+koPOSITIONALscoreAREAtaxNONEsui1komi7.5
+Time taken: ###
+Root visits: 100
+New playouts: 100
+NN rows: 82
+NN batches: 82
+NN avg batch size: 1
+PV: D2 C2 D3 C3 D4 E2 E1 E3
+Tree:
+: T  66.82c W  60.40c S   7.90c ( +5.8 L  +4.8) N     100  --  D2 C2 D3 C3 D4 E2 E1
+---White(^)---
+D2  : T  77.55c W  68.87c S   9.38c ( +6.5 L  +5.4) LCB   53.60c P 30.31% WF  87.7 PSV      83 N      83  --  D2 C2 D3 C3 D4 E2 E1 E3
+D3  : T  -2.27c W  10.89c S  -2.44c ( +0.7 L  +1.0) LCB -103.36c P 23.97% WF   4.2 PSV       3 N       6  --  D3 D2 E2
+C2  : T -27.50c W -20.61c S  -5.27c ( -0.8 L  -0.4) LCB -126.93c P 28.35% WF   3.3 PSV       3 N       5  --  C2 D2 C3
+C3  : T  -4.78c W   7.54c S  -2.58c ( +0.5 L  +1.1) LCB -120.38c P 14.59% WF   3.6 PSV       2 N       5  --  C3 D2 C2
+
+: play D2
+: GPU -1 finishing, processed 182 rows 182 batches
+: All cleaned up, quitting

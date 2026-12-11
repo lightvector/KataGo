@@ -1,0 +1,9 @@
+boardsize 7
+clear_board
+play b D4
+play w C3
+kata-search_analyze b ownership true movesOwnership true movesOwnershipStdev true maxmoves 2
+rectangular_boardsize 6 4
+clear_board
+play b B2
+kata-search_analyze w ownership true movesOwnership true maxmoves 1

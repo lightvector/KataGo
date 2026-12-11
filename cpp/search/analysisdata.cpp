@@ -222,18 +222,18 @@ void AnalysisData::writePVEdgeVisits(std::ostream& out) const {
   }
 }
 
+//Includes the move that ends the phase, the same as writePVUpToPhaseEnd.
 int AnalysisData::getPVLenUpToPhaseEnd(const Board& initialBoard, const BoardHistory& initialHist, Player initialPla) const {
   Board board(initialBoard);
   BoardHistory hist(initialHist);
   Player nextPla = initialPla;
-  int j;
-  for(j = 0; j<pv.size(); j++) {
+  for(int j = 0; j<pv.size(); j++) {
     hist.makeBoardMoveAssumeLegal(board,pv[j],nextPla,NULL);
     nextPla = getOpp(nextPla);
     if(hist.encorePhase != initialHist.encorePhase)
-      break;
+      return j+1;
   }
-  return j;
+  return (int)pv.size();
 }
 
 void AnalysisData::writePVUpToPhaseEnd(std::ostream& out, const Board& initialBoard, const BoardHistory& initialHist, Player initialPla) const {

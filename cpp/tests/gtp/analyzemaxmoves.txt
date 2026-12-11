@@ -1,0 +1,7 @@
+boardsize 9
+clear_board
+play b E5
+kata-search_analyze w maxmoves 0
+kata-search_analyze w maxmoves 0 rootInfo true
+kata-search_analyze w maxmoves 0 ownership true ownershipStdev true
+kata-search_analyze w maxmoves 2 rootInfo true

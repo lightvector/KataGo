@@ -362,11 +362,15 @@ int MainCmds::benchmark(const vector<string>& args) {
   else if(batchSizeScheme == BatchSizeScheme::HALF_THREADS)
     cout << "Batch sizing: testing with max batch size = half the number of search threads, rounded up." << endl;
 
+  int maxNumThreadsForCurrentNNEval = -1;
   NNEvaluator* nnEval = NULL;
   auto reallocateNNEvalWithEnoughBatchSize = [&](int maxNumThreads) {
     // On a fixed-shape backend prepareNNEvalForNumThreads rebuilds per tested thread count anyway,
     // so growing the allocation up front would only build an evaluator that is thrown away.
     if(backendPolicy == NeuralNet::BatchPolicy::FixedShape && nnEval != NULL)
+      return;
+    // An evaluator built for more threads already serves fewer, as within each round of the thread search.
+    if(nnEval != NULL && maxNumThreads <= maxNumThreadsForCurrentNNEval)
       return;
     if(nnEval != NULL)
       delete nnEval;
@@ -375,6 +379,7 @@ int MainCmds::benchmark(const vector<string>& args) {
       batchSizeScheme == BatchSizeScheme::HALF_THREADS ? Setup::MaxBatchSizeRequest::explicitSize(computeHalfBatchSize(backendPolicy, maxNumThreads)) :
       Setup::MaxBatchSizeRequest::fromConcurrency();
     nnEval = createNNEval(maxNumThreads, request, *sgf, modelFile, logger, cfg, params, warmupForTiming);
+    maxNumThreadsForCurrentNNEval = maxNumThreads;
   };
   auto getDesiredBatchSize = [&](int currentNumThreads) {
     testAssert(nnEval != NULL);
@@ -399,6 +404,7 @@ int MainCmds::benchmark(const vector<string>& args) {
       delete nnEval;
       nnEval = NULL;
       nnEval = createNNEval(numThreads, request, *sgf, modelFile, logger, cfg, params, warmupForTiming);
+      maxNumThreadsForCurrentNNEval = numThreads;
     }
     respawnEigenServerThreadsForNumThreads(nnEval,logger,params,*sgf,backendPolicy,numThreads);
     nnEval->setMaxRowsToSendPerBatch(desiredBatchSize);

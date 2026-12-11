@@ -18,6 +18,15 @@ do
     ./katago gtp -config configs/gtp_example.cfg -model tests/models/g170-b6c96-s175395328-d26788732.bin.gz -override-config "logFile=tests/results/gtp/$BASENAME.log, logDir=, logTimeStamp=false, maxVisits=100, maxPlayouts=10000, numSearchThreads=1, nnRandomize=false, rootSymmetryPruning=false, nnRandSeed=forTesting, searchRandSeed=forTesting, forDeterministicTesting=true, cudaUseFP16 = false, trtUseFP16 = false, openclUseFP16 = false, cudaUseNHWC = false, preventCleanupPhase=false" < $CMDFILE 1> tests/results/gtp/$BASENAME.stdout 2> tests/results/gtp/$BASENAME.stderr
 done
 
+# Same as the first loop, but with the neural net always at its maximum size, so that boards smaller than the
+# net exercise the output paths whose board indexing differs from the net's.
+for CMDFILE in tests/gtpforcemaxnn/*
+do
+    echo $CMDFILE
+    BASENAME=$(basename "$CMDFILE")
+    ./katago gtp -config configs/gtp_example.cfg -model tests/models/g170-b6c96-s175395328-d26788732.bin.gz -override-config "logFile=tests/results/gtp/forcemaxnn_$BASENAME.log, logDir=, logTimeStamp=false, maxVisits=100, maxPlayouts=10000, numSearchThreads=1, nnRandomize=false, rootSymmetryPruning=false, nnRandSeed=forTesting, searchRandSeed=forTesting, forDeterministicTesting=true, cudaUseFP16 = false, trtUseFP16 = false, openclUseFP16 = false, cudaUseNHWC = false, gtpForceMaxNNSize=true" < $CMDFILE 1> tests/results/gtp/forcemaxnn_$BASENAME.stdout 2> tests/results/gtp/forcemaxnn_$BASENAME.stderr
+done
+
 # Territory scoring only reaches a real game end (rather than a search-estimated score) when the
 # cleanup phases are allowed, so this one needs preventCleanupPhase=false and cannot be a plain
 # tests/gtp/ file sharing the config above. Scores a seki whose ko mouth at F6 is a point for black
@@ -131,6 +140,49 @@ sed -i -E 's/nnRandSeed[0-9,]* = .*$/nnRandSeed = ###/g' tests/results/match.txt
 sed -i 's/Git revision: .*$/Git revision: ###/g' tests/results/match.txt
 countSides tests/results/matchsgfs/games.sgfs
 countSides tests/results/matchsgfs2/games.sgfs
+
+# Match checks. The games differ from run to run, so only properties that must hold in every run go into
+# tests/results/matchchecks/summary.txt. The logs and sgfs next to it are for inspection and are not tracked.
+echo "matchchecks"
+MC=tests/results/matchchecks
+rm -rf $MC
+mkdir -p $MC
+
+# Games that start from a hint position, between two distinct bots.
+./katago match -config tests/data/configs/matchhint.cfg -log-file $MC/hint.log -sgf-output-dir $MC/hintsgfs > $MC/hint.stdout 2>&1 \
+    && echo "hint: match completed" >> $MC/summary.txt || echo "hint: match FAILED" >> $MC/summary.txt
+echo "hint: games recorded $(cat $MC/hintsgfs/*.sgfs 2>/dev/null | wc -l)" >> $MC/summary.txt
+
+# Komi bidding with policy initialization: the komi each game is played with is the logged bid komi.
+./katago match -config tests/data/configs/matchkomibid.cfg -log-file $MC/komibid.log -sgf-output-dir $MC/komibidsgfs > $MC/komibid.stdout 2>&1 \
+    && echo "komibid: match completed" >> $MC/summary.txt || echo "komibid: match FAILED" >> $MC/summary.txt
+echo "komibid: bid lines $(grep -c 'Komi bid:' $MC/komibid.log || true)" >> $MC/summary.txt
+NUMMISMATCH=0
+while read -r HASH KOMI; do
+    SGFKOMI=$(grep -h "gameHash=$HASH" $MC/komibidsgfs/*.sgfs | grep -o 'KM\[[^]]*\]' | head -1 | sed 's/KM\[\(.*\)\]/\1/')
+    if ! awk -v a="$SGFKOMI" -v b="$KOMI" 'BEGIN { exit !(a != "" && a+0 == b+0) }'; then
+        NUMMISMATCH=$((NUMMISMATCH+1))
+    fi
+done < <(grep 'Komi bid:' $MC/komibid.log | sed -E 's/.*, komi ([^,]*),.*gameHash ([0-9A-F]*).*/\2 \1/')
+echo "komibid: games whose sgf komi differs from the logged bid komi: $NUMMISMATCH" >> $MC/summary.txt
+
+# Dynamic self-komi without resignation: the komi that each bot searches with changes during the games.
+./katago match -config tests/data/configs/matchdynkomi.cfg -log-file $MC/dynkomi.log -sgf-output-dir $MC/dynkomisgfs > $MC/dynkomi.stdout 2>&1 \
+    && echo "dynkomi: match completed" >> $MC/summary.txt || echo "dynkomi: match FAILED" >> $MC/summary.txt
+NUMSEARCHKOMIS=$(grep -o '^Rules: .*komi[-0-9.]*' $MC/dynkomi.log | sed 's/.*komi//' | sort -u | wc -l)
+if [ "$NUMSEARCHKOMIS" -gt 1 ]; then
+    echo "dynkomi: search komi varies" >> $MC/summary.txt
+else
+    echo "dynkomi: search komi never varies" >> $MC/summary.txt
+fi
+
+# Komi bidding in handicap games that are never made fair: as with komiAuto, the bids are made on the empty board,
+# so the komi stays near an even-game komi and black keeps the handicap advantage. Bids on the 3-stone handicap
+# position would give a komi of 20 or more.
+./katago match -config tests/data/configs/matchkomibidhandicap.cfg -log-file $MC/komibidhandicap.log -sgf-output-dir $MC/komibidhandicapsgfs > $MC/komibidhandicap.stdout 2>&1 \
+    && echo "komibidhandicap: match completed" >> $MC/summary.txt || echo "komibidhandicap: match FAILED" >> $MC/summary.txt
+echo "komibidhandicap: handicap games $(cat $MC/komibidhandicapsgfs/*.sgfs 2>/dev/null | grep -c 'HA\[[1-9]')" >> $MC/summary.txt
+echo "komibidhandicap: games with komi above 15 $(cat $MC/komibidhandicapsgfs/*.sgfs 2>/dev/null | grep -o 'KM\[[^]]*\]' | sed 's/KM\[\(.*\)\]/\1/' | awk '$1 > 15' | wc -l)" >> $MC/summary.txt
 
 rm -f tests/results/sampletest-vf/*.log
 rm -f tests/results/sampletest-vf/*.txt

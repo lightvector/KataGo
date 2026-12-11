@@ -1947,6 +1947,7 @@ double Search::traverseTreeForOwnershipChildren(
   return selfProp;
 }
 
+//Returns a board-sized vector indexed y*x_size+x, unlike the overload without perspective, which is indexed by NNPos::xyToPos.
 std::vector<double> Search::getAverageTreeOwnership(
   const Player perspective,
   const SearchNode* node,
@@ -2274,7 +2275,10 @@ bool Search::getPrunedNodeValues(const SearchNode* nodePtr, ReportedSearchValues
   double leadSum = 0.0;
   double utilitySum = 0.0;
   double weightSum = 0.0;
-  for(int i = 0; i<childrenCapacity; i++) {
+  //playSelectionValues has one entry per child in the same order as children, but if the search is still running,
+  //the two lists of children may have been read at different times and either one may have more children.
+  const int numChildrenToUse = std::min(childrenCapacity, (int)playSelectionValues.size());
+  for(int i = 0; i<numChildrenToUse; i++) {
     const SearchChildPointer& childPointer = children[i];
     const SearchNode* child = childPointer.getIfAllocated();
     if(child == NULL)

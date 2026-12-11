@@ -1,0 +1,10 @@
+hint: match completed
+hint: games recorded 2
+komibid: match completed
+komibid: bid lines 4
+komibid: games whose sgf komi differs from the logged bid komi: 0
+dynkomi: match completed
+dynkomi: search komi varies
+komibidhandicap: match completed
+komibidhandicap: handicap games 4
+komibidhandicap: games with komi above 15 0

@@ -1099,10 +1099,12 @@ struct GTPEngine {
         if(!suc)
           return;
         filterZeroVisitMoves(args,buf);
-        if(buf.size() > args.maxMoves)
-          buf.resize(args.maxMoves);
+        //Wait until the root has some moves before reporting. This must be checked before truncating to
+        //maxMoves, since with maxmoves 0 the root fields are still reported.
         if(buf.size() <= 0)
           return;
+        if(buf.size() > args.maxMoves)
+          buf.resize(args.maxMoves);
         const SearchNode* rootNode = search->getRootNode();
 
         vector<double> ownership, ownershipStdev;
@@ -1195,34 +1197,34 @@ struct GTPEngine {
           else if(args.showMovesOwnership) {
             movesOwnership = search->getAverageTreeOwnership(perspective,data.node,data.symmetry);
           }
+          //Unlike the root ownership below, these per-move vectors are board-sized, indexed y*x_size+x,
+          //and perspective is already applied.
           if(args.showMovesOwnership) {
             out << " ";
 
             out << "movesOwnership";
-            int nnXLen = search->nnXLen;
             for(int y = 0; y<board.y_size; y++) {
-              for(int x = 0; x<board.x_size; x++) {
-                int pos = NNPos::xyToPos(x,y,nnXLen);
-                out << " " << movesOwnership[pos]; // perspective already handled by getAverageAndStandardDeviationTreeOwnership
-              }
+              for(int x = 0; x<board.x_size; x++)
+                out << " " << movesOwnership[y*board.x_size + x];
             }
           }
           if(args.showMovesOwnershipStdev) {
             out << " ";
 
             out << "movesOwnershipStdev";
-            int nnXLen = search->nnXLen;
             for(int y = 0; y<board.y_size; y++) {
-              for(int x = 0; x<board.x_size; x++) {
-                int pos = NNPos::xyToPos(x,y,nnXLen);
-                out << " " << movesOwnershipStdev[pos];
-              }
+              for(int x = 0; x<board.x_size; x++)
+                out << " " << movesOwnershipStdev[y*board.x_size + x];
             }
           }
         }
 
+        //With maxmoves 0 there are no move fields before the root fields, so only separate fields that
+        //follow something.
         if(args.showRootInfo) {
-          out << " rootInfo";
+          if(out.tellp() > 0)
+            out << " ";
+          out << "rootInfo";
           double winrate = 0.5 * (1.0 + rootVals.winLossValue);
           double scoreMean = rootVals.expectedScore;
           double lead = rootVals.lead;
@@ -1252,8 +1254,8 @@ struct GTPEngine {
         }
 
         if(args.showOwnership) {
-          out << " ";
-
+          if(out.tellp() > 0)
+            out << " ";
           out << "ownership";
           int nnXLen = search->nnXLen;
           for(int y = 0; y<board.y_size; y++) {
@@ -1268,8 +1270,8 @@ struct GTPEngine {
         }
 
         if(args.showOwnershipStdev) {
-          out << " ";
-
+          if(out.tellp() > 0)
+            out << " ";
           out << "ownershipStdev";
           int nnXLen = search->nnXLen;
           for(int y = 0; y<board.y_size; y++) {
@@ -1280,6 +1282,9 @@ struct GTPEngine {
           }
         }
 
+        //Nothing to report, e.g. maxmoves 0 with no root fields requested.
+        if(out.tellp() <= 0)
+          return;
         cout << out.str() << endl;
       };
     }

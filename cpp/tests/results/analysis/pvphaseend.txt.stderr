@@ -1,0 +1,111 @@
+: Running with following config:
+cudaUseFP16 = false
+cudaUseNHWC = false
+forDeterministicTesting = true
+logAllRequests = true
+logAllResponses = true
+logFile = tests/results/analysis/pvphaseend.txt.log
+logSearchInfo = true
+logTimeStamp = false
+maxPlayouts = 10000
+maxVisits = 100
+nnCacheSizePowerOfTwo = 23
+nnMaxBatchSize = 64
+nnMutexPoolSizePowerOfTwo = 17
+nnRandSeed = analysisTest
+nnRandomize = false
+numAnalysisThreads = 1
+numSearchThreads = 1
+openclUseFP16 = false
+reportAnalysisWinratesAs = BLACK
+rootSymmetryPruning = false
+trtUseFP16 = false
+
+: Analysis Engine starting...
+: KataGo v1.18.2
+: nnRandSeed0 = analysisTest
+: After dedups: nnModelFile0 = tests/models/g170-b6c96-s175395328-d26788732.bin.gz useFP16 false
+: Initializing neural net buffer to be size 19 * 19 allowing smaller boards
+: Cuda backend thread 0: Found GPU NVIDIA RTX A5000 memory 25285623808 compute capability major 8 minor 6
+: Cuda backend thread 0: Model version 8 useFP16 = false useNHWC = false
+: Cuda backend thread 0: Model name: g170-b6c96-s175395328-d26788732 (convnet, 1027911 params)
+: Loaded config configs/analysis_example.cfg and/or command-line and query overrides
+: Loaded model tests/models/g170-b6c96-s175395328-d26788732.bin.gz
+: Config override: cudaUseFP16 = false
+: Config override: cudaUseNHWC = false
+: Config override: forDeterministicTesting = true
+: Config override: logAllRequests = true
+: Config override: logAllResponses = true
+: Config override: logDir = 
+: Config override: logFile = tests/results/analysis/pvphaseend.txt.log
+: Config override: logSearchInfo = true
+: Config override: logTimeStamp = false
+: Config override: maxPlayouts = 10000
+: Config override: maxVisits = 100
+: Config override: nnRandSeed = analysisTest
+: Config override: nnRandomize = false
+: Config override: numAnalysisThreads = 1
+: Config override: numSearchThreadsPerAnalysisThread = 1
+: Config override: openclUseFP16 = false
+: Config override: rootSymmetryPruning = false
+: Config override: trtUseFP16 = false
+: Analyzing up to 1 positions at a time in parallel
+: Started, ready to begin handling requests
+: Request: {"id":"phaseendjapanese","moves":[["B","D4"],["W","pass"]],"rules":"japanese","komi":6.5,"boardXSize":9,"boardYSize":9,"allowMoves":[{"player":"B","moves":["pass"],"untilDepth":1}],"includePVVisits":true}
+: Request: {"id":"phaseendchinese","moves":[["B","D4"],["W","pass"]],"rules":"chinese","komi":6.5,"boardXSize":9,"boardYSize":9,"allowMoves":[{"player":"B","moves":["pass"],"untilDepth":1}],"includePVVisits":true}
+: MoveNum: 2 HASH: 5A923CA831EC9443E2ACC23691D8092E
+   A B C D E F G H J
+ 9 . . . . . . . . .
+ 8 . . . . . . . . .
+ 7 . . . . . . . . .
+ 6 . . . . . . . . .
+ 5 . . . . . . . . .
+ 4 . . . X1. . . . .
+ 3 . . . . . . . . .
+ 2 . . . . . . . . .
+ 1 . . . . . . . . .
+
+koSIMPLEscoreTERRITORYtaxSEKIsui0komi6.5
+Root visits: 100
+New playouts: 100
+NN rows: 100
+NN batches: 100
+NN avg batch size: 1
+PV: pass F6 E6 F7 G4 E5 D5
+Tree:
+: T -13.56c W  -2.23c S -11.09c ( -0.1 L  -0.0) N     100  --  pass F6 E6 F7 G4 E5 D5
+---Black(^)---
+pss : T -14.64c W  -3.14c S -11.28c ( -0.3 L  -0.1) LCB  -21.27c P  0.00% WF  99.0 PSV      99 N      99  --  pass F6 E6 F7 G4 E5 D5
+
+: Response: {"id":"phaseendjapanese","isDuringSearch":false,"moveInfos":[{"edgeVisits":99,"edgeWeight":99.0,"lcb":0.462261927,"move":"pass","order":0,"playSelectionValue":99.0,"prior":3.21488915e-05,"pv":["pass"],"pvEdgeVisits":[99],"pvVisits":[99],"scoreLead":-0.134042129,"scoreMean":-0.134042129,"scoreSelfplay":-0.259045957,"scoreStdev":12.1166785,"utility":-0.146429482,"utilityLcb":-0.21271103,"visits":99,"weight":99.0,"winrate":0.484284737}],"rootInfo":{"currentPlayer":"B","rawLead":10.2171946,"rawNoResultProb":2.8911918e-06,"rawScoreSelfplay":10.8074093,"rawScoreSelfplayStdev":13.6658061,"rawStScoreError":-1.0,"rawStWrError":-0.5,"rawVarTimeLeft":-1.0,"rawWinrate":0.941150218,"scoreLead":-0.0305297623,"scoreSelfplay":-0.148381404,"scoreStdev":12.1830094,"symHash":"3092B009CAA3952C7D89FD6FF5F903BC","thisHash":"D0B81687C3A12F2E27993B4941147758","utility":-0.135605841,"visits":100,"weight":100.0,"winrate":0.488853391},"turnNumber":2}
+: MoveNum: 2 HASH: 5A923CA831EC9443E2ACC23691D8092E
+   A B C D E F G H J
+ 9 . . . . . . . . .
+ 8 . . . . . . . . .
+ 7 . . . . . . . . .
+ 6 . . . . . . . . .
+ 5 . . . . . . . . .
+ 4 . . . X1. . . . .
+ 3 . . . . . . . . .
+ 2 . . . . . . . . .
+ 1 . . . . . . . . .
+
+koSIMPLEscoreAREAtaxNONEsui0whbNfpok1komi6.5
+Root visits: 100
+New playouts: 100
+NN rows: 200
+NN batches: 200
+NN avg batch size: 1
+PV: pass F6 E6 F7 G4 E5 D5
+Tree:
+: T -15.09c W   2.74c S -18.30c ( +0.3 L  +0.3) N     100  --  pass F6 E6 F7 G4 E5 D5
+---Black(^)---
+pss : T -16.34c W   1.77c S -18.63c ( +0.1 L  +0.1) LCB  -21.60c P  0.03% WF  99.0 PSV      99 N      99  --  pass F6 E6 F7 G4 E5 D5
+
+: Response: {"id":"phaseendchinese","isDuringSearch":false,"moveInfos":[{"edgeVisits":99,"edgeWeight":99.0,"lcb":0.490077985,"move":"pass","order":0,"playSelectionValue":99.0,"prior":0.000250925135,"pv":["pass","F6","E6","F7","G4","E5","D5"],"pvEdgeVisits":[99,94,47,27,8,3,1],"pvVisits":[99,94,47,27,8,3,1],"scoreLead":0.112923645,"scoreMean":0.112923645,"scoreSelfplay":0.0504502157,"scoreStdev":12.2609168,"utility":-0.16342392,"utilityLcb":-0.215969607,"visits":99,"weight":99.0,"winrate":0.508844302}],"rootInfo":{"currentPlayer":"B","rawLead":16.0709305,"rawNoResultProb":1.60771478e-07,"rawScoreSelfplay":21.3513889,"rawScoreSelfplayStdev":13.1395298,"rawStScoreError":-1.0,"rawStWrError":-0.5,"rawVarTimeLeft":-1.0,"rawWinrate":0.993215412,"scoreLead":0.272503714,"scoreSelfplay":0.263459603,"scoreStdev":12.4517139,"symHash":"3092B009CAA3952C7D89FD6FF5F903BC","thisHash":"D0B81687C3A12F2E27993B4941147758","utility":-0.150903896,"visits":100,"weight":100.0,"winrate":0.513688013},"turnNumber":2}
+: tests/models/g170-b6c96-s175395328-d26788732.bin.gz
+: NN rows: 200
+: NN batches: 200
+: NN avg batch size: 1
+: GPU -1 finishing, processed 200 rows 200 batches
+: All cleaned up, quitting

@@ -25919,6 +25919,11 @@ Collecting cfgs from tests
 tests/data/configs/analysis_example.cfg
 tests/data/configs/folded/analysis_example.cfg
 tests/data/configs/folded/test-parent.cfg
+tests/data/configs/matchchecksbase.cfg
+tests/data/configs/matchdynkomi.cfg
+tests/data/configs/matchhint.cfg
+tests/data/configs/matchkomibid.cfg
+tests/data/configs/matchkomibidhandicap.cfg
 tests/data/configs/matchtest.cfg
 tests/data/configs/matchtest2.cfg
 tests/data/configs/rules-individual.cfg

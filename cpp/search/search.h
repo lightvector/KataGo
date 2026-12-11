@@ -440,6 +440,7 @@ struct Search {
   std::pair<std::vector<double>,std::vector<double>> getAverageAndStandardDeviationTreeOwnership(const SearchNode* node = NULL) const;
 
   //Same, but applies symmetry and perspective
+  //Unlike the above (NN-sized, indexed by NNPos::xyToPos), these return board-sized vectors indexed y*x_size+x.
   std::vector<double> getAverageTreeOwnership(
     const Player perspective,
     const SearchNode* node,
