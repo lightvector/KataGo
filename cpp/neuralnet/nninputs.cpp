@@ -1,4 +1,5 @@
 #include "../neuralnet/nninputs.h"
+#include "../neuralnet/modelversion.h"
 
 #include "../core/test.h"
 
@@ -963,6 +964,26 @@ BoardHistoryModes MiscNNInputParams::getModes(const BoardHistory& hist) const {
 
 bool MiscNNInputParams::getSuicideLegalForPassAlive(const BoardHistory& hist) const {
   return hist.rules.multiStoneSuicideLegal || getAlwaysComputePassAliveUnderSuicideRules(hist);
+}
+
+void NNInputs::fillRow(
+  int inputsVersion,
+  const Board& board, const BoardHistory& hist, Player nextPlayer,
+  const MiscNNInputParams& nnInputParams, int nnXLen, int nnYLen, bool useNHWC, float* rowBin, float* rowGlobal
+) {
+  static_assert(NNModelVersion::latestInputsVersionImplemented == 7, "");
+  if(inputsVersion == 3)
+    fillRowV3(board, hist, nextPlayer, nnInputParams, nnXLen, nnYLen, useNHWC, rowBin, rowGlobal);
+  else if(inputsVersion == 4)
+    fillRowV4(board, hist, nextPlayer, nnInputParams, nnXLen, nnYLen, useNHWC, rowBin, rowGlobal);
+  else if(inputsVersion == 5)
+    fillRowV5(board, hist, nextPlayer, nnInputParams, nnXLen, nnYLen, useNHWC, rowBin, rowGlobal);
+  else if(inputsVersion == 6)
+    fillRowV6(board, hist, nextPlayer, nnInputParams, nnXLen, nnYLen, useNHWC, rowBin, rowGlobal);
+  else if(inputsVersion == 7)
+    fillRowV7(board, hist, nextPlayer, nnInputParams, nnXLen, nnYLen, useNHWC, rowBin, rowGlobal);
+  else
+    ASSERT_UNREACHABLE;
 }
 
 //===========================================================================================

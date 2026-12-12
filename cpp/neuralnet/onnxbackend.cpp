@@ -18,6 +18,7 @@
 
 #ifdef USE_ONNX_BACKEND
 
+#include "../core/timer.h"
 #include "../neuralnet/nninterface.h"
 #include "../neuralnet/nneval.h"
 #include "../neuralnet/nninputs.h"
@@ -39,6 +40,7 @@
 #endif
 #endif
 
+#include <cmath>
 #include <unordered_map>
 #include <fstream>
 #include <cstdlib>
@@ -156,6 +158,21 @@ static string getRequiredProviderLowercase(ConfigParser& cfg) {
 
 //--------------------------------------------------------------
 
+// One evaluation in the startup check (see "Startup check" below), reduced to the values it compares,
+// decoded with the same output scaling as NNEvaluator.
+struct StartupCheckOutput {
+  bool allFinite = true;
+  double winMinusLoss = 0.0;      // from the perspective of the player to move
+  vector<double> policy;          // probabilities, over StartupCheckCase::legalPolicyIdxs
+  vector<double> ownership;       // in [-1,1], over every board point
+};
+
+struct StartupCheckCase {
+  std::unique_ptr<NNResultBuf> input;
+  vector<int> legalPolicyIdxs;    // policy indices of the legal moves, including pass
+  StartupCheckOutput reference;   // computed on ONNX Runtime's CPU provider
+};
+
 struct ComputeContext {
   Ort::Env env;
   int nnXLen;
@@ -168,15 +185,25 @@ struct ComputeContext {
   // Optional OpenVINO provider options (empty = not passed to ORT)
   string openvinoNumStreams;  // 1-8
   bool transformerNHWC;         // run the trunk block stack channel-last (NHWC)
+  bool transformerNHWCWasSet;   // onnxTransformerNHWC is in the config, rather than defaulted
   bool skipScale8;              // skip the scale8 FP16-range workaround (see createComputeContext)
   // Pad every inference up to the max batch size so the graph only ever sees one input shape.
   // Auto resolves per handle in shouldPadBatch(), since it depends on the provider and, for
   // OpenVINO, on that thread's device.
   enabled_t padBatchMode;
+  bool startupCheck;            // onnxStartupCheck, see createComputeHandle
 
   // Per-thread device type (index = serverThreadIdx). Filled with openvinoDeviceType
   // by default, and individual entries are replaced by onnxOpenVINODeviceTypeThread<N>.
   std::vector<std::string> perThreadDeviceType;
+
+  // Startup check state shared by all handles, guarded by startupCheckMutex. The first handle to
+  // run the check fills startupCheckCases, which are read-only from then on.
+  std::mutex startupCheckMutex;
+  bool startupCheckCasesComputed;
+  vector<StartupCheckCase> startupCheckCases;  // stays empty if the CPU reference could not be computed
+  // An NHWC handle failed the check, so later handles start out NCHW instead of failing it again.
+  bool nhwcFailedStartupCheck;
 
   ComputeContext(int xLen, int yLen)
     : env(ORT_LOGGING_LEVEL_WARNING, "KataGoOnnx"),
@@ -188,8 +215,12 @@ struct ComputeContext {
       openvinoCacheDir(""),
       openvinoNumStreams(""),
       transformerNHWC(true),
+      transformerNHWCWasSet(false),
       skipScale8(false),
-      padBatchMode(enabled_t::Auto)
+      padBatchMode(enabled_t::Auto),
+      startupCheck(true),
+      startupCheckCasesComputed(false),
+      nhwcFailedStartupCheck(false)
   {}
 };
 
@@ -271,9 +302,11 @@ ComputeContext* NeuralNet::createComputeContext(
       ", which runs the neural net in FP32. Only the openvino provider supports FP16.");
 
   // Trunk layout for transformer models. Default NHWC (channel-last), matching the TensorRT
-  // backend's trtTransformerNHWC default. NHWC is markedly faster for transformer trunks on
-  // OpenVINO GPU/NPU, and is ignored entirely for models without transformer blocks.
-  ctx->transformerNHWC = cfg.contains("onnxTransformerNHWC") ? cfg.getBool("onnxTransformerNHWC") : true;
+  // backend's trtTransformerNHWC default. NHWC is markedly faster for transformer trunks on some
+  // OpenVINO GPUs, but was measured 3x slower on an Intel NPU. It is ignored entirely for models
+  // without transformer blocks. See createComputeHandle for when it switches to NCHW by itself.
+  ctx->transformerNHWCWasSet = cfg.contains("onnxTransformerNHWC");
+  ctx->transformerNHWC = ctx->transformerNHWCWasSet ? cfg.getBool("onnxTransformerNHWC") : true;
   if(loadedModel->isExternalOnnx && logger != NULL && cfg.contains("onnxTransformerNHWC") &&
      ctx->transformerNHWC != loadedModel->externalOnnx.buildParams.transformerNHWC &&
      loadedModel->modelDesc.hasAnyTransformerBlocks())
@@ -288,6 +321,8 @@ ComputeContext* NeuralNet::createComputeContext(
 
   // Must happen here rather than at compute-handle creation. See LoadedModel::scale8Resolved.
   loadedModel->maybeApplyScale8(ctx->skipScale8, cfg.contains("onnxSkipScale8"), logger);
+
+  ctx->startupCheck = cfg.contains("onnxStartupCheck") ? cfg.getBool("onnxStartupCheck") : true;
 
   // --- Per-thread device type assignment ---
   // Pre-parse onnxOpenVINODeviceTypeThread<N> keys so ComputeHandle can look up
@@ -440,6 +475,15 @@ static bool shouldPadBatch(const ComputeContext* ctx, int serverThreadIdx) {
   return padsBatchForDevice(getThreadProvider(ctx, serverThreadIdx), ctx->padBatchMode, getThreadDeviceType(ctx, serverThreadIdx));
 }
 
+// Write a message to the log, and also to stderr if the log does not already go to the terminal,
+// as the Metal backend does, for messages the user should see even if they never read the log.
+static void logAndShow(Logger* logger, const string& msg) {
+  if(logger != NULL)
+    logger->write(msg);
+  if(logger == NULL || (!logger->isLoggingToStderr() && !logger->isLoggingToStdout()))
+    cerr << msg << endl;
+}
+
 //--------------------------------------------------------------
 
 struct ComputeHandle {
@@ -465,7 +509,11 @@ struct ComputeHandle {
   // Only the OpenVINO provider runs the fp32 graph at FP16, which it does unless in FP32 mode.
   bool usingFP16;
 
-  ComputeHandle(ComputeContext* context, const LoadedModel& loadedModel, Logger* logger, int deviceIdxForThread, int serverThreadIdx, bool requireExactNNLen)
+  // isCpuReference makes a handle on ONNX Runtime's CPU provider in FP32, whatever the config says,
+  // to compute the reference outputs of the startup check.
+  ComputeHandle(
+    ComputeContext* context, const LoadedModel& loadedModel, Logger* logger, int deviceIdxForThread, int serverThreadIdx,
+    bool requireExactNNLen, bool transformerNHWC, bool isCpuReference)
     : ctx(context),
       modelVersion(loadedModel.modelDesc.modelVersion),
       numInputChannels(loadedModel.modelDesc.numInputChannels),
@@ -475,8 +523,8 @@ struct ComputeHandle {
       numValueChannels(loadedModel.modelDesc.numValueChannels),
       numScoreValueChannels(loadedModel.modelDesc.numScoreValueChannels),
       numOwnershipChannels(loadedModel.modelDesc.numOwnershipChannels),
-      padBatch(shouldPadBatch(context, serverThreadIdx)),
-      usingFP16(getThreadProvider(context, serverThreadIdx) == "openvino" && context->fp16Mode != enabled_t::False)
+      padBatch(!isCpuReference && shouldPadBatch(context, serverThreadIdx)),
+      usingFP16(!isCpuReference && getThreadProvider(context, serverThreadIdx) == "openvino" && context->fp16Mode != enabled_t::False)
   {
     // The graph either comes verbatim from a .onnx file, or is emitted here from the .bin.gz weights
     // by the same emitter the TensorRT backend uses. Either way Ort::Session parses it directly. The
@@ -521,7 +569,7 @@ struct ComputeHandle {
       buildParams.nnXLen = ctx->nnXLen;
       buildParams.nnYLen = ctx->nnYLen;
       buildParams.requireExactNNLen = requireExactNNLen;
-      buildParams.transformerNHWC = ctx->transformerNHWC;
+      buildParams.transformerNHWC = transformerNHWC;
       buildParams.scale8Applied = loadedModel.scale8Applied;
       onnxResult = OnnxModelBuilder::build(loadedModel.modelDesc, buildParams, logger);
       onnxBytesPtr = &onnxResult.serializedModel;
@@ -550,18 +598,14 @@ struct ComputeHandle {
 
     Ort::SessionOptions sessionOpts;
 
-    const string provider = getThreadProvider(ctx, serverThreadIdx);
-    if(usesCpuFallback(ctx, serverThreadIdx)) {
-      // Also shown on stderr when the log only goes to a file, as the Metal backend does, since a
-      // much slower engine with the explanation only in a log file would be confusing.
-      const string msg =
+    const string provider = isCpuReference ? string("cpu") : getThreadProvider(ctx, serverThreadIdx);
+    if(!isCpuReference && usesCpuFallback(ctx, serverThreadIdx)) {
+      // A much slower engine with the explanation only in a log file would be confusing.
+      logAndShow(
+        logger,
         "ONNX backend thread " + Global::intToString(serverThreadIdx) + ": device_type " +
         getThreadDeviceType(ctx, serverThreadIdx) + " can use the NPU, which only runs FP16. FP16 is "
-        "disabled, so this thread runs on the CPU in FP32 instead, which is much slower.";
-      if(logger != NULL)
-        logger->write(msg);
-      if(logger == NULL || (!logger->isLoggingToStderr() && !logger->isLoggingToStdout()))
-        cerr << msg << endl;
+        "disabled, so this thread runs on the CPU in FP32 instead, which is much slower.");
     }
     if(provider == "coreml") {
 #ifdef __APPLE__
@@ -815,6 +859,285 @@ struct ComputeHandle {
   ComputeHandle& operator=(const ComputeHandle&) = delete;
 };
 
+//--------------------------------------------------------------
+// Startup check
+//
+// Execution providers and the drivers under them sometimes compute wrong results without any error,
+// on particular hardware only. For example, OpenVINO on one Intel integrated GPU computed transformer
+// nets in the NHWC layout correctly on the first evaluation after loading, and wrongly from then on.
+// So before a handle on any provider other than the CPU serves queries, createComputeHandle evaluates
+// a few positions on it through getOutput, the same as search does, and compares the results to the
+// same graph run on ONNX Runtime's CPU provider in FP32.
+//
+// The handle evaluates each position alone, then the first one again, then all of them in batches,
+// so that results that depend on earlier evaluations or on the batch size show up as errors too.
+// The positions come from short random games. They only need to be valid inputs, since both sides
+// evaluate exactly the same rows. The limits are many times larger than FP16 rounding error, so they
+// only catch results that are plainly wrong.
+//--------------------------------------------------------------
+
+// Limits on the averages over all evaluations of the check.
+static constexpr double STARTUP_CHECK_MAX_AVG_WINRATE_ERROR = 0.05;
+static constexpr double STARTUP_CHECK_MAX_AVG_POLICY_KL = 0.2;
+static constexpr double STARTUP_CHECK_MAX_AVG_OWNERSHIP_ERROR = 0.1;
+
+struct StartupCheckErrors {
+  int numEvals = 0;
+  int numNonFinite = 0;
+  double sumWinrateError = 0.0;
+  double sumPolicyKL = 0.0;
+  double sumOwnershipError = 0.0;
+
+  void add(const StartupCheckOutput& reference, const StartupCheckOutput& output) {
+    numEvals++;
+    if(!output.allFinite) {
+      numNonFinite++;
+      return;
+    }
+    sumWinrateError += 0.5 * std::fabs(output.winMinusLoss - reference.winMinusLoss);
+    assert(output.policy.size() == reference.policy.size());
+    for(size_t i = 0; i < reference.policy.size(); i++) {
+      if(reference.policy[i] > 0.0)
+        sumPolicyKL += reference.policy[i] * std::log(reference.policy[i] / std::max(output.policy[i], 1e-30));
+    }
+    assert(output.ownership.size() == reference.ownership.size());
+    double ownershipError = 0.0;
+    for(size_t i = 0; i < reference.ownership.size(); i++)
+      ownershipError += std::fabs(output.ownership[i] - reference.ownership[i]);
+    sumOwnershipError += ownershipError / reference.ownership.size();
+  }
+
+  // Averages are over the evaluations with finite results.
+  double avg(double sum) const {
+    return numEvals > numNonFinite ? sum / (numEvals - numNonFinite) : 0.0;
+  }
+  bool passed() const {
+    return numNonFinite == 0 &&
+      avg(sumWinrateError) <= STARTUP_CHECK_MAX_AVG_WINRATE_ERROR &&
+      avg(sumPolicyKL) <= STARTUP_CHECK_MAX_AVG_POLICY_KL &&
+      avg(sumOwnershipError) <= STARTUP_CHECK_MAX_AVG_OWNERSHIP_ERROR;
+  }
+  string toString() const {
+    string s = Global::strprintf(
+      "over %d evaluations, average winrate difference %.4f (limit %.2f), average policy KL divergence %.4f "
+      "(limit %.2f), average ownership difference %.4f (limit %.2f)",
+      numEvals,
+      avg(sumWinrateError), STARTUP_CHECK_MAX_AVG_WINRATE_ERROR,
+      avg(sumPolicyKL), STARTUP_CHECK_MAX_AVG_POLICY_KL,
+      avg(sumOwnershipError), STARTUP_CHECK_MAX_AVG_OWNERSHIP_ERROR);
+    if(numNonFinite > 0)
+      s += Global::strprintf(", and %d evaluations with NaN or infinite values", numNonFinite);
+    return s;
+  }
+};
+
+static vector<StartupCheckCase> makeStartupCheckCases(const ModelDesc& desc, int nnXLen, int nnYLen) {
+  const int inputsVersion = NNModelVersion::getInputsVersion(desc.modelVersion);
+  const int area = nnXLen * nnYLen;
+  Rand rand("onnxStartupCheck");
+  // Numbers of moves as fractions of the board area, so that every board size gets a similar range
+  // from nearly empty to fairly full.
+  const double moveFractions[] = {0.03, 0.1, 0.2, 0.3};
+
+  vector<StartupCheckCase> cases;
+  for(double moveFraction : moveFractions) {
+    Board board(nnXLen, nnYLen);
+    Player pla = P_BLACK;
+    BoardHistory hist(board, pla, Rules::getTrompTaylorish(), 0, BoardHistoryModes());
+    const int numMoves = (int)(moveFraction * area);
+    for(int i = 0; i < numMoves; i++) {
+      for(int attempt = 0; attempt < 20; attempt++) {
+        Loc loc = Location::getLoc((int)rand.nextUInt(nnXLen), (int)rand.nextUInt(nnYLen), nnXLen);
+        if(hist.isLegal(board, loc, pla)) {
+          hist.makeBoardMoveAssumeLegal(board, loc, pla, NULL);
+          pla = getOpp(pla);
+          break;
+        }
+      }
+    }
+
+    StartupCheckCase c;
+    c.input = std::make_unique<NNResultBuf>();
+    NNResultBuf& buf = *c.input;
+    buf.rowSpatialBuf.resize((size_t)NNModelVersion::getNumSpatialFeatures(desc.modelVersion) * area);
+    buf.rowGlobalBuf.resize(NNModelVersion::getNumGlobalFeatures(desc.modelVersion));
+    NNInputs::fillRow(
+      inputsVersion, board, hist, pla, MiscNNInputParams(), nnXLen, nnYLen, false,
+      buf.rowSpatialBuf.data(), buf.rowGlobalBuf.data());
+    if(desc.numInputMetaChannels > 0) {
+      SGFMetadata sgfMeta = SGFMetadata::makeDummyWarmupProfile();
+      buf.rowMetaBuf.resize(desc.numInputMetaChannels);
+      SGFMetadata::fillMetadataRow(&sgfMeta, buf.rowMetaBuf.data(), pla, area);
+      buf.hasRowMeta = true;
+    }
+    buf.symmetry = 0;
+    buf.policyOptimism = 0.0;
+
+    for(int y = 0; y < nnYLen; y++) {
+      for(int x = 0; x < nnXLen; x++) {
+        Loc loc = Location::getLoc(x, y, nnXLen);
+        if(hist.isLegal(board, loc, pla))
+          c.legalPolicyIdxs.push_back(NNPos::locToPos(loc, nnXLen, nnXLen, nnYLen));
+      }
+    }
+    c.legalPolicyIdxs.push_back(NNPos::getPassPos(nnXLen, nnYLen));
+    cases.push_back(std::move(c));
+  }
+  return cases;
+}
+
+struct InputBuffersDeleter {
+  void operator()(InputBuffers* buffers) const { NeuralNet::freeInputBuffers(buffers); }
+};
+
+// Evaluate the cases as one batch on the handle.
+static vector<StartupCheckOutput> evalStartupCheckCases(
+  ComputeHandle* handle,
+  InputBuffers* inputBuffers,
+  const LoadedModel& loadedModel,
+  const vector<StartupCheckCase*>& cases
+) {
+  const int nnXLen = handle->ctx->nnXLen;
+  const int nnYLen = handle->ctx->nnYLen;
+  const int area = nnXLen * nnYLen;
+  // NNEvaluator scales every raw output by this before decoding it, see the scale8 workaround.
+  const double scale = loadedModel.modelDesc.postProcessParams.outputScaleMultiplier;
+
+  vector<NNResultBuf*> inputBufs;
+  vector<std::unique_ptr<NNOutput>> ownedOutputs;
+  vector<NNOutput*> outputs;
+  for(StartupCheckCase* c : cases) {
+    inputBufs.push_back(c->input.get());
+    ownedOutputs.push_back(std::make_unique<NNOutput>());
+    NNOutput* output = ownedOutputs.back().get();
+    output->nnXLen = nnXLen;
+    output->nnYLen = nnYLen;
+    output->whiteOwnerMap = new float[area];
+    outputs.push_back(output);
+  }
+  NeuralNet::getOutput(handle, inputBuffers, (int)cases.size(), inputBufs.data(), outputs);
+
+  vector<StartupCheckOutput> results(cases.size());
+  for(size_t row = 0; row < cases.size(); row++) {
+    const NNOutput& output = *outputs[row];
+    StartupCheckOutput& result = results[row];
+    // A raw output scaled as NNEvaluator does, noting any NaN or infinity.
+    auto scaled = [&](double x) {
+      if(!std::isfinite(x))
+        result.allFinite = false;
+      return x * scale;
+    };
+    // The score outputs are not compared, only checked for NaN and infinity.
+    for(double x : {
+          output.whiteScoreMean, output.whiteScoreMeanSq, output.whiteLead, output.varTimeLeft,
+          output.shorttermWinlossError, output.shorttermScoreError})
+      scaled(x);
+
+    const double valueLogits[3] = {
+      scaled(output.whiteWinProb), scaled(output.whiteLossProb), scaled(output.whiteNoResultProb)};
+    const double maxValueLogit = std::max(valueLogits[0], std::max(valueLogits[1], valueLogits[2]));
+    double valueProbs[3];
+    for(int i = 0; i < 3; i++)
+      valueProbs[i] = std::exp(valueLogits[i] - maxValueLogit);
+    result.winMinusLoss = (valueProbs[0] - valueProbs[1]) / (valueProbs[0] + valueProbs[1] + valueProbs[2]);
+
+    const vector<int>& legalPolicyIdxs = cases[row]->legalPolicyIdxs;
+    result.policy.resize(legalPolicyIdxs.size());
+    double maxPolicyLogit = -1e30;
+    for(size_t i = 0; i < legalPolicyIdxs.size(); i++) {
+      result.policy[i] = scaled(output.policyProbs[legalPolicyIdxs[i]]);
+      maxPolicyLogit = std::max(maxPolicyLogit, result.policy[i]);
+    }
+    double policySum = 0.0;
+    for(double& p : result.policy) {
+      p = std::exp(p - maxPolicyLogit);
+      policySum += p;
+    }
+    for(double& p : result.policy)
+      p /= policySum;
+
+    result.ownership.resize(area);
+    for(int i = 0; i < area; i++)
+      result.ownership[i] = std::tanh(scaled(output.whiteOwnerMap[i]));
+  }
+  return results;
+}
+
+// Compute ctx->startupCheckCases and their reference outputs on the CPU provider. Must be called
+// with ctx->startupCheckMutex held. If this fails, it leaves the cases empty, which skips the check.
+static void computeStartupCheckReference(
+  ComputeContext* ctx,
+  const LoadedModel& loadedModel,
+  Logger* logger,
+  bool requireExactNNLen,
+  bool transformerNHWC
+) {
+  ctx->startupCheckCasesComputed = true;
+  ClockTimer timer;
+  try {
+    vector<StartupCheckCase> cases = makeStartupCheckCases(loadedModel.modelDesc, ctx->nnXLen, ctx->nnYLen);
+    vector<StartupCheckCase*> casePtrs;
+    for(StartupCheckCase& c : cases)
+      casePtrs.push_back(&c);
+    // No logger, since the handle's messages about its provider and graph would read as if they
+    // described the handles that serve queries.
+    ComputeHandle reference(ctx, loadedModel, NULL, -1, -1, requireExactNNLen, transformerNHWC, true);
+    std::unique_ptr<InputBuffers, InputBuffersDeleter> inputBuffers(
+      NeuralNet::createInputBuffers(&loadedModel, (int)cases.size(), ctx->nnXLen, ctx->nnYLen));
+    vector<StartupCheckOutput> outputs = evalStartupCheckCases(&reference, inputBuffers.get(), loadedModel, casePtrs);
+    for(size_t i = 0; i < cases.size(); i++) {
+      if(!outputs[i].allFinite)
+        throw StringError("the neural net gave NaN or infinite values on the CPU");
+      cases[i].reference = std::move(outputs[i]);
+    }
+    ctx->startupCheckCases = std::move(cases);
+  }
+  catch(const std::exception& e) {
+    logAndShow(
+      logger,
+      string("ONNX backend: WARNING - skipping the startup check (onnxStartupCheck), since computing its "
+             "reference results on the CPU failed: ") + e.what());
+    return;
+  }
+  if(logger != NULL)
+    logger->write(Global::strprintf(
+      "ONNX backend: computed reference results on the CPU for the startup check in %.1f seconds",
+      timer.getSeconds()));
+}
+
+static StartupCheckErrors runStartupCheck(
+  ComputeHandle* handle,
+  const LoadedModel& loadedModel,
+  int maxBatchSize,
+  vector<StartupCheckCase>& cases
+) {
+  // Use the same input buffer size as NNEvaluator, since a handle that pads batches pads them to it.
+  std::unique_ptr<InputBuffers, InputBuffersDeleter> inputBuffers(
+    NeuralNet::createInputBuffers(&loadedModel, maxBatchSize, handle->ctx->nnXLen, handle->ctx->nnYLen));
+  StartupCheckErrors errors;
+  auto evalAndCompare = [&](const vector<StartupCheckCase*>& batch) {
+    vector<StartupCheckOutput> outputs = evalStartupCheckCases(handle, inputBuffers.get(), loadedModel, batch);
+    for(size_t i = 0; i < batch.size(); i++)
+      errors.add(batch[i]->reference, outputs[i]);
+  };
+
+  for(StartupCheckCase& c : cases)
+    evalAndCompare({&c});
+  evalAndCompare({&cases[0]});
+  // Reverse the order, so that each case also runs in a different batch row than before.
+  vector<StartupCheckCase*> batch;
+  for(int i = (int)cases.size() - 1; i >= 0; i--) {
+    batch.push_back(&cases[i]);
+    if((int)batch.size() == maxBatchSize || i == 0) {
+      evalAndCompare(batch);
+      batch.clear();
+    }
+  }
+  return errors;
+}
+
+//--------------------------------------------------------------
+
 ComputeHandle* NeuralNet::createComputeHandle(
   ComputeContext* context,
   const LoadedModel* loadedModel,
@@ -866,7 +1189,65 @@ ComputeHandle* NeuralNet::createComputeHandle(
                   ": provider=" + threadProvider + " deviceIdx=" + deviceInfo);
   }
 
-  return new ComputeHandle(context, *loadedModel, logger, gpuIdxForThisThread, serverThreadIdx, requireExactNNLen);
+  // Build the handle and run the startup check on it, see "Startup check" above.
+  const string threadLabel = "ONNX backend thread " + Global::intToString(serverThreadIdx);
+  const string threadProvider = getThreadProvider(context, serverThreadIdx);
+  const bool runCheck = context->startupCheck && threadProvider != "cpu";
+  bool transformerNHWC;
+  {
+    std::lock_guard<std::mutex> lock(context->startupCheckMutex);
+    transformerNHWC = context->transformerNHWC && !context->nhwcFailedStartupCheck;
+    if(runCheck && !context->startupCheckCasesComputed)
+      computeStartupCheckReference(context, *loadedModel, logger, requireExactNNLen, transformerNHWC);
+  }
+  auto makeHandle = [&](bool nhwc) {
+    return std::unique_ptr<ComputeHandle>(new ComputeHandle(
+      context, *loadedModel, logger, gpuIdxForThisThread, serverThreadIdx, requireExactNNLen, nhwc, false));
+  };
+  std::unique_ptr<ComputeHandle> handle = makeHandle(transformerNHWC);
+  if(!runCheck || context->startupCheckCases.empty())
+    return handle.release();
+
+  StartupCheckErrors errors = runStartupCheck(handle.get(), *loadedModel, maxBatchSize, context->startupCheckCases);
+  if(errors.passed()) {
+    if(logger != NULL)
+      logger->write(threadLabel + ": startup check passed, compared to the CPU " + errors.toString());
+    return handle.release();
+  }
+
+  // The layout of a graph from a .onnx file is fixed, and nets without transformer blocks ignore it.
+  const bool nhwcCouldBeTheCause =
+    transformerNHWC && loadedModel->modelDesc.hasAnyTransformerBlocks() && !loadedModel->isExternalOnnx;
+  if(nhwcCouldBeTheCause && !context->transformerNHWCWasSet) {
+    logAndShow(
+      logger,
+      threadLabel + ": WARNING - the neural net gives wrong results on this device with onnxTransformerNHWC = true, "
+      "the default. Compared to the CPU, " + errors.toString() + ". Retrying with onnxTransformerNHWC = false.");
+    {
+      std::lock_guard<std::mutex> lock(context->startupCheckMutex);
+      context->nhwcFailedStartupCheck = true;
+    }
+    handle.reset();
+    handle = makeHandle(false);
+    errors = runStartupCheck(handle.get(), *loadedModel, maxBatchSize, context->startupCheckCases);
+    if(errors.passed()) {
+      logAndShow(
+        logger,
+        threadLabel + ": the neural net gives correct results with onnxTransformerNHWC = false, so KataGo will use "
+        "that. Set onnxTransformerNHWC = false in the config to skip the first attempt at startup.");
+      return handle.release();
+    }
+  }
+
+  string deviceDescription = "onnxProvider = " + threadProvider;
+  if(threadProvider == "openvino")
+    deviceDescription += " on device " + getThreadDeviceType(context, serverThreadIdx);
+  throw StringError(
+    threadLabel + ": the neural net gives wrong results with " + deviceDescription + ". Compared to the CPU, " +
+    errors.toString() + ". This is most likely a bug in the execution provider or the GPU driver. Updating the "
+    "GPU driver, or using a different onnxProvider or KataGo backend, may help." +
+    (nhwcCouldBeTheCause && context->transformerNHWCWasSet ? " For this net, onnxTransformerNHWC = false may also help." : "") +
+    " If you are sure that the results are fine, set onnxStartupCheck = false to skip this check.");
 }
 
 void NeuralNet::freeComputeHandle(ComputeHandle* computeHandle) {
