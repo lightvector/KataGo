@@ -155,7 +155,9 @@ static void logConfigDifferencesFromBookCfg(ConfigParser& cfg, const string& boo
 
 // Book re-evaluation chunk files start with a header line "# bookreeval key=value ...". These are the keys that
 // identify the run a chunk belongs to; all chunks of a run must agree on them.
-static const std::vector<string> REEVAL_RUN_KEYS = {"chunksize", "numnodes", "model", "humanmodel", "maxvisitsforleaves", "maxvisits"};
+static const std::vector<string> REEVAL_RUN_KEYS = {
+  "chunksize", "numnodes", "model", "humanmodel", "maxvisitsforleaves", "maxvisits", "numsearchthreads", "priornumsearchthreads"
+};
 
 static std::map<string,string> parseReevalHeader(const string& line) {
   std::map<string,string> ret;
@@ -169,8 +171,9 @@ static std::map<string,string> parseReevalHeader(const string& line) {
   return ret;
 }
 
-// Reads a chunk file and checks its header and footer. Returns an empty string if it is complete, otherwise a
-// description of the problem. On success, fills header and the node lines.
+// Reads a chunk file and checks that it is complete. Returns an empty string if it is, otherwise a description of
+// the problem. On success, fills header and the node lines. A complete chunk may still lack some of
+// REEVAL_RUN_KEYS if it was written by an older version, see checkReevalRunKeysPresent.
 static string readReevalChunkFile(const string& file, std::map<string,string>& header, std::vector<string>& nodeLines) {
   std::vector<string> lines = FileUtils::readFileLines(file, '\n');
   while(lines.size() > 0 && Global::trim(lines.back()) == "")
@@ -181,9 +184,6 @@ static string readReevalChunkFile(const string& file, std::map<string,string>& h
   for(const char* key: {"chunk", "begin", "end"})
     if(header.count(key) == 0)
       return "header lacks " + string(key);
-  for(const string& key: REEVAL_RUN_KEYS)
-    if(header.count(key) == 0)
-      return "header lacks " + key;
   if(!Global::isPrefix(lines.back(), "# end "))
     return "missing footer";
   int64_t count;
@@ -194,6 +194,18 @@ static string readReevalChunkFile(const string& file, std::map<string,string>& h
     return "header node range does not match the number of node lines";
   nodeLines.assign(lines.begin()+1, lines.end()-1);
   return "";
+}
+
+// A complete chunk without one of REEVAL_RUN_KEYS was written by a different version of genbook. It is an error
+// rather than something to redo, since its results may still be valid and worth keeping.
+static void checkReevalRunKeysPresent(const string& file, const std::map<string,string>& header) {
+  for(const string& key: REEVAL_RUN_KEYS) {
+    if(header.count(key) == 0)
+      throw StringError(
+        file + " has no " + key + " in its header, so it was written by a different version of genbook; "
+        "add the value it was made with to the header, or use a different directory"
+      );
+  }
 }
 
 static void optimizeSymmetriesInplace(std::vector<SymBookNode>& nodes, Rand* rand, Logger& logger) {
@@ -529,7 +541,8 @@ int MainCmds::genbook(const vector<string>& args) {
   int64_t reevalChunkSize;
   int64_t reevalChunkStart;
   int64_t reevalChunkEnd;
-  bool anyReevalChunkArgSet;
+  int reevalPriorNumSearchThreads;
+  bool anyReevalSubOptionSet;
 
   try {
     KataGoCommandLine cmd("Generate opening book");
@@ -555,15 +568,24 @@ int MainCmds::genbook(const vector<string>& args) {
     TCLAP::ValueArg<string> reevalOutDirArg(
       "","reeval-out-dir",
       "Instead of expanding the book, redo with the given model the search of every existing node over the moves not "
-      "in the book, the same search that genbook runs when it updates a node (with at least as many visits as the "
-      "node already has, up to maxVisits), and the raw policy of each book move. Results are written in chunks to "
+      "in the book, the same search that genbook runs when it updates a node (maxVisitsForLeaves visits, or for a leaf "
+      "whose values came from a larger search at its parent, as many visits as it has, up to maxVisits; see "
+      "-reeval-prior-num-search-threads), and the raw policy of each book move. Results are written in chunks to "
       "this directory, and an interrupted run resumes by skipping completed chunks. The book file is not modified. "
-      "Apply the results with the mergebookreeval command. Requires -num-iters 0.",
+      "Apply the results with the mergebookreeval command. Requires -num-iters 0 and -reeval-prior-num-search-threads.",
       false,string(),"DIR"
     );
     TCLAP::ValueArg<int64_t> reevalChunkSizeArg("","reeval-chunk-size","Number of nodes per chunk for -reeval-out-dir (default 10000)",false,10000,"N");
     TCLAP::ValueArg<int64_t> reevalChunkStartArg("","reeval-chunk-start","First chunk index to process for -reeval-out-dir (default 0)",false,0,"N");
     TCLAP::ValueArg<int64_t> reevalChunkEndArg("","reeval-chunk-end","One past the last chunk index to process for -reeval-out-dir (default: all chunks)",false,-1,"N");
+    TCLAP::ValueArg<int> reevalPriorNumSearchThreadsArg(
+      "","reeval-prior-num-search-threads",
+      "Required with -reeval-out-dir: numSearchThreads of the searches that produced the book's stored values. A search "
+      "stopped at a visit limit ends with up to this many minus 1 extra visits from the other threads, so that many are "
+      "subtracted from a leaf's stored visits when setting its visit limit. Then only leaves whose values came from a "
+      "larger search at their parent get more than maxVisitsForLeaves.",
+      false,0,"N"
+    );
     cmd.add(htmlDirArg);
     cmd.add(bookFileArg);
     cmd.add(traceBookFileArg);
@@ -582,6 +604,7 @@ int MainCmds::genbook(const vector<string>& args) {
     cmd.add(reevalChunkSizeArg);
     cmd.add(reevalChunkStartArg);
     cmd.add(reevalChunkEndArg);
+    cmd.add(reevalPriorNumSearchThreadsArg);
 
     cmd.parseArgs(args);
 
@@ -607,7 +630,9 @@ int MainCmds::genbook(const vector<string>& args) {
     reevalChunkSize = reevalChunkSizeArg.getValue();
     reevalChunkStart = reevalChunkStartArg.getValue();
     reevalChunkEnd = reevalChunkEndArg.getValue();
-    anyReevalChunkArgSet = reevalChunkSizeArg.isSet() || reevalChunkStartArg.isSet() || reevalChunkEndArg.isSet();
+    reevalPriorNumSearchThreads = reevalPriorNumSearchThreadsArg.getValue();
+    anyReevalSubOptionSet =
+      reevalChunkSizeArg.isSet() || reevalChunkStartArg.isSet() || reevalChunkEndArg.isSet() || reevalPriorNumSearchThreadsArg.isSet();
   }
   catch (TCLAP::ArgException &e) {
     cerr << "Error: " << e.error() << " for argument " << e.argId() << endl;
@@ -621,8 +646,8 @@ int MainCmds::genbook(const vector<string>& args) {
     cerr << "Error: -save-every must be at least 1 when -num-iters is greater than 0" << endl;
     return 1;
   }
-  if(reevalOutDir == "" && anyReevalChunkArgSet) {
-    cerr << "Error: -reeval-chunk-size, -reeval-chunk-start and -reeval-chunk-end require -reeval-out-dir" << endl;
+  if(reevalOutDir == "" && anyReevalSubOptionSet) {
+    cerr << "Error: -reeval-chunk-size, -reeval-chunk-start, -reeval-chunk-end and -reeval-prior-num-search-threads require -reeval-out-dir" << endl;
     return 1;
   }
   if(reevalOutDir != "") {
@@ -640,6 +665,10 @@ int MainCmds::genbook(const vector<string>& args) {
     }
     if(reevalChunkSize < 1 || reevalChunkStart < 0) {
       cerr << "Error: -reeval-chunk-size must be positive and -reeval-chunk-start nonnegative" << endl;
+      return 1;
+    }
+    if(reevalPriorNumSearchThreads < 1) {
+      cerr << "Error: -reeval-out-dir requires -reeval-prior-num-search-threads, at least 1" << endl;
       return 1;
     }
   }
@@ -1646,6 +1675,8 @@ int MainCmds::genbook(const vector<string>& args) {
       {"humanmodel", humanEval != NULL ? humanEval->getInternalModelName() : "none"},
       {"maxvisitsforleaves", Global::int64ToString(maxVisitsForLeaves)},
       {"maxvisits", Global::int64ToString(params.maxVisits)},
+      {"numsearchthreads", Global::intToString(params.numThreads)},
+      {"priornumsearchthreads", Global::intToString(reevalPriorNumSearchThreads)},
     };
     testAssert(runIdentity.size() == REEVAL_RUN_KEYS.size());
 
@@ -1677,6 +1708,7 @@ int MainCmds::genbook(const vector<string>& args) {
         std::vector<string> nodeLines;
         string problem = readReevalChunkFile(chunkFile, header, nodeLines);
         if(problem == "") {
+          checkReevalRunKeysPresent(chunkFile, header);
           for(const string& key: REEVAL_RUN_KEYS) {
             if(header[key] != runIdentity[key])
               throw StringError(
@@ -1712,13 +1744,18 @@ int MainCmds::genbook(const vector<string>& args) {
             if(node.isNull())
               throw StringError("Node " + nodeOrder[idx].toString() + " not found in the book");
 
-            // A leaf whose own values came from a deeper search inside its parent's search, as genbook does when it
-            // adds a child with enough visits, gets that many visits here (still capped by maxVisits).
+            // A leaf whose own values came from the subtree of a larger search at its parent, as genbook does when it
+            // adds a child with enough visits, gets that many visits here (still capped by maxVisits), but in an
+            // ordinary search of its own like every other node. Stored visit counts include the playouts that other
+            // search threads finished after the visit limit was reached, so subtract up to that many and never go
+            // below maxVisitsForLeaves.
             int64_t maxVisitsCap = maxVisitsForLeaves;
             {
               std::lock_guard<std::mutex> lock(bookMutex);
-              if(node.numUniqueMovesInBook() == 0 && node.thisValuesNotInBook().visits > (double)maxVisitsForLeaves)
-                maxVisitsCap = (int64_t)std::ceil(node.thisValuesNotInBook().visits);
+              if(node.numUniqueMovesInBook() == 0) {
+                const int64_t storedVisits = (int64_t)std::ceil(node.thisValuesNotInBook().visits);
+                maxVisitsCap = std::max(maxVisitsForLeaves, storedVisits - (reevalPriorNumSearchThreads - 1));
+              }
             }
 
             // The same update that genbook applies to a node after expanding it.
@@ -3191,6 +3228,7 @@ int MainCmds::mergebookreeval(const vector<string>& args) {
     string problem = readReevalChunkFile(chunkFile, header, nodeLines);
     if(problem != "")
       throw IOError("Chunk file " + chunkFile + " is incomplete or damaged: " + problem);
+    checkReevalRunKeysPresent(chunkFile, header);
     // All chunks must come from the same re-evaluation run of this book.
     if(runIdentity.size() == 0) {
       for(const string& key: REEVAL_RUN_KEYS)
@@ -3199,7 +3237,8 @@ int MainCmds::mergebookreeval(const vector<string>& args) {
         throw IOError(chunkFile + " was made from a book with " + runIdentity["numnodes"] + " nodes, but this book has " + Global::uint64ToString(book->size()));
       logger.write(
         "Chunks are from model " + runIdentity["model"] + ", human model " + runIdentity["humanmodel"] + ", maxVisitsForLeaves " +
-        runIdentity["maxvisitsforleaves"] + ", maxVisits " + runIdentity["maxvisits"] + ", chunk size " + runIdentity["chunksize"]
+        runIdentity["maxvisitsforleaves"] + ", maxVisits " + runIdentity["maxvisits"] + ", numSearchThreads " +
+        runIdentity["numsearchthreads"] + " (prior " + runIdentity["priornumsearchthreads"] + "), chunk size " + runIdentity["chunksize"]
       );
     }
     for(const string& key: REEVAL_RUN_KEYS) {
