@@ -317,6 +317,35 @@ doubles = -1.0e50, 0.0, 1.0e50
     testAssert(doubles[1] == 0.0);
     testAssert(doubles[2] == 1.0e50);
   }
+  // Setup::computeFixedShapeMaxBatchSize
+  {
+#ifdef USE_ONNX_BACKEND
+    const int minB = 2;
+#else
+    const int minB = 1;
+#endif
+    // Default threadsPerDevice = 1 (2-arg call: ceil(perDevice / 2))
+    testAssert(Setup::computeFixedShapeMaxBatchSize(0, 1) == minB);
+    testAssert(Setup::computeFixedShapeMaxBatchSize(1, 1) == minB);
+    testAssert(Setup::computeFixedShapeMaxBatchSize(2, 1) == minB);
+    testAssert(Setup::computeFixedShapeMaxBatchSize(3, 1) == 2);
+    testAssert(Setup::computeFixedShapeMaxBatchSize(48, 1) == 24);
+    testAssert(Setup::computeFixedShapeMaxBatchSize(64, 1) == 32);
+    testAssert(Setup::computeFixedShapeMaxBatchSize(65, 1) == 33);
+    testAssert(Setup::computeFixedShapeMaxBatchSize(64, 2) == 16);
+    // Multiple server threads per device: ceil(perDevice / (threadsPerDevice + 1))
+    testAssert(Setup::computeFixedShapeMaxBatchSize(96, 1, 2) == 32);
+    testAssert(Setup::computeFixedShapeMaxBatchSize(72, 1, 2) == 24);
+    testAssert(Setup::computeFixedShapeMaxBatchSize(64, 1, 2) == 22);
+    testAssert(Setup::computeFixedShapeMaxBatchSize(4, 1, 2) == 2);
+    testAssert(Setup::computeFixedShapeMaxBatchSize(1, 1, 2) == minB);
+    testAssert(Setup::computeFixedShapeMaxBatchSize(13, 2, 2) == 3);
+    testAssert(Setup::computeFixedShapeMaxBatchSize(192, 2, 2) == 32);
+    testAssert(Setup::computeFixedShapeMaxBatchSize(128, 1, 3) == 32);
+    // Defensive clamping for non-positive device/thread counts
+    testAssert(Setup::computeFixedShapeMaxBatchSize(32, 0, 0) == 16);
+    testAssert(Setup::computeFixedShapeMaxBatchSize(0, 0, 2) == minB);
+  }
 }
 
 void Tests::runConfigTests(const vector<string>& args) {
