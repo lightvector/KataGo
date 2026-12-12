@@ -71,22 +71,22 @@ taxRules = NONE
 : MODELB
 : NN rows: 0
 : NN batches: 0
-: NN avg batch size: -nan
+: NN avg batch size: 0
 : GPU -1 finishing, processed 0 rows 0 batches
 : MODELA
 : NN rows: 0
 : NN batches: 0
-: NN avg batch size: -nan
+: NN avg batch size: 0
 : GPU -1 finishing, processed 0 rows 0 batches
 : MODELC
 : NN rows: 0
 : NN batches: 0
-: NN avg batch size: -nan
+: NN avg batch size: 0
 : GPU -1 finishing, processed 0 rows 0 batches
 : MODELE
 : NN rows: 0
 : NN batches: 0
-: NN avg batch size: -nan
+: NN avg batch size: 0
 : GPU -1 finishing, processed 0 rows 0 batches
 : All cleaned up, quitting
 : Running with following config:
@@ -162,22 +162,22 @@ taxRules = NONE
 : MODELB
 : NN rows: 0
 : NN batches: 0
-: NN avg batch size: -nan
+: NN avg batch size: 0
 : GPU -1 finishing, processed 0 rows 0 batches
 : MODELA
 : NN rows: 0
 : NN batches: 0
-: NN avg batch size: -nan
+: NN avg batch size: 0
 : GPU -1 finishing, processed 0 rows 0 batches
 : MODELC
 : NN rows: 0
 : NN batches: 0
-: NN avg batch size: -nan
+: NN avg batch size: 0
 : GPU -1 finishing, processed 0 rows 0 batches
 : MODELE
 : NN rows: 0
 : NN batches: 0
-: NN avg batch size: -nan
+: NN avg batch size: 0
 : GPU -1 finishing, processed 0 rows 0 batches
 : All cleaned up, quitting
 tests/results/matchsgfs/games.sgfs

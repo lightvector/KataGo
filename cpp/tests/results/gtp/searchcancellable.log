@@ -80,7 +80,7 @@ Root visits: 500
 New playouts: 0
 NN rows: 0
 NN batches: 0
-NN avg batch size: -nan
+NN avg batch size: 0
 PV: E5 E3 C4 D7 F7 C6 F3 F2 G3 E4 F5 D5 D2 E2 D4 D3 C3 C2 B2 D1 B1 B5 C1 C5 B3
 Tree:
 : T -79.66c W -78.62c S  -1.23c ( -1.9 L  -0.8) N     500  --  E5 E3 C4 D7 F7 C6 F3

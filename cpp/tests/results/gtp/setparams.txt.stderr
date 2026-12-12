@@ -33,7 +33,7 @@ Root visits: 100
 New playouts: 100
 NN rows: 0
 NN batches: 0
-NN avg batch size: -nan
+NN avg batch size: 0
 PlayoutDoublingAdvantage: 1
 PV: D3 C16 Q17 E16 Q15 Q5
 Tree:

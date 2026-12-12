@@ -56,6 +56,6 @@ trtUseFP16 = false
 : tests/models/g170-b6c96-s175395328-d26788732.bin.gz
 : NN rows: 0
 : NN batches: 0
-: NN avg batch size: -nan
+: NN avg batch size: 0
 : GPU -1 finishing, processed 0 rows 0 batches
 : All cleaned up, quitting

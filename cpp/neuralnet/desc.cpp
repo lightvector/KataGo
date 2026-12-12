@@ -2753,7 +2753,7 @@ int ModelDesc::maxChannelsPerPosition(bool fusedProjections) const {
   });
   iterTransformerBlocksRecursive(
     trunk.blocks,
-    [&c,fusedProjections](const TransformerAttentionDesc* desc) {
+    [&c,fusedProjections](const TransformerAttentionDesc* desc) noexcept {
       if(fusedProjections)
         c = std::max(c, desc->qProj.outChannels + desc->kProj.outChannels + desc->vProj.outChannels);
       c = std::max(c, desc->qProj.outChannels);
@@ -2762,7 +2762,7 @@ int ModelDesc::maxChannelsPerPosition(bool fusedProjections) const {
       c = std::max(c, desc->outProj.inChannels);
       c = std::max(c, desc->numHeads * std::max(desc->qHeadDim, desc->vHeadDim));
     },
-    [&c,fusedProjections](const TransformerFFNDesc* desc) {
+    [&c,fusedProjections](const TransformerFFNDesc* desc) noexcept {
       c = std::max(c, desc->numChannels);
       c = std::max(c, desc->ffnChannels);
       if(fusedProjections && desc->useSwiGLU)
@@ -2776,8 +2776,8 @@ int ModelDesc::maxAttentionHeads() const {
   int h = 0;
   iterTransformerBlocksRecursive(
     trunk.blocks,
-    [&h](const TransformerAttentionDesc* desc) { h = std::max(h, desc->numHeads); },
-    [](const TransformerFFNDesc*) {}
+    [&h](const TransformerAttentionDesc* desc) noexcept { h = std::max(h, desc->numHeads); },
+    [](const TransformerFFNDesc*) noexcept {}
   );
   return h;
 }

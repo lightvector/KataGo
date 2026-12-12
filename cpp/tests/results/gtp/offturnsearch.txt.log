@@ -216,7 +216,7 @@ Root visits: 100
 New playouts: 100
 NN rows: 0
 NN batches: 0
-NN avg batch size: -nan
+NN avg batch size: 0
 PV: C6 D6 C7 C5 B5 C4 B4
 Tree:
 : T  98.13c W  93.36c S   4.99c (+12.3 L +10.3) N     100  --  C6 D6 C7 C5 B5 C4 B4
@@ -251,7 +251,7 @@ Root visits: 100
 New playouts: 0
 NN rows: 0
 NN batches: 0
-NN avg batch size: -nan
+NN avg batch size: 0
 PV: C6 D6 C7 C5 B5 C4 B4
 Tree:
 : T  99.25c W  93.36c S   6.18c (+12.3 L +10.3) N     100  --  C6 D6 C7 C5 B5 C4 B4

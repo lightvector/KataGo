@@ -191,7 +191,7 @@ Root visits: 100
 New playouts: 100
 NN rows: 0
 NN batches: 0
-NN avg batch size: -nan
+NN avg batch size: 0
 PV: Q17 D3 C16 Q5
 Tree:
 : T   0.10c W   0.04c S   0.07c ( -0.2 L  -0.2) N     100  --  Q17 D3 C16 Q5
@@ -351,7 +351,7 @@ Root visits: 100
 New playouts: 100
 NN rows: 0
 NN batches: 0
-NN avg batch size: -nan
+NN avg batch size: 0
 PlayoutDoublingAdvantage: 1
 PV: D3 C16 Q17 E16 Q15 Q5
 Tree:
@@ -399,7 +399,7 @@ Root visits: 100
 New playouts: 100
 NN rows: 0
 NN batches: 0
-NN avg batch size: -nan
+NN avg batch size: 0
 PlayoutDoublingAdvantage: 1
 PV: D3 C16 Q17 E16 Q15 Q5
 Tree:

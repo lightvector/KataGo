@@ -252,7 +252,7 @@ Root visits: 100
 New playouts: 100
 NN rows: 0
 NN batches: 0
-NN avg batch size: -nan
+NN avg batch size: 0
 PV: D1 B1 pass A5 F5 pass pass pass
 Tree:
 : T -107.28c W -99.93c S  -7.48c ( -3.5 L  -3.4) N     100  --  D1 B1 pass A5 F5 pass pass

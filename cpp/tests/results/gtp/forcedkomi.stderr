@@ -119,7 +119,7 @@ Root visits: 100
 New playouts: 100
 NN rows: 0
 NN batches: 0
-NN avg batch size: -nan
+NN avg batch size: 0
 PV: Q17 D3 C16 Q3 E16
 Tree:
 : T   4.67c W   4.33c S   0.47c ( +1.3 L  +1.3) N     100  --  Q17 D3 C16 Q3 E16
