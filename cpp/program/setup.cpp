@@ -374,7 +374,7 @@ Setup::LoadedNNEvaluators Setup::initializeNNEvaluators(
       // so no policy transform applies - not even CpuLocal's fixed size, since these tools exist
       // precisely to measure or exercise a specific batch size.
       nnMaxBatchSize = maxBatchSizeRequest.size;
-      if(nnMaxBatchSize <= 0 || nnMaxBatchSize > 65536)
+      if(nnMaxBatchSize <= 0 || nnMaxBatchSize > 65535)
         throw StringError("Invalid explicit max batch size: " + Global::intToString(nnMaxBatchSize));
     }
     else if(batchPolicy == NeuralNet::BatchPolicy::CpuLocal) {
@@ -386,7 +386,7 @@ Setup::LoadedNNEvaluators Setup::initializeNNEvaluators(
     else if(maxBatchSizeRequest.kind == MaxBatchSizeRequest::REQUIRE_FROM_CONFIG) {
       // No default to fall back on, so the config has to say. Callers using this always pass a
       // setupFor that does not force the request, so there is nothing to force here.
-      nnMaxBatchSize = cfg.getInt("nnMaxBatchSize", 1, 65536);
+      nnMaxBatchSize = cfg.getInt("nnMaxBatchSize", 1, 65535);
     }
     else {
       int derived;
@@ -406,11 +406,13 @@ Setup::LoadedNNEvaluators Setup::initializeNNEvaluators(
         // keep a floor.
         derived = std::max(8, ((expectedConcurrentEvals + 3) / 4) * 4);
       }
+      // Same cap as an explicit nnMaxBatchSize, which the backends' kernels require.
+      derived = std::min(derived, 65535);
 
       const bool forceRequest =
         setupFor == SETUP_FOR_BENCHMARK || setupFor == SETUP_FOR_BENCHMARKNN || setupFor == SETUP_FOR_DISTRIBUTED;
       nnMaxBatchSize =
-        (!forceRequest && cfg.contains("nnMaxBatchSize")) ? cfg.getInt("nnMaxBatchSize", 1, 65536) :
+        (!forceRequest && cfg.contains("nnMaxBatchSize")) ? cfg.getInt("nnMaxBatchSize", 1, 65535) :
         derived;
     }
 

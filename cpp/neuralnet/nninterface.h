@@ -29,8 +29,8 @@ struct InputBuffers;
 // A handle to the loaded neural network model.
 struct LoadedModel;
 
-// Generic interface to neural net inference.
-// There is a single CUDA backend.
+// Generic interface to neural net inference, implemented once by each backend (CUDA, ROCm, OpenCL,
+// Eigen, TensorRT, ONNX, Metal, and a dummy backend for builds without one).
 namespace NeuralNet {
   // Call globalInitialize() once upon program startup to construct the net.
   void globalInitialize();
@@ -86,6 +86,9 @@ namespace NeuralNet {
 
   // Context -------------------------------------------------------------------
 
+  // createComputeContext may modify the loaded model description: the ONNX backend applies its scale8
+  // rescaling here, which changes the post-processing output scale. So callers must read the model's
+  // post-processing parameters only after this returns.
   ComputeContext* createComputeContext(
     // The indices of all gpus that this context will be used for.
     // -1 as an entry indicates to select a default
@@ -122,6 +125,7 @@ namespace NeuralNet {
     int gpuIdxForThisThread,
     int serverThreadIdx
   );
+  // Must accept NULL and do nothing, which NNEvaluator relies on for evaluators without a neural net.
   void freeComputeHandle(ComputeHandle* computeHandle);
 
   bool isUsingFP16(const ComputeHandle* computeHandle);
@@ -178,6 +182,20 @@ namespace NeuralNet {
   // Result: mutably writes the results of the numBatchEltsFilled many parallel neural net evaluations
   // into the NNOutput structs.
   // All outputs are in logits - all final activation functions softmax, tanh, etc. are NOT applied.
+  //
+  // Contract that NNEvaluator relies on (see the Eigen backend's getOutput for a reference implementation):
+  // - numBatchEltsFilled can be any value from 1 to the handle's maxBatchSize. A backend that runs fixed
+  //   shapes pads internally.
+  // - The backend applies inputBufs[nIdx]->symmetry to the spatial input, and the inverse symmetry to the
+  //   policy and ownership outputs. Value and score outputs are not transformed.
+  // - For models whose policy head has optimistic policy channels, the backend mixes the plain and
+  //   optimistic policy logits (including pass) using inputBufs[nIdx]->policyOptimism.
+  // - Ownership is written only if the NNOutput's whiteOwnerMap is not NULL. The caller allocates it and
+  //   sets the NNOutput's nnXLen and nnYLen before the call.
+  // - The metadata input row is read only if the model has metadata input channels.
+  // - Every output field is filled as the model version defines it.
+  // - The input buffers belong to one server thread. getOutput may run concurrently on different compute
+  //   handles that share a ComputeContext and LoadedModel.
   void getOutput(
     ComputeHandle* computeHandle,
     InputBuffers* buffers,

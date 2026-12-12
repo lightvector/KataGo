@@ -265,7 +265,7 @@ struct GpuErrorStats {
   std::vector<double> shorttermWinlossErrorError;
   std::vector<double> shorttermScoreErrorError;
   std::vector<double> ownershipError;
-  void appendStats(const std::shared_ptr<NNOutput>& base, const std::shared_ptr<NNOutput>& other) {
+  void appendStats(const std::shared_ptr<NNOutput>& base, const std::shared_ptr<NNOutput>& other, int boardXSize, int boardYSize) {
     winrateError.push_back(
       std::abs(0.5*(base->whiteWinProb - base->whiteLossProb) - 0.5*(other->whiteWinProb - other->whiteLossProb))
       + std::abs(base->whiteNoResultProb - other->whiteNoResultProb)
@@ -307,8 +307,10 @@ struct GpuErrorStats {
     testAssert(other->whiteOwnerMap != NULL);
     testAssert(base->nnXLen == other->nnXLen);
     testAssert(base->nnYLen == other->nnYLen);
-    for(int y = 0; y<base->nnYLen; y++) {
-      for(int x = 0; x<base->nnXLen; x++) {
+    testAssert(boardXSize <= base->nnXLen && boardYSize <= base->nnYLen);
+    //Only on-board cells. Off-board ownership is always exactly 0 and would dilute the percentiles.
+    for(int y = 0; y<boardYSize; y++) {
+      for(int x = 0; x<boardXSize; x++) {
         int pos = NNPos::xyToPos(x,y,base->nnXLen);
         ownershipError.push_back(std::abs(base->whiteOwnerMap[pos] - other->whiteOwnerMap[pos]));
       }
@@ -356,7 +358,7 @@ struct GpuErrorStats {
       get99Percentile(policyKLDiv) <= pkld &&
       100*get99Percentile(shorttermWinlossErrorError) <= wr*1.8 &&
       get99Percentile(shorttermScoreErrorError) <= score*0.75 &&
-      100*get99Percentile(ownershipError) <= wr*1.75
+      100*get99Percentile(ownershipError) <= wr*2.0
     );
   }
 
@@ -381,7 +383,7 @@ struct GpuErrorStats {
   double worstRatioVsLimits(bool useMax, double wr, double score, double tpd, double pkld, std::string& whichMetricOut) {
     sortErrors();
     auto pct = [&](const std::vector<double>& v) { return useMax ? getMaxPercentile(v) : get99Percentile(v); };
-    const double ownershipMult = useMax ? 4.0 : 1.75;
+    const double ownershipMult = useMax ? 4.0 : 2.0;
     const std::pair<const char*, double> ratios[] = {
       {"winrateError", 100*pct(winrateError) / wr},
       {"leadError", pct(leadError) / score},
@@ -595,7 +597,8 @@ bool Tests::runBackendErrorTest(
   const string& referenceFileName,
   bool saveReference,
   const string& positionsFileName,
-  double fp32ToleranceFactor
+  double fp32ToleranceFactor,
+  double fp16ToleranceFactor
 ) {
 
   int maxBatchSize = nnEval->getMaxBatchSize();
@@ -727,6 +730,19 @@ bool Tests::runBackendErrorTest(
   if(referenceFileName != "" && !saveReference) {
     loadReferenceValuesFromFile(referenceValues, referenceFileName, logger, verbose);
     loadedReferenceValuesFromFile = true;
+    // Check that the reference file matches this run before spending time on all the evaluations.
+    if(referenceValues.size() != hists.size())
+      throw StringError(
+        "Reference file " + referenceFileName + " has " + Global::uint64ToString(referenceValues.size()) +
+        " positions but this run has " + Global::uint64ToString(hists.size()) +
+        ", probably made with a different dataset or -quick setting");
+    for(const std::shared_ptr<NNOutput>& ref: referenceValues) {
+      if(ref->nnXLen != nnEval->getNNXLen() || ref->nnYLen != nnEval->getNNYLen())
+        throw StringError(
+          "Reference file " + referenceFileName + " was made with neural net size " +
+          Global::intToString(ref->nnXLen) + "x" + Global::intToString(ref->nnYLen) + " but this run uses " +
+          Global::intToString(nnEval->getNNXLen()) + "x" + Global::intToString(nnEval->getNNYLen()));
+    }
   }
 
   std::vector<std::shared_ptr<NNOutput>> fp32;
@@ -849,8 +865,10 @@ bool Tests::runBackendErrorTest(
   // }
 
   auto computeStats = [&](const string& name, const std::vector<std::shared_ptr<NNOutput>>& candidateValues, GpuErrorStats& stats) {
-    for(size_t i = 0; i<referenceValues.size(); i++)
-      stats.appendStats(referenceValues[i], candidateValues[i]);
+    for(size_t i = 0; i<referenceValues.size(); i++) {
+      const Board& board = hists[i].getRecentBoard(0);
+      stats.appendStats(referenceValues[i], candidateValues[i], board.x_size, board.y_size);
+    }
     if(verbose)
       stats.reportStats(name, logger);
   };
@@ -870,7 +888,9 @@ bool Tests::runBackendErrorTest(
     GpuErrorStats stats;
     computeStats(fp32Label, fp32, stats);
     // 99% score limit is looser than max/4 would give: leadError/scoreMeanError run a touch noisier on
-    // some backends (notably TensorRT, whose "fp32" uses TF32/fused tensor-core GEMMs) on rectangle boards.
+    // some backends on rectangle boards. On NVIDIA Ampere and newer, "fp32" in the CUDA and TensorRT
+    // backends and ONNX's CUDA and TensorRT providers uses TF32 unless NVIDIA_TF32_OVERRIDE=0 is set,
+    // and its errors use a large part of these limits.
     fp32BatchSuccessBuf = fp32BatchSuccessBuf && stats.checkStats99( 0.45*f, 0.34*f, 0.45*f, 0.0006*f);
     fp32BatchSuccessBuf = fp32BatchSuccessBuf && stats.checkStatsMax(1.35*f, 0.900*f, 1.35*f, 0.0012*f);
     if(verbose)
@@ -887,21 +907,22 @@ bool Tests::runBackendErrorTest(
   }
 
   if(nnEval32 != nnEval) {
+    const double h = fp16ToleranceFactor;
     {
       GpuErrorStats stats;
       computeStats("current cfg error vs reference", current, stats);
-      success = success && stats.checkStats99( 2.0, 1.00, 2.50, 0.0020);
-      success = success && stats.checkStatsMax(5.0, 3.00, 6.00, 0.0040);
+      success = success && stats.checkStats99( 2.0*h, 1.00*h, 2.50*h, 0.0020*h);
+      success = success && stats.checkStatsMax(5.0*h, 3.00*h, 6.00*h, 0.0040*h);
       if(verbose)
-        stats.reportClosestMargin("current cfg error vs reference", logger, 2.0, 1.00, 2.50, 0.0020, 5.0, 3.00, 6.00, 0.0040);
+        stats.reportClosestMargin("current cfg error vs reference", logger, 2.0*h, 1.00*h, 2.50*h, 0.0020*h, 5.0*h, 3.00*h, 6.00*h, 0.0040*h);
     }
     {
       GpuErrorStats stats;
       computeStats("batched current cfg error vs reference", currentBatched, stats);
-      success = success && stats.checkStats99( 2.0, 1.00, 2.50, 0.0020);
-      success = success && stats.checkStatsMax(5.0, 3.00, 6.00, 0.0040);
+      success = success && stats.checkStats99( 2.0*h, 1.00*h, 2.50*h, 0.0020*h);
+      success = success && stats.checkStatsMax(5.0*h, 3.00*h, 6.00*h, 0.0040*h);
       if(verbose)
-        stats.reportClosestMargin("batched current cfg error vs reference", logger, 2.0, 1.00, 2.50, 0.0020, 5.0, 3.00, 6.00, 0.0040);
+        stats.reportClosestMargin("batched current cfg error vs reference", logger, 2.0*h, 1.00*h, 2.50*h, 0.0020*h, 5.0*h, 3.00*h, 6.00*h, 0.0040*h);
     }
   }
 

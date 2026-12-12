@@ -24,9 +24,11 @@ namespace CudaFusedFFN {
   // and commit to weight layouts accordingly.
   bool supportsShape(int N, int K);
 
-  // out = SiLU(A @ W1) * (A @ Wgate), FP16 io and FP16 accumulation (matching the unfused
-  // cublasHgemm path). A is [M, K] row-major (NHWC tokens), w1/wGate are packed out-major
-  // ([N, K] row-major), out is [M, N] row-major. All pointers must be 16-byte aligned.
+  // out = SiLU(A @ W1) * (A @ Wgate), FP16 io and FP16 accumulation like the unfused cublasHgemm
+  // path. The epilogue differs from the unfused SwiGLU kernel: it computes the SiLU and the product
+  // in FP16 arithmetic, so results differ slightly (at the level of FP16 accumulation error).
+  // A is [M, K] row-major (NHWC tokens), w1/wGate are packed out-major ([N, K] row-major), out is
+  // [M, N] row-major. All pointers must be 16-byte aligned.
   // The caller must have verified supportedOnCurrentDevice() once and supportsShape(N, K)
   // beforehand, so any failure here is a genuine error and throws std::runtime_error.
   void runSwiGLU(

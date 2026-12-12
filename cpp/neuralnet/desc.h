@@ -11,6 +11,7 @@
 
 #include "../game/rules.h"
 #include "../neuralnet/activations.h"
+#include "../neuralnet/tensorlimits.h"
 
 struct ConvLayerDesc {
   std::string name;
@@ -558,6 +559,23 @@ struct ModelDesc {
 
   void iterConvLayers(const std::function<void(const ConvLayerDesc& dest)>& f) const;
   int maxConvChannels(int convXSize, int convYSize) const;
+  //Largest channel count of any single tensor that holds a value per board position: conv inputs and
+  //outputs, the trunk, and the attention projections, attention output and FFN hidden layer of
+  //transformer blocks. Backends multiply it by the batch size and the number of board positions to
+  //bound the element count of their largest activation tensors. With fusedProjections, also counts the
+  //Q, K and V projections as one tensor and the two SwiGLU halves as one, for backends that compute
+  //each of those with a single matmul.
+  int maxChannelsPerPosition(bool fusedProjections = false) const;
+  //Largest number of attention heads in any attention block, or 0 for a model without attention. A
+  //backend that materializes attention scores holds batch * heads * positions^2 of them per block.
+  int maxAttentionHeads() const;
+  //Throws a StringError if maxBatchSize batch rows of eltsPerBatchRow elements each would exceed
+  //maxElements (usually one of the limits in tensorlimits.h), naming the backend, the limiting tensor and the largest batch size that fits. Backends
+  //call it at initialization for tensors whose element count their kernels or libraries limit, so that
+  //an nnMaxBatchSize they cannot run is refused at load.
+  static void checkMaxBatchSizeFits(
+    const std::string& backendName, const std::string& tensorDescription,
+    int maxBatchSize, int64_t eltsPerBatchRow, int64_t maxElements);
   double getTrunkSpatialConvDepth() const;
   //Total count of learnable parameters across the whole model.
   int64_t getNumParameters() const;

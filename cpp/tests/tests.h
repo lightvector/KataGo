@@ -115,7 +115,9 @@ namespace Tests {
     const std::string& positionsFileName,
     //Multiplies the error limits for fp32 vs the reference, e.g. a small value for a tight check of a backend against
     //reference values from an earlier version of the same backend.
-    double fp32ToleranceFactor
+    double fp32ToleranceFactor,
+    //Multiplies the error limits for the current config vs the reference, checked when the current config uses fp16.
+    double fp16ToleranceFactor
   );
 
   //testbackendreference.cpp

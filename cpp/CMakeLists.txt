@@ -1211,12 +1211,10 @@ elseif(USE_BACKEND STREQUAL "TENSORRT")
 
   find_library(TENSORRT_LIBRARY NAMES nvinfer nvinfer_${TENSORRT_VERSION_MAJOR} HINTS ${TENSORRT_ROOT_DIR} PATH_SUFFIXES lib)
 
-  # Version 8 is required for serializing the builder timing cache.
-  # Version 8.2 is required for eliminating the global logger for Builder and Runtime.
-  # Version 8.5 is required for eliminating many deprecated APIs and adopting new features.
-  # Version 8.6 is for CUDA 12 support and further reduction in initialization time.
-  if(TENSORRT_VERSION VERSION_LESS 8.5)
-    message(FATAL_ERROR "TensorRT 8.5 or greater is required but ${TENSORRT_VERSION} was found.")
+  # TensorRT versions before 10 cannot parse the ONNX graphs this backend builds (see the version check
+  # at the top of trtbackend.cpp).
+  if(TENSORRT_VERSION VERSION_LESS 10.0)
+    message(FATAL_ERROR "TensorRT 10.0 or greater is required but ${TENSORRT_VERSION} was found.")
   endif()
   include_directories(SYSTEM ${CUDAToolkit_INCLUDE_DIRS} ${TENSORRT_INCLUDE_DIR}) #SYSTEM is for suppressing some compiler warnings in thrust libraries
   target_link_libraries(katago CUDA::cudart_static ${TENSORRT_LIBRARY})
@@ -1834,7 +1832,7 @@ endif()
 # The TensorRT and ONNX backends both build their network by emitting an ONNX ModelProto with
 # OnnxModelBuilder and handing the serialized bytes to nvonnxparser or to Ort::Session, so both
 # compile the vendored schema external/onnx/onnx.proto with protoc and link our own protobuf.
-# Serialized bytes are not ABI contact, so our protobuf never meets the one TensorRT links into
+# Serialized bytes are not an ABI contract, so our protobuf never meets the one TensorRT links into
 # nvonnxparser, or whichever one lives inside the ONNX Runtime library.
 if(USE_BACKEND STREQUAL "TENSORRT" OR USE_BACKEND STREQUAL "ONNX")
   # Static by default for ONNX only, and deliberately so - do not unify this with the TensorRT

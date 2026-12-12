@@ -265,9 +265,14 @@ int MainCmds::runnnontinyboardtest(const vector<string>& args) {
 }
 
 int MainCmds::runonnxmodelfiletests(const vector<string>& args) {
-  if(args.size() != 2 && args.size() != 3) {
-    cerr << "Must supply one or two arguments: SCRATCHDIR [MODELFILE]" << endl;
-    return 1;
+  // Arguments are positional, so treat anything that looks like a flag as a mistake or a request for
+  // usage, rather than as a scratch directory to write into.
+  const bool looksLikeFlag = args.size() >= 2 && args[1].size() > 0 && args[1][0] == '-';
+  const bool askedForHelp = looksLikeFlag && (args[1] == "-h" || args[1] == "-help" || args[1] == "--help");
+  if((args.size() != 2 && args.size() != 3) || looksLikeFlag) {
+    cerr << "Usage: runonnxmodelfiletests SCRATCHDIR [MODELFILE]" << endl;
+    cerr << "SCRATCHDIR is a directory where the test writes its temporary model files." << endl;
+    return askedForHelp ? 0 : 1;
   }
   Tests::runOnnxModelFileTests(args[1], args.size() >= 3 ? args[2] : "");
   return 0;

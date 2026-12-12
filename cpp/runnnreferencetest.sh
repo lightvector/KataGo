@@ -8,7 +8,8 @@
 #       up to float rounding differences. For other backends it defaults to 2: testgpuerror's 99th percentile
 #       limits assume thousands of positions, and over this small set, which is mostly extreme positions, the 99th
 #       percentile is close to the worst position. EXTRA_OVERRIDES are config overrides appended to every entry,
-#       e.g. "useFP16=false".
+#       e.g. "useFP16=false". On NVIDIA Ampere and newer GPUs, FP32 in the CUDA and TensorRT backends and ONNX's
+#       CUDA and TensorRT providers uses TF32 by default. Set NVIDIA_TF32_OVERRIDE=0 in the environment to check real FP32.
 #
 #   ./runnnreferencetest.sh regenerate
 #       Eigen builds only. Rewrite the reference outputs, e.g. after adding positions or models, or after an

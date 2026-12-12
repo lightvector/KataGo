@@ -57,7 +57,7 @@ static string convertModelToTemp(
   int maxBatchSize,
   int serverThreadIdx
 ) {
-  // maxBatchSize is validated upstream: cfg.getInt("nnMaxBatchSize", 1, 65536) in setup.cpp
+  // maxBatchSize is validated upstream: cfg.getInt("nnMaxBatchSize", 1, 65535) in setup.cpp
   // and NNEvaluator constructor throws if maxBatchSize <= 0. Assert for defensive documentation.
   assert(maxBatchSize >= 1);
 
@@ -100,6 +100,9 @@ namespace MetalProcess {
 
 /// Converts a ConvLayerDesc instance from C++ to Swift
 SWConvLayerDesc convLayerDescToSwift(const ConvLayerDesc* desc) {
+  // The MPSGraph convolution layer ignores dilation, so refuse it rather than compute a different conv.
+  if(desc->dilationY != 1 || desc->dilationX != 1)
+    throw StringError(desc->name + ": convolution dilation other than 1 is not supported by the Metal GPU (MPSGraph) path");
   return createSWConvLayerDesc(
     desc->convYSize,
     desc->convXSize,
@@ -303,9 +306,11 @@ swift::Array<BlockDescriptor> residualBlocksToSwift(const vector<pair<int, uniqu
     } else if(blocks[i].first == TRANSFORMER_FFN_BLOCK_KIND) {
       BlockDescriptor descriptor = transformerFFNBlockDescToSwift((TransformerFFNDesc*)blockDesc);
       builder.enque(descriptor);
-    } else {
+    } else if(blocks[i].first == ORDINARY_BLOCK_KIND) {
       BlockDescriptor descriptor = residualBlockDescToSwift((ResidualBlockDesc*)blockDesc);
       builder.enque(descriptor);
+    } else {
+      throw StringError("Metal backend: unsupported block kind " + std::to_string(blocks[i].first));
     }
   }
 
@@ -468,8 +473,8 @@ void NeuralNet::globalInitialize() {
 }
 
 void NeuralNet::globalCleanup() {
-  // No cleanup needed. The converted .mlpackage is deleted right after loading. The compiled
-  // .mlmodelc is left in the temp directory, since MLModel may read it lazily.
+  // No cleanup needed. The converted .mlpackage is deleted right after loading, and the compiled
+  // .mlmodelc when its compute handle is freed.
 }
 
 LoadedModel* NeuralNet::loadModelFile(const string& file, const string& expectedSha256) {
@@ -738,6 +743,23 @@ ComputeHandle* NeuralNet::createComputeHandle(
       ". The Metal backend only supports " + std::to_string(METAL_MUX_GPU) +
       " (the GPU) or " + std::to_string(METAL_MUX_ANE) +
       " (the Apple Neural Engine).");
+  }
+  // MPSGraph tensors are limited to about 4 GB each on some macOS versions, and some tensors are kept
+  // in FP32 even in FP16 mode. The graph computes Q, K and V
+  // with one matmul and the SwiGLU halves with another, and materializes the attention scores. Handles
+  // on the Neural Engine run one batch row per prediction and need no check.
+  if(gpuIdx == METAL_MUX_GPU) {
+    const ModelDesc& desc = loadedModel->modelDesc;
+    const int64_t maxElements = TensorLimits::MAX_ELEMENTS_4GB_BUFFERS;
+    const int64_t numPositions = (int64_t)context->nnXLen * context->nnYLen;
+    const int maxChannels = desc.maxChannelsPerPosition(true);
+    const int maxHeads = desc.maxAttentionHeads();
+    ModelDesc::checkMaxBatchSizeFits(
+      "Metal", "its widest activation tensor, with " + std::to_string(maxChannels) + " values per board position,",
+      maxBatchSize, numPositions * maxChannels, maxElements);
+    ModelDesc::checkMaxBatchSizeFits(
+      "Metal", "its attention scores, with " + std::to_string(maxHeads) + " heads over every pair of board positions,",
+      maxBatchSize, (int64_t)maxHeads * numPositions * numPositions, maxElements);
   }
   // Mechanically enforce the aneOnly invariant documented in createComputeContext:
   // an aneOnly context may have freed the model's in-memory weights, so building a

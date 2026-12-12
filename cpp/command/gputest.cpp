@@ -32,6 +32,7 @@ int MainCmds::testgpuerror(const vector<string>& args) {
   bool loadReference;
   string positionsFileName;
   double fp32ToleranceFactor;
+  double fp16ToleranceFactor;
   try {
     KataGoCommandLine cmd("Test GPU error between FP16 and FP32 with and without batching");
     cmd.addConfigFileArg(KataGoCommandLine::defaultGtpConfigFileName(),"gtp_example.cfg");
@@ -48,6 +49,8 @@ int MainCmds::testgpuerror(const vector<string>& args) {
     cmd.add(positionsFileArg);
     TCLAP::ValueArg<double> fp32ToleranceFactorArg("","fp32-tolerance-factor","Multiply the allowed fp32 errors vs the reference by this, default 1",false,1.0,"FACTOR");
     cmd.add(fp32ToleranceFactorArg);
+    TCLAP::ValueArg<double> fp16ToleranceFactorArg("","fp16-tolerance-factor","Multiply the allowed fp16 errors vs the reference by this, default 1",false,1.0,"FACTOR");
+    cmd.add(fp16ToleranceFactorArg);
 
     cmd.setShortUsageArgLimit();
     cmd.addOverrideConfigArg();
@@ -61,12 +64,15 @@ int MainCmds::testgpuerror(const vector<string>& args) {
     loadReference = loadReferenceArg.getValue();
     positionsFileName = positionsFileArg.getValue();
     fp32ToleranceFactor = fp32ToleranceFactorArg.getValue();
+    fp16ToleranceFactor = fp16ToleranceFactorArg.getValue();
     cmd.getConfig(cfg);
 
     if(loadReference && referenceFileName == "")
       throw StringError("-load-reference requires -reference-file");
     if(!(fp32ToleranceFactor > 0.0))
       throw StringError("-fp32-tolerance-factor must be positive");
+    if(!(fp16ToleranceFactor > 0.0))
+      throw StringError("-fp16-tolerance-factor must be positive");
 
     if(boardSizeDataset == "19") {
       defaultNNXSize = 19;
@@ -109,11 +115,11 @@ int MainCmds::testgpuerror(const vector<string>& args) {
   const string expectedSha256 = "";
   int maxBatchSize;
   if(cfg.contains("nnMaxBatchSize")) {
-    maxBatchSize = cfg.getInt("nnMaxBatchSize", 1, 65536);
+    maxBatchSize = cfg.getInt("nnMaxBatchSize", 1, 65535);
     logger.write("For batch test, using batch size from nnMaxBatchSize in config: " + Global::intToString(maxBatchSize));
   }
   else if(cfg.contains("numSearchThreads")) {
-    maxBatchSize = cfg.getInt("numSearchThreads", 1, 65536);
+    maxBatchSize = cfg.getInt("numSearchThreads", 1, 65535);
     logger.write("For batch test, using batch size from numSearchThreads in config: " + Global::intToString(maxBatchSize));
   }
   else {
@@ -160,12 +166,18 @@ int MainCmds::testgpuerror(const vector<string>& args) {
 
   const double policyOptimismForTest = cfg.contains("policyOptimism") ? cfg.getDouble("policyOptimism") : 0.0;
   const double pdaForTest = cfg.contains("playoutDoublingAdvantage") ? cfg.getDouble("playoutDoublingAdvantage") : 0.0;
-  const double nnPolicyTemperatureForTest = cfg.contains("rootPolicyTemperature") ? cfg.getDouble("rootPolicyTemperature") : 1.0;
+  // Same key and range as the evaluator's own nnPolicyTemperature setting.
+  const double nnPolicyTemperatureForTest = cfg.contains("nnPolicyTemperature") ? cfg.getDouble("nnPolicyTemperature", 0.01, 5.0) : 1.0;
   if(policyOptimismForTest != 0.0 || pdaForTest != 0.0 || nnPolicyTemperatureForTest != 1.0) {
     logger.write("Using policyOptimismForTest " + Global::doubleToString(policyOptimismForTest));
     logger.write("Using pdaForTest " + Global::doubleToString(pdaForTest));
     logger.write("Using nnPolicyTemperatureForTest " + Global::doubleToString(nnPolicyTemperatureForTest));
   }
+  if(fp32ToleranceFactor != 1.0 || fp16ToleranceFactor != 1.0)
+    logger.write(
+      "Using fp32 tolerance factor " + Global::doubleToString(fp32ToleranceFactor) +
+      " and fp16 tolerance factor " + Global::doubleToString(fp16ToleranceFactor) +
+      ", so the margins below are relative to the scaled limits");
 
 #ifdef USE_EIGEN_BACKEND
   const bool saveReference = referenceFileName != "" && !loadReference;
@@ -179,7 +191,7 @@ int MainCmds::testgpuerror(const vector<string>& args) {
   bool success = Tests::runBackendErrorTest(
     nnEval,nnEval32,logger,boardSizeDataset,maxBatchSizeCap,verbose,quickTest,
     policyOptimismForTest,pdaForTest,nnPolicyTemperatureForTest,
-    fp32BatchSuccessBuf,referenceFileName,saveReference,positionsFileName,fp32ToleranceFactor
+    fp32BatchSuccessBuf,referenceFileName,saveReference,positionsFileName,fp32ToleranceFactor,fp16ToleranceFactor
   );
   (void)success;
   // cout << success << endl;

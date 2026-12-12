@@ -412,7 +412,10 @@ uint64_t NNEvaluator::numBatchesProcessed() const {
   return m_numBatchesProcessed.load(std::memory_order_relaxed);
 }
 double NNEvaluator::averageProcessedBatchSize() const {
-  return (double)numRowsProcessed() / (double)numBatchesProcessed();
+  uint64_t numBatches = numBatchesProcessed();
+  if(numBatches == 0)
+    return 0.0;
+  return (double)numRowsProcessed() / (double)numBatches;
 }
 uint64_t NNEvaluator::numCacheHits() const {
   return m_numCacheHits.load(std::memory_order_relaxed);
@@ -1306,6 +1309,13 @@ void NNEvaluator::evaluate(
       if(isLegal[i]) {
         legalCount += 1;
         policyValue = policy[i] * policyOutputScaling;
+        // Checked per move because the passing hack below clamps the pass term, which would hide a
+        // nonfinite pass logit from the policy sum check.
+        if(!isfinite(policyValue)) {
+          cerr << "Got nonfinite for policy" << endl;
+          history.printDebugInfo(cerr,board);
+          throw StringError("Got nonfinite for policy");
+        }
       }
       else
         policyValue = -1e30f;
@@ -1341,8 +1351,8 @@ void NNEvaluator::evaluate(
     }
 
     if(!isfinite(policySum)) {
-      cout << "Got nonfinite for policy sum" << endl;
-      history.printDebugInfo(cout,board);
+      cerr << "Got nonfinite for policy sum" << endl;
+      history.printDebugInfo(cerr,board);
       throw StringError("Got nonfinite for policy sum");
     }
 
@@ -1396,8 +1406,8 @@ void NNEvaluator::evaluate(
         noResultProb /= probSum;
 
         if(!isfinite(probSum) || !isfinite(scoreValue)) {
-          cout << "Got nonfinite for nneval value" << endl;
-          cout << winLogits << " " << lossLogits << " " << noResultLogits << " " << scoreValue << endl;
+          cerr << "Got nonfinite for nneval value" << endl;
+          cerr << winLogits << " " << lossLogits << " " << noResultLogits << " " << scoreValue << endl;
           throw StringError("Got nonfinite for nneval value");
         }
       }
@@ -1504,8 +1514,8 @@ void NNEvaluator::evaluate(
           !isfinite(shorttermWinlossError) ||
           !isfinite(shorttermScoreError)
         ) {
-          cout << "Got nonfinite for nneval value" << endl;
-          cout << winLogits << " " << lossLogits << " " << noResultLogits
+          cerr << "Got nonfinite for nneval value" << endl;
+          cerr << winLogits << " " << lossLogits << " " << noResultLogits
                << " " << scoreMean << " " << scoreMeanSq
                << " " << lead << " " << varTimeLeft
                << " " << shorttermWinlossError << " " << shorttermScoreError
@@ -1556,6 +1566,11 @@ void NNEvaluator::evaluate(
         if(y >= board.y_size || x >= board.x_size)
           buf.result->whiteOwnerMap[pos] = 0.0f;
         else {
+          if(!isfinite(buf.result->whiteOwnerMap[pos])) {
+            cerr << "Got nonfinite for ownership" << endl;
+            history.printDebugInfo(cerr,board);
+            throw StringError("Got nonfinite for ownership");
+          }
           // Similarly as mentioned above, the result we get back from the net is actually not from white's perspective,
           // but from the player to move, so we need to flip it to make it white at the same time as we tanh it.
           if(nextPlayer == P_WHITE)

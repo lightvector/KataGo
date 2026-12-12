@@ -199,49 +199,32 @@ cl_mem OpenCLHelpers::createReadWriteBufferHalfZeros(cl_context clContext, size_
   return createReadWriteBuffer(clContext,vec);
 }
 
+// The buffers below are zero-initialized rather than left with whatever the device memory held.
+// Some kernels never write the padding cells of a spatial plane while later kernels still read them
+// (e.g. residual adds over the padded length), so the padding must start out as finite values.
 cl_mem OpenCLHelpers::createReadWriteBufferFloat(cl_context clContext, size_t numElts) {
   //Minimum allocation size, just in case, to avoid allocations of size 0
   if(numElts < 32)
     numElts = 32;
-
-  cl_int err;
-  cl_mem buf = clCreateBuffer(
-    clContext,
-    CL_MEM_READ_WRITE,
-    numElts * sizeof(float),
-    NULL,
-    &err
-  );
-  CHECK_ERR(err);
-  return buf;
+  return createReadWriteBufferFloatZeros(clContext, numElts);
 }
 cl_mem OpenCLHelpers::createReadWriteBufferHalf(cl_context clContext, size_t numElts) {
   //Minimum allocation size, just in case, to avoid allocations of size 0
   if(numElts < 32)
     numElts = 32;
-
-  cl_int err;
-  cl_mem buf = clCreateBuffer(
-    clContext,
-    CL_MEM_READ_WRITE,
-    numElts * sizeof(half_t),
-    NULL,
-    &err
-  );
-  CHECK_ERR(err);
-  return buf;
+  return createReadWriteBufferHalfZeros(clContext, numElts);
 }
 cl_mem OpenCLHelpers::createReadWriteBufferBytes(cl_context clContext, size_t numBytes) {
   //Minimum allocation size, just in case, to avoid allocations of size 0
   if(numBytes < 64)
     numBytes = 64;
-
+  std::vector<char> zeros(numBytes, 0);
   cl_int err;
   cl_mem buf = clCreateBuffer(
     clContext,
-    CL_MEM_READ_WRITE,
+    CL_MEM_READ_WRITE | CL_MEM_COPY_HOST_PTR,
     numBytes,
-    NULL,
+    zeros.data(),
     &err
   );
   CHECK_ERR(err);
@@ -319,27 +302,37 @@ vector<DeviceInfo> DeviceInfo::getAllDeviceInfosOnSystem(Logger* logger) {
   vector<cl_device_id> deviceIds(maxDevices);
   vector<cl_platform_id> platformIdsForDevices;
   vector<string> platformDescsForDevices;
+  // Errors from platforms that were skipped, reported if no usable device is found anywhere.
+  vector<string> skippedPlatformErrors;
+  auto skipPlatform = [&](const string& problem) {
+    if(logger != NULL)
+      logger->write("Warning: " + problem + ", skipping it");
+    skippedPlatformErrors.push_back(problem);
+  };
   for(cl_uint platformIdx = 0; platformIdx < numPlatforms && numDevicesTotal < deviceIds.size(); platformIdx++) {
-    size_t sizeRet;
     cl_platform_id platformId = platformIds[platformIdx];
 
-    err = clGetPlatformInfo(platformId, CL_PLATFORM_NAME, bufLen, buf.data(), &sizeRet);
-    if(sizeRet >= bufLen-1)
-      throw StringError("OpenCL: platform/device info string unexpectedly long, buffer too small");
-    CHECK_ERR(err);
-    string name = string(buf.data());
-
-    err = clGetPlatformInfo(platformId, CL_PLATFORM_VENDOR, bufLen, buf.data(), &sizeRet);
-    if(sizeRet >= bufLen-1)
-      throw StringError("OpenCL: platform/device info string unexpectedly long, buffer too small");
-    CHECK_ERR(err);
-    string vendor = string(buf.data());
-
-    err = clGetPlatformInfo(platformId, CL_PLATFORM_VERSION, bufLen, buf.data(), &sizeRet);
-    if(sizeRet >= bufLen-1)
-      throw StringError("OpenCL: platform/device info string unexpectedly long, buffer too small");
-    CHECK_ERR(err);
-    string version = string(buf.data());
+    // A broken platform, such as a leftover driver for other hardware, is skipped with a warning
+    // rather than stopping devices on other platforms from being used.
+    auto getPlatformString = [&](cl_platform_info param, string& ret) {
+      size_t sizeRet = 0;
+      cl_int infoErr = clGetPlatformInfo(platformId, param, bufLen, buf.data(), &sizeRet);
+      if(infoErr != CL_SUCCESS) {
+        skipPlatform(
+          "could not query OpenCL platform " + Global::uint32ToString(platformIdx) +
+          " (" + OpenCLHelpers::getErrorMessage(infoErr) + ")");
+        return false;
+      }
+      if(sizeRet >= bufLen-1)
+        throw StringError("OpenCL: platform/device info string unexpectedly long, buffer too small");
+      ret = string(buf.data());
+      return true;
+    };
+    string name, vendor, version;
+    if(!getPlatformString(CL_PLATFORM_NAME, name) ||
+       !getPlatformString(CL_PLATFORM_VENDOR, vendor) ||
+       !getPlatformString(CL_PLATFORM_VERSION, version))
+      continue;
 
     string desc =  name + " (" + vendor + ") (" + version + ")";
     if(logger != NULL)
@@ -355,13 +348,19 @@ vector<DeviceInfo> DeviceInfo::getAllDeviceInfosOnSystem(Logger* logger) {
         logger->write("Found 0 device(s) on platform " + Global::uint32ToString(platformIdx) + " with type CPU or GPU or Accelerator, skipping");
       continue;
     }
+    // Skip a broken platform, as for the platform info queries above.
+    if(err != CL_SUCCESS) {
+      skipPlatform(
+        "could not list devices on OpenCL platform " + Global::uint32ToString(platformIdx) + " " + desc +
+        " (" + OpenCLHelpers::getErrorMessage(err) + ")");
+      continue;
+    }
 
     for(cl_uint i = 0; i < numDevices; i++) {
       platformIdsForDevices.push_back(platformId);
       platformDescsForDevices.push_back(desc);
     }
 
-    CHECK_ERR(err);
     numDevicesTotal += numDevices;
     if(numDevicesTotal > deviceIds.size())
       throw StringError("OpenCL: more devices found (" + Global::uint64ToString(numDevicesTotal) + ") than expected maximum (" + Global::uint64ToString(deviceIds.size()) + ")");
@@ -369,6 +368,12 @@ vector<DeviceInfo> DeviceInfo::getAllDeviceInfosOnSystem(Logger* logger) {
       logger->write("Found " + Global::uint32ToString(numDevices) + " device(s) on platform " + Global::uint32ToString(platformIdx) + " with type CPU or GPU or Accelerator");
   }
   deviceIds.resize(numDevicesTotal);
+  if(numDevicesTotal == 0 && skippedPlatformErrors.size() > 0) {
+    string msg = "OpenCL: found no usable devices. The OpenCL driver reported errors, so updating or reinstalling the GPU driver may help:";
+    for(const string& problem: skippedPlatformErrors)
+      msg += "\n  " + problem;
+    throw StringError(msg);
+  }
 
   vector<DeviceInfo> allDeviceInfos;
   for(int gpuIdx = 0; gpuIdx<numDevicesTotal; gpuIdx++) {

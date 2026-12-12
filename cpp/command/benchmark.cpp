@@ -284,7 +284,7 @@ int MainCmds::benchmark(const vector<string>& args) {
       throw StringError("Number of seconds per game move to assume: invalid value " + Global::doubleToString(secondsPerGameMove));
     if(desiredThreadsStr != "" && autoTuneThreads)
       throw StringError("Cannot both automatically tune threads and specify fixed exact numbers of threads to test");
-    if(fixedBatchSize != -1 && (fixedBatchSize <= 0 || fixedBatchSize > 65536))
+    if(fixedBatchSize != -1 && (fixedBatchSize <= 0 || fixedBatchSize > 65535))
       throw StringError("Invalid value for fixed batch size");
     if(fixedBatchSize != -1 && useHalfBatchSize)
       throw StringError("Cannot specify both fixed batch size and use half batch size");
@@ -965,7 +965,7 @@ static bool loadTunedSettings(const string& configFile, TunedSettings& ret) {
     ConfigParser cfg(configFile);
     ret.numSearchThreads = cfg.getInt("numSearchThreads",1,4096);
     if(cfg.contains("nnMaxBatchSize"))
-      ret.nnMaxBatchSize = cfg.getInt("nnMaxBatchSize",1,65536);
+      ret.nnMaxBatchSize = cfg.getInt("nnMaxBatchSize",1,65535);
     //genconfig writes numNNServerThreadsPerModel = (number of devices) * (server threads per device), with a
     //device key for each server thread when devices were selected explicitly.
     int numServerThreads = cfg.contains("numNNServerThreadsPerModel") ? cfg.getInt("numNNServerThreadsPerModel",1,1024) : 1;

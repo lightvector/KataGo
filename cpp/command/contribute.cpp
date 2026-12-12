@@ -979,6 +979,7 @@ int MainCmds::contribute(const vector<string>& args) {
       const bool saveReference = false;
       const string positionsFileName = "";
       const double fp32ToleranceFactor = 1.0;
+      const double fp16ToleranceFactor = 1.0;
       const double policyOptimismForTest = 0.25;
       const double pdaForTest = 0.0;
       const double nnPolicyTemperatureForTest = 1.0;
@@ -986,12 +987,12 @@ int MainCmds::contribute(const vector<string>& args) {
       bool success = Tests::runBackendErrorTest(
         nnEval,nnEval32,logger,"19",maxBatchSizeCap,verbose,quickTest,
         policyOptimismForTest,pdaForTest,nnPolicyTemperatureForTest,
-        fp32BatchSuccessBuf,referenceFileName,saveReference,positionsFileName,fp32ToleranceFactor
+        fp32BatchSuccessBuf,referenceFileName,saveReference,positionsFileName,fp32ToleranceFactor,fp16ToleranceFactor
       );
       bool successRect = Tests::runBackendErrorTest(
         nnEval,nnEval32,logger,"rectangle",maxBatchSizeCap,verbose,quickTest,
         policyOptimismForTest,pdaForTest,nnPolicyTemperatureForTest,
-        fp32BatchSuccessBufRect,referenceFileName,saveReference,positionsFileName,fp32ToleranceFactor
+        fp32BatchSuccessBufRect,referenceFileName,saveReference,positionsFileName,fp32ToleranceFactor,fp16ToleranceFactor
       );
 
       fp32BatchSuccessBuf = fp32BatchSuccessBuf && fp32BatchSuccessBufRect;

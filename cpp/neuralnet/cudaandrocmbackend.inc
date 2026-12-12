@@ -566,7 +566,7 @@ struct CudaHandles {
   // Controls whether 1x1 NHWC convs run as a cuBLAS GEMM (vs cuDNN). Auto = matmul iff FP16.
   // True/False force the choice regardless of precision.
   enabled_t use1x1MatmulMode;
-  // Whether attention blocks try the tensor-core mma flash kernel first (requires sm_80+).
+  // Whether attention blocks try the tensor-core mma flash kernel first (requires compute capability 7.5+).
   bool mmaAttentionEnabled;
   // Whether the mma attention kernel's matrix multiplies accumulate in FP16 instead of FP32.
   bool mmaAttentionFP16Accum;
@@ -1377,6 +1377,9 @@ struct ConvLayer {
     ));
     if(useFP16 && tensorCoresSupported)
       CUDNN_ERR(name.c_str(),cudnnSetConvolutionMathType(convolutionDescriptor, CUDNN_TENSOR_OP_MATH));
+    // FP32 mode deliberately keeps the default math type, which on Ampere and newer lets cuDNN use TF32
+    // for convolutions: about twice as fast for convnets, with errors around 0.2-0.5x of FP16's. Setting
+    // the environment variable NVIDIA_TF32_OVERRIDE=0 gives exact FP32, e.g. for reference comparisons.
 
 #if CUDNN_MAJOR >= 8
     convolutionAlgorithms = std::make_unique<ByBatchSize<cudnnConvolutionFwdAlgoPerf_t>>(maxBatchSize);
@@ -2000,7 +2003,7 @@ struct ConvLayer {
     // actual batch size would mint (and keep) a separate allocation for every distinct batch size
     // that ever runs.
     size_t outputElts = (size_t)batchSize * outChannels * nnXLen * nnYLen;
-    if(outputElts >= (size_t)2147483647)
+    if(outputElts > (size_t)TensorLimits::MAX_ELEMENTS_INT32_INDEXED)
       throw StringError(name + ": conv output element count exceeds the 32-bit index limit used by the accumulate kernel");
     std::unique_ptr<SizedBuf<void*>> accumBuf;
     void* convOutputBuf = outputBuf;
@@ -3277,14 +3280,38 @@ struct TransformerAttentionBlock {
         " channel count (numHeads * headDim) that is a multiple of 8, got " +
         Global::intToString(numHeads * qHeadDim) + ", " + Global::intToString(numKVHeads * qHeadDim) +
         ", " + Global::intToString(numKVHeads * vHeadDim));
-#if defined(KATAGO_GPU_CUDA) && KATAGO_CUDA_HAS_SDPA
-    // Mirrors the attention dispatch in apply: mma kernel first, then cudnn graph SDPA.
-    if(
-      useFP16 && !cudaHandles->cudaDisableGraphSDPA &&
-      !(cudaHandles->mmaAttentionEnabled && customCudaFlashAttentionMmaSupportsShape(numHeads, numKVHeads, qHeadDim, vHeadDim))
-    )
-      cudaHandles->attentionMayUseCudnnSDPA = true;
+    {
+      // Refuse at load a shape that no attention path can run, rather than failing at the first
+      // evaluation. Mirrors the attention dispatch in apply, where the plain kernel is the last
+      // fallback on both backends. A shape that only a library path (cudnn SDPA, CK fused attention)
+      // might handle is accepted, since only running that path shows whether it supports the shape.
+#ifdef KATAGO_GPU_CUDA
+      const bool kernelHandlesShape =
+        useFP16 && cudaHandles->mmaAttentionEnabled &&
+        customCudaFlashAttentionMmaSupportsShape(numHeads, numKVHeads, qHeadDim, vHeadDim);
+      const bool libraryMayHandleShape =
+        KATAGO_CUDA_HAS_SDPA && useFP16 && !cudaHandles->cudaDisableGraphSDPA && !kernelHandlesShape;
+      if(libraryMayHandleShape)
+        cudaHandles->attentionMayUseCudnnSDPA = true;
+      const string noKernelReason =
+        !useFP16 ? " in FP32" :
+        !KATAGO_CUDA_HAS_SDPA ? " in a build without cuDNN SDPA" :
+        " with cudaDisableGraphSDPA set";
+#else
+      const bool kernelHandlesShape =
+        useFP16 && cudaHandles->dot2AttentionEnabled &&
+        rocmDot2AttentionSupportsShape(numHeads, numKVHeads, qHeadDim, vHeadDim);
+      const bool libraryMayHandleShape =
+        useFP16 &&
+        rocmCkFmhaWillBeTried(
+          cudaHandles, rocmDot2PreferredForShape(cudaHandles, numHeads, numKVHeads, qHeadDim, vHeadDim));
+      const string noKernelReason = !useFP16 ? " in FP32" : " without CK fused attention, which is unavailable or disabled";
 #endif
+      if(!kernelHandlesShape && !libraryMayHandleShape && !customCudaFlashAttentionSupportsShape(qHeadDim, vHeadDim))
+        throw StringError(
+          name + ": " KATAGO_GPU_BACKEND_NAME " backend has no attention kernel for query and value head dims " +
+          Global::intToString(qHeadDim) + " and " + Global::intToString(vHeadDim) + noKernelReason);
+    }
     if(useCombinedQKV) {
 #ifdef KATAGO_GPU_CUDA
       if(!cudaHandles->loggedUsingCombinedQKV) {
@@ -3683,8 +3710,8 @@ struct TransformerAttentionBlock {
 
 #ifdef KATAGO_GPU_CUDA
     // Step 4: Scaled dot-product attention.
-    // Preference order: our tensor-core mma flash kernel (sm_80+, FP16, head dims 32/64), then
-    // cudnn SDPA (FP16 + cudnn >= 8.9.3 + supported GPU), then a scalar online-softmax kernel.
+    // Preference order: our tensor-core mma flash kernel (compute capability 7.5+, FP16, head dims
+    // 32/64), then cudnn SDPA (FP16 + cudnn >= 8.9.3 + supported GPU), then a scalar online-softmax kernel.
     // All paths consume Q/K/V in BSHD layout and produce attnOut in the same layout as expected by outProj:
     //   attnOut: [numHeads*vHeadDim, seqLen*batchSize] col-major = [batchSize*seqLen, numHeads*vHeadDim] row-major.
 
@@ -4238,14 +4265,17 @@ struct TransformerFFNBlock {
     // traffic. Otherwise one strided-batched GEMM over the shared input runs both projections, then a
     // separate SwiGLU kernel.
     //Max-batch-sized. See the scratch-sizing note at the attention q/k/v buffers.
-    SizedBuf<void*> ffnBuf(scratch->allocator, scratch->getBufSizeXY(2 * ffnChannels));
-    void* gatePtr = (char*)ffnBuf.buf + scratch->getBufSizeXY(ffnChannels);
+    // The gate half starts at a 16-byte boundary: the FP16 SwiGLU kernel reads it as half2, which an
+    // odd ffnChannels times an odd batch and board size would otherwise misalign.
+    const size_t gateOffsetBytes = (scratch->getBufSizeXY(ffnChannels) + 15) / 16 * 16;
+    SizedBuf<void*> ffnBuf(scratch->allocator, gateOffsetBytes + scratch->getBufSizeXY(ffnChannels));
+    void* gatePtr = (char*)ffnBuf.buf + gateOffsetBytes;
     bool usedFusedFFN = false;
 #if defined(KATAGO_GPU_CUDA) && defined(USE_CUTLASS_FUSED_FFN)
     if(usingFusedFFN) {
       // Same output-element-count limit the unfused SwiGLU path enforces below, for parity
       // and so CUTLASS's int-based problem coordinates stay comfortably in range.
-      if((size_t)ffnChannels * (size_t)matBatchSize >= (size_t)2147483647)
+      if((size_t)ffnChannels * (size_t)matBatchSize > (size_t)TensorLimits::MAX_ELEMENTS_INT32_INDEXED)
         throw StringError(KATAGO_GPU_BACKEND_NAME " fused FFN element count exceeds the 32-bit limit");
       const half* w1 = (const half*)ffnPackedWeights.buf;
       const half* wGate = w1 + (size_t)ffnChannels * numChannels;
@@ -4259,7 +4289,7 @@ struct TransformerFFNBlock {
     auto runUnfused = [&]() {
       {
         const size_t eltBytes = usingFP16 ? sizeof(cublas_half_t) : sizeof(float);
-        const long long strideElts = (long long)(scratch->getBufSizeXY(ffnChannels) / eltBytes);
+        const long long strideElts = (long long)(gateOffsetBytes / eltBytes);
         applySharedInputStridedMatMuls(
           cudaHandles, scratch, usingFP16, name,
           ffnChannels, matBatchSize, numChannels,
@@ -4267,7 +4297,7 @@ struct TransformerFFNBlock {
         );
       }
 
-      if((size_t)ffnChannels * (size_t)matBatchSize >= (size_t)2147483647)
+      if((size_t)ffnChannels * (size_t)matBatchSize > (size_t)TensorLimits::MAX_ELEMENTS_INT32_INDEXED)
         throw StringError(KATAGO_GPU_BACKEND_NAME " SwiGLU element count exceeds the 32-bit index limit used by the kernel");
       int totalSize = (int)((size_t)ffnChannels * matBatchSize);
       if(!usingFP16) {
@@ -5891,16 +5921,15 @@ void NeuralNet::freeComputeContext(ComputeContext* computeContext) {
 // captured pointers into the handle's buffers and scratch pool stay valid because the scratch
 // allocator never frees a buffer before the handle is destroyed.
 //
-// If any thread calls cudaDeviceSynchronize on a GPU while a stream on that GPU is capturing,
-// the capture is invalidated and the process can crash. One handle cannot know when another
-// handle is capturing. So code that can run while another handle is serving queries, such as
-// handle creation, must not synchronize the whole device.
-//
-// cublasDestroy synchronizes the device internally. This does no harm to its caller, but
-// destroying one handle can invalidate a capture in progress on another handle. Such a capture
-// fails cleanly, and the batch size gets a few more capture attempts before it is left
-// uncaptured. ROCm is stricter, and keeps captures and handle creation and destruction apart
-// (see rocmGraphCaptureMutex).
+// If any thread synchronizes a whole GPU while a stream on that GPU is capturing, the capture is
+// invalidated and the driver can crash the process. cublasDestroy synchronizes the device
+// internally, so destroying a handle while another handle on the same GPU is capturing or
+// instantiating a graph can segfault inside the driver. So destroying a compute handle holds a lock
+// exclusively (cudaGraphCaptureMutex on CUDA, per GPU, and rocmGraphCaptureMutex on ROCm,
+// process-wide, where creating a handle holds it too), and a capture holds it shared and is skipped
+// when it is not immediately available (see runForwardMaybeGraph). Other code that can run while
+// another handle is serving queries, such as handle creation on CUDA, must not synchronize the
+// whole device.
 struct ForwardGraphCache {
   // Set once at handle creation. Only FP16 handles use graphs. Graphs were also tried for FP32 on
   // CUDA and gave no speedup on the GPUs that normally run FP32, so FP32 was left without them.
@@ -5936,6 +5965,13 @@ static std::shared_mutex& rocmGraphCaptureMutex() {
   static std::shared_mutex mutex;
   return mutex;
 }
+#else
+// See ForwardGraphCache. One lock per GPU, since a device synchronize only affects captures on its
+// own GPU. Devices beyond the array size share locks, which is still safe.
+static std::shared_mutex& cudaGraphCaptureMutex(int gpuIdx) {
+  static std::shared_mutex mutexes[64];
+  return mutexes[(unsigned int)gpuIdx % 64];
+}
 #endif
 
 struct ComputeHandle {
@@ -5950,12 +5986,15 @@ struct ComputeHandle {
   const bool requireExactNNLen;
   const bool inputsUseNHWC;
   const bool usingNHWC;
+  // The GPU this handle runs on. Only set and used on CUDA, to pick cudaGraphCaptureMutex.
+  const int gpuIdx = 0;
 
 #ifdef KATAGO_GPU_CUDA
   ComputeHandle(
     const ComputeContext* context,
     const LoadedModel* loadedModel,
     Logger* logger,
+    int gpuIdx_,
     int majorComputeCapability,
     int minorComputeCapability,
     int maxBatchSize,
@@ -5969,8 +6008,25 @@ struct ComputeHandle {
     nnYLen(context->nnYLen),
     requireExactNNLen(requireExactNNLen_),
     inputsUseNHWC(inputsUseNHWC_),
-    usingNHWC(useNHWC)
+    usingNHWC(useNHWC),
+    gpuIdx(gpuIdx_)
   {
+    // See ForwardGraphCache. On CUDA, building a handle does not synchronize the whole device, so
+    // construction runs without the lock. Only the release of a partly built handle after an
+    // exception takes it, since that destroys the cuBLAS handle.
+    struct ReleaseOnFailure {
+      ComputeHandle* handle;
+      bool armed;
+      ~ReleaseOnFailure() {
+        if(armed) {
+          std::unique_lock<std::shared_mutex> captureExclusion(cudaGraphCaptureMutex(handle->gpuIdx));
+          handle->buffers.reset();
+          handle->scratch.reset();
+          handle->model.reset();
+          handle->cudaHandles.reset();
+        }
+      }
+    } releaseOnFailure{this, true};
     cudaHandles = std::make_unique<CudaHandles>(majorComputeCapability,minorComputeCapability);
     // Must be set before building the model: ConvLayer reads it at construction to pick the 1x1 conv path,
     // and the weight-owning layers read shareModelWeights at construction.
@@ -6039,6 +6095,7 @@ struct ComputeHandle {
     //the time (see ForwardGraphCache).
     CUDA_ERR("ComputeHandle", cudaStreamSynchronize(cudaHandles->stream));
     CUDA_ERR("ComputeHandle", cudaStreamSynchronize(0));
+    releaseOnFailure.armed = false;
   }
 #else  // KATAGO_GPU_HIP
   ComputeHandle(
@@ -6143,29 +6200,45 @@ struct ComputeHandle {
   }
 #endif
   ~ComputeHandle() {
+    // See ForwardGraphCache. The GPU resources are released below under the lock, rather than by
+    // the member destructors after this body returns.
 #ifdef KATAGO_GPU_HIP
-    // See rocmGraphCaptureMutex. The GPU resources are released below under the lock, rather than
-    // by the member destructors after this body returns.
     std::unique_lock<std::shared_mutex> captureExclusion(rocmGraphCaptureMutex());
+#else
+    std::unique_lock<std::shared_mutex> captureExclusion(cudaGraphCaptureMutex(gpuIdx));
 #endif
-    // The member destructors below free device and host buffers without waiting for pending
-    // stream work. Normal paths are safe because getOutput ends with a stream synchronize, but
-    // teardown after an error partway through getOutput could otherwise free memory that async
-    // copies or kernels still reference.
+    // The resources freed below are released without waiting for pending stream work. Normal
+    // paths are safe because getOutput ends with a stream synchronize, but teardown after an error
+    // partway through getOutput could otherwise free memory that async copies or kernels still
+    // reference.
     (void)cudaStreamSynchronize(cudaHandles->stream.stream);
-#ifdef KATAGO_GPU_HIP
     graphCache.destroyAll();
     buffers.reset();
     scratch.reset();
     model.reset();
     cudaHandles.reset();
-#endif
   }
 
   ComputeHandle() = delete;
   ComputeHandle(const ComputeHandle&) = delete;
   ComputeHandle& operator=(const ComputeHandle&) = delete;
 };
+
+// Refuses at load an nnMaxBatchSize whose tensors the kernels cannot index. Most custom kernels index
+// with 32-bit ints over batch * board positions * channels of one tensor, with the same limit as the
+// run-time guards, and the attention bias that
+// cudnn SDPA and CK fused attention take has batch * positions^2 elements. Runs before the handle builds
+// anything, since cuDNN and MIOpen setup for every batch size up to the max can take minutes.
+static void checkMaxBatchSizeForKernels(const ComputeContext* context, const LoadedModel* loadedModel, int maxBatchSize) {
+  const ModelDesc& desc = loadedModel->modelDesc;
+  const int64_t numPositions = (int64_t)context->nnXLen * context->nnYLen;
+  int64_t maxChannels = desc.maxChannelsPerPosition();
+  if(desc.maxAttentionHeads() > 0)
+    maxChannels = std::max(maxChannels, numPositions);
+  ModelDesc::checkMaxBatchSizeFits(
+    KATAGO_GPU_BACKEND_NAME, "its widest activation tensor, with " + Global::int64ToString(maxChannels) + " values per board position,",
+    maxBatchSize, numPositions * maxChannels, TensorLimits::MAX_ELEMENTS_INT32_INDEXED);
+}
 
 #ifdef KATAGO_GPU_CUDA
 ComputeHandle* NeuralNet::createComputeHandle(
@@ -6178,6 +6251,7 @@ ComputeHandle* NeuralNet::createComputeHandle(
   int gpuIdxForThisThread,
   int serverThreadIdx
 ) {
+  checkMaxBatchSizeForKernels(context, loadedModel, maxBatchSize);
   //Use whatever CUDA believes GPU 0 to be.
   if(gpuIdxForThisThread == -1)
     gpuIdxForThisThread = 0;
@@ -6253,7 +6327,7 @@ ComputeHandle* NeuralNet::createComputeHandle(
   // removed (see git history): it measured -10% to -30% on H100 and slightly negative on
   // 4090/Blackwell convnets, since the L2 set-aside starves everything else.
   ComputeHandle* gpuHandle = new ComputeHandle(
-    context,loadedModel,logger,prop.major,prop.minor,maxBatchSize,requireExactNNLen,inputsUseNHWC,useFP16,useNHWC
+    context,loadedModel,logger,gpuIdxForThisThread,prop.major,prop.minor,maxBatchSize,requireExactNNLen,inputsUseNHWC,useFP16,useNHWC
   );
   // Graphs are captured lazily, one batch size at a time, so this is logged here at startup and
   // not at the first capture. Only capture failures are logged later.
@@ -6274,6 +6348,7 @@ ComputeHandle* NeuralNet::createComputeHandle(
   int gpuIdxForThisThread,
   int serverThreadIdx
 ) {
+  checkMaxBatchSizeForKernels(context, loadedModel, maxBatchSize);
   //Use whatever HIP believes GPU 0 to be.
   if(gpuIdxForThisThread == -1)
     gpuIdxForThisThread = 0;
@@ -6449,7 +6524,10 @@ NeuralNet::BatchPolicy NeuralNet::getBatchPolicy(ConfigParser& cfg) {
 
 int NeuralNet::getNumEffectiveDevices(ConfigParser& cfg, const std::vector<int>& gpuIdxByServerThread) {
   (void)cfg;
-  std::set<int> distinctDevices(gpuIdxByServerThread.begin(), gpuIdxByServerThread.end());
+  // -1 (no device configured) selects device 0 in createComputeHandle.
+  std::set<int> distinctDevices;
+  for(int gpuIdx : gpuIdxByServerThread)
+    distinctDevices.insert(gpuIdx == -1 ? 0 : gpuIdx);
   return std::max(1, (int)distinctDevices.size());
 }
 
@@ -6673,16 +6751,18 @@ static void runForwardMaybeGraph(ComputeHandle* gpuHandle, int batchSize, cudaSt
          "this batch size will run uncaptured from now on" : "running this batch uncaptured and retrying the capture later"));
     runUncaptured();
   };
+  // See ForwardGraphCache. While another handle holds the lock exclusively, run this pass uncaptured
+  // and capture on a later use of this batch size.
 #ifdef KATAGO_GPU_HIP
-  // See rocmGraphCaptureMutex. While another handle is being created or destroyed, run this pass
-  // uncaptured and capture on a later use of this batch size.
   std::shared_lock<std::shared_mutex> captureLock(rocmGraphCaptureMutex(), std::try_to_lock);
+#else
+  std::shared_lock<std::shared_mutex> captureLock(cudaGraphCaptureMutex(gpuHandle->gpuIdx), std::try_to_lock);
+#endif
   if(!captureLock.owns_lock()) {
     gc.calls[batchSize] = 1;
     runUncaptured();
     return;
   }
-#endif
   if(cudaStreamBeginCapture(stream, cudaStreamCaptureModeRelaxed) != cudaSuccess) {
     giveUp("begin capture");
     return;

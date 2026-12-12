@@ -20,6 +20,12 @@
 
 #include <Eigen/Core>
 
+// The fast vectorized exp below needs Eigen 3.4. Older versions use Eigen's own exp, which is correct but
+// slower, so nets that use SiLU, Mish or attention run a few percent slower.
+#if !EIGEN_VERSION_AT_LEAST(3,4,0)
+#pragma message("KataGo: Eigen is older than 3.4. The Eigen backend works, but nets that use SiLU, Mish or attention run a few percent slower than with Eigen 3.4 or newer.")
+#endif
+
 #if defined(__linux__)
 #include <sys/mman.h>
 #endif

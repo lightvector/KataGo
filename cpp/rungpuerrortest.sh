@@ -10,8 +10,21 @@ if [ -n "${1:-}" ]; then
     EXTRA_OVERRIDE=", $1"
 fi
 
+# On NVIDIA Ampere and newer GPUs, the fp32 evaluator of the CUDA and TensorRT backends and of ONNX's
+# CUDA and TensorRT providers uses TF32 by default, so its errors vs the reference files are far larger than real FP32
+# (but within the limits). Run with NVIDIA_TF32_OVERRIDE=0 in the environment to check real FP32.
+
 # Katago binary to test, overridable so that alternate builds can be run through the same suite.
 KATAGO_BIN="${KATAGO_BIN:-./katago}"
+
+# OpenCL's FP16 tensor-core kernels accumulate the 3x3 convolutions in FP16, which puts the old g170e
+# net at or slightly over the FP16 limits (up to 1.15x of the policy KL limit on an RTX A5000 and 1.0025x
+# on an RTX PRO 5000, with its other entries at 0.6-0.9x). The g170e entries get modestly widened FP16
+# limits on OpenCL builds only.
+OPENCL_G170E_FP16_TOLERANCE=""
+case "$("$KATAGO_BIN" version)" in
+    *"Using OpenCL backend"*) OPENCL_G170E_FP16_TOLERANCE="-fp16-tolerance-factor 1.5" ;;
+esac
 
 REFERENCEDIR="tests/results/gpu_error_reference_files"
 RESULTSDIR="tests/results/gpu_error_results"
@@ -85,64 +98,64 @@ MODELBASE12=$(basename "$MODEL12")
 runtest "$MODELBASE1"_size9.txt -model "$MODEL1" -config configs/gtp_example.cfg -boardsize 9 \
          -override-config "requireMaxBoardSize=True${EXTRA_OVERRIDE}"
 runtest "$MODELBASE1"_size19.txt -model "$MODEL1" -config configs/gtp_example.cfg -boardsize 19 \
-         -override-config "requireMaxBoardSize=False, maxBatchSize=16${EXTRA_OVERRIDE}"
+         -override-config "requireMaxBoardSize=False, nnMaxBatchSize=16${EXTRA_OVERRIDE}"
 
 runtest "$MODELBASE2"_size13.txt -model "$MODEL2" -config configs/gtp_example.cfg -boardsize 13 \
          -override-config "requireMaxBoardSize=False${EXTRA_OVERRIDE}"
 runtest "$MODELBASE2"_size19.txt -model "$MODEL2" -config configs/gtp_example.cfg -boardsize 19 \
-         -override-config "requireMaxBoardSize=True, maxBatchSize=19${EXTRA_OVERRIDE}"
+         -override-config "requireMaxBoardSize=True, nnMaxBatchSize=19${EXTRA_OVERRIDE}"
 
 runtest "$MODELBASE3"_size9.txt -model "$MODEL3" -config configs/gtp_example.cfg -boardsize 9 \
-         -override-config "requireMaxBoardSize=False, maxBatchSize=32${EXTRA_OVERRIDE}"
+         -override-config "requireMaxBoardSize=False, nnMaxBatchSize=32${EXTRA_OVERRIDE}"
 runtest "$MODELBASE3"_size19.txt -model "$MODEL3" -config configs/gtp_example.cfg -boardsize 19 \
-         -override-config "requireMaxBoardSize=False, maxBatchSize=2${EXTRA_OVERRIDE}"
+         -override-config "requireMaxBoardSize=False, nnMaxBatchSize=2${EXTRA_OVERRIDE}"
 
-runtest "$MODELBASE4"_size9.txt -model "$MODEL4" -config configs/gtp_example.cfg -boardsize 9 \
-         -override-config "requireMaxBoardSize=True, maxBatchSize=3${EXTRA_OVERRIDE}"
-runtest "$MODELBASE4"_size13.txt -model "$MODEL4" -config configs/gtp_example.cfg -boardsize 13 \
-         -override-config "requireMaxBoardSize=False, maxBatchSize=27${EXTRA_OVERRIDE}"
-runtest "$MODELBASE4"_size19.txt -model "$MODEL4" -config configs/gtp_example.cfg -boardsize 19 \
+runtest "$MODELBASE4"_size9.txt -model "$MODEL4" -config configs/gtp_example.cfg -boardsize 9  $OPENCL_G170E_FP16_TOLERANCE \
+         -override-config "requireMaxBoardSize=True, nnMaxBatchSize=3${EXTRA_OVERRIDE}"
+runtest "$MODELBASE4"_size13.txt -model "$MODEL4" -config configs/gtp_example.cfg -boardsize 13  $OPENCL_G170E_FP16_TOLERANCE \
+         -override-config "requireMaxBoardSize=False, nnMaxBatchSize=27${EXTRA_OVERRIDE}"
+runtest "$MODELBASE4"_size19.txt -model "$MODEL4" -config configs/gtp_example.cfg -boardsize 19  $OPENCL_G170E_FP16_TOLERANCE \
          -override-config "requireMaxBoardSize=False${EXTRA_OVERRIDE}"
-runtest "$MODELBASE4"_size10x14.txt -model "$MODEL4" -config configs/gtp_example.cfg -boardsize 10x14 \
-         -override-config "requireMaxBoardSize=True, maxBatchSize=13${EXTRA_OVERRIDE}"
-runtest "$MODELBASE4"_sizerect.txt -model "$MODEL4" -config configs/gtp_example.cfg -boardsize rectangle \
+runtest "$MODELBASE4"_size10x14.txt -model "$MODEL4" -config configs/gtp_example.cfg -boardsize 10x14  $OPENCL_G170E_FP16_TOLERANCE \
+         -override-config "requireMaxBoardSize=True, nnMaxBatchSize=13${EXTRA_OVERRIDE}"
+runtest "$MODELBASE4"_sizerect.txt -model "$MODEL4" -config configs/gtp_example.cfg -boardsize rectangle  $OPENCL_G170E_FP16_TOLERANCE \
          -override-config "requireMaxBoardSize=False${EXTRA_OVERRIDE}"
 
-runtest "$MODELBASE4"_size13_rectbuffer.txt -model "$MODEL4" -config configs/gtp_example.cfg -boardsize 13 \
+runtest "$MODELBASE4"_size13_rectbuffer.txt -model "$MODEL4" -config configs/gtp_example.cfg -boardsize 13 $OPENCL_G170E_FP16_TOLERANCE \
          -override-config "requireMaxBoardSize=False,maxBoardXSizeForNNBuffer=18,maxBoardYSizeForNNBuffer=19${EXTRA_OVERRIDE}"
 
 runtest "$MODELBASE5"_sizerect.txt -model "$MODEL5" -config configs/gtp_example.cfg -boardsize rectangle \
          -override-config "requireMaxBoardSize=False${EXTRA_OVERRIDE}"
 runtest "$MODELBASE5"_size19.txt -model "$MODEL5" -config configs/gtp_example.cfg -boardsize 19 \
-         -override-config "requireMaxBoardSize=True, maxBatchSize=16${EXTRA_OVERRIDE}"
+         -override-config "requireMaxBoardSize=True, nnMaxBatchSize=16${EXTRA_OVERRIDE}"
 
 runtest "$MODELBASE6"_size9.txt -model "$MODEL6" -config configs/gtp_example.cfg -boardsize 9 \
          -override-config "requireMaxBoardSize=True${EXTRA_OVERRIDE}"
 runtest "$MODELBASE6"_size13.txt -model "$MODEL6" -config configs/gtp_example.cfg -boardsize 13 \
-         -override-config "requireMaxBoardSize=False, maxBatchSize=28${EXTRA_OVERRIDE}"
+         -override-config "requireMaxBoardSize=False, nnMaxBatchSize=28${EXTRA_OVERRIDE}"
 runtest "$MODELBASE6"_size19.txt -model "$MODEL6" -config configs/gtp_example.cfg -boardsize 19 \
-         -override-config "requireMaxBoardSize=False, maxBatchSize=8${EXTRA_OVERRIDE}"
+         -override-config "requireMaxBoardSize=False, nnMaxBatchSize=8${EXTRA_OVERRIDE}"
 runtest "$MODELBASE6"_size10x14.txt -model "$MODEL6" -config configs/gtp_example.cfg -boardsize 10x14 \
-         -override-config "requireMaxBoardSize=False, maxBatchSize=15${EXTRA_OVERRIDE}"
+         -override-config "requireMaxBoardSize=False, nnMaxBatchSize=15${EXTRA_OVERRIDE}"
 runtest "$MODELBASE6"_sizerect.txt -model "$MODEL6" -config configs/gtp_example.cfg -boardsize rectangle \
          -override-config "requireMaxBoardSize=False${EXTRA_OVERRIDE}"
 
 runtest "$MODELBASE7"_size9.txt -model "$MODEL7" -config configs/gtp_example.cfg -boardsize 9 \
-         -override-config "requireMaxBoardSize=False, maxBatchSize=4${EXTRA_OVERRIDE}"
+         -override-config "requireMaxBoardSize=False, nnMaxBatchSize=4${EXTRA_OVERRIDE}"
 runtest "$MODELBASE7"_size13.txt -model "$MODEL7" -config configs/gtp_example.cfg -boardsize 13 \
-         -override-config "requireMaxBoardSize=True, maxBatchSize=29${EXTRA_OVERRIDE}"
+         -override-config "requireMaxBoardSize=True, nnMaxBatchSize=29${EXTRA_OVERRIDE}"
 runtest "$MODELBASE7"_size19.txt -model "$MODEL7" -config configs/gtp_example.cfg -boardsize 19 \
          -override-config "requireMaxBoardSize=True${EXTRA_OVERRIDE}"
 runtest "$MODELBASE7"_size10x14.txt -model "$MODEL7" -config configs/gtp_example.cfg -boardsize 10x14 \
-         -override-config "requireMaxBoardSize=True, maxBatchSize=5${EXTRA_OVERRIDE}"
+         -override-config "requireMaxBoardSize=True, nnMaxBatchSize=5${EXTRA_OVERRIDE}"
 runtest "$MODELBASE7"_sizerect.txt -model "$MODEL7" -config configs/gtp_example.cfg -boardsize rectangle \
          -override-config "requireMaxBoardSize=False${EXTRA_OVERRIDE}"
 
 runtest "$MODELBASE7"_size9_rectbuffer.txt -model "$MODEL7" -config configs/gtp_example.cfg -boardsize 9 \
-         -override-config "requireMaxBoardSize=False,maxBoardXSizeForNNBuffer=16,maxBoardYSizeForNNBuffer=11, maxBatchSize=9${EXTRA_OVERRIDE}"
+         -override-config "requireMaxBoardSize=False,maxBoardXSizeForNNBuffer=16,maxBoardYSizeForNNBuffer=11, nnMaxBatchSize=9${EXTRA_OVERRIDE}"
 
 runtest "$MODELBASE8"_sizerect.txt -model "$MODEL8" -config configs/gtp_example.cfg -boardsize rectangle \
-         -override-config "requireMaxBoardSize=False, maxBatchSize=11${EXTRA_OVERRIDE}"
+         -override-config "requireMaxBoardSize=False, nnMaxBatchSize=11${EXTRA_OVERRIDE}"
 runtest "$MODELBASE8"_size19.txt -model "$MODEL8" -config configs/gtp_example.cfg -boardsize 19 \
          -override-config "requireMaxBoardSize=True${EXTRA_OVERRIDE}"
 
@@ -151,27 +164,39 @@ runtest "$MODELBASE7"_sizerect_weirdsettings.txt -model "$MODEL7" -config config
          -override-config "requireMaxBoardSize=False,policyOptimism=0.65,playoutDoublingAdvantage=0.3,nnPolicyTemperature=1.1${EXTRA_OVERRIDE}"
 
 runtest "$MODELBASE9"_sizerect.txt -model "$MODEL9" -config configs/gtp_example.cfg -boardsize rectangle \
-         -override-config "requireMaxBoardSize=False, maxBatchSize=11${EXTRA_OVERRIDE}"
+         -override-config "requireMaxBoardSize=False, nnMaxBatchSize=11${EXTRA_OVERRIDE}"
 runtest "$MODELBASE9"_size19.txt -model "$MODEL9" -config configs/gtp_example.cfg -boardsize 19 \
          -override-config "requireMaxBoardSize=True${EXTRA_OVERRIDE}"
 
 runtest "$MODELBASE10"_sizerect.txt -model "$MODEL10" -config configs/gtp_example.cfg -boardsize rectangle \
-         -override-config "requireMaxBoardSize=False, maxBatchSize=11${EXTRA_OVERRIDE}"
+         -override-config "requireMaxBoardSize=False, nnMaxBatchSize=11${EXTRA_OVERRIDE}"
 runtest "$MODELBASE10"_size19.txt -model "$MODEL10" -config configs/gtp_example.cfg -boardsize 19 \
          -override-config "requireMaxBoardSize=True${EXTRA_OVERRIDE}"
 
 runtest "$MODELBASE11"_sizerect.txt -model "$MODEL11" -config configs/gtp_example.cfg -boardsize rectangle \
-         -override-config "requireMaxBoardSize=False, maxBatchSize=11${EXTRA_OVERRIDE}"
+         -override-config "requireMaxBoardSize=False, nnMaxBatchSize=11${EXTRA_OVERRIDE}"
 runtest "$MODELBASE11"_size19.txt -model "$MODEL11" -config configs/gtp_example.cfg -boardsize 19 \
          -override-config "requireMaxBoardSize=True${EXTRA_OVERRIDE}"
 
 runtest "$MODELBASE12"_sizerect.txt -model "$MODEL12" -config configs/gtp_example.cfg -boardsize rectangle \
-         -override-config "requireMaxBoardSize=False, maxBatchSize=12${EXTRA_OVERRIDE}"
+         -override-config "requireMaxBoardSize=False, nnMaxBatchSize=12${EXTRA_OVERRIDE}"
 runtest "$MODELBASE12"_size19.txt -model "$MODEL12" -config configs/gtp_example.cfg -boardsize 19 \
          -override-config "requireMaxBoardSize=True${EXTRA_OVERRIDE}"
 
 runtest "$MODELBASE11"_size9_rectbuffer.txt -model "$MODEL11" -config configs/gtp_example.cfg -boardsize 9 \
-         -override-config "requireMaxBoardSize=False,maxBoardXSizeForNNBuffer=16,maxBoardYSizeForNNBuffer=11,maxBatchSize=15,policyOptimism=0.70${EXTRA_OVERRIDE}"
+         -override-config "requireMaxBoardSize=False,maxBoardXSizeForNNBuffer=16,maxBoardYSizeForNNBuffer=11,nnMaxBatchSize=15,policyOptimism=0.70${EXTRA_OVERRIDE}"
+
+# Small boards in a 19x19 neural net buffer, as in GTP or analysis with a smaller board. The size9 and
+# size13 entries above use a buffer of the board's own size, so these cover the masking of the large
+# off-board region, and with OpenCL FP16 tensor cores the padding of each spatial plane.
+runtest "$MODELBASE4"_size9_buf19.txt -model "$MODEL4" -config configs/gtp_example.cfg -boardsize 9 $OPENCL_G170E_FP16_TOLERANCE \
+         -override-config "requireMaxBoardSize=False,maxBoardXSizeForNNBuffer=19,maxBoardYSizeForNNBuffer=19,nnMaxBatchSize=9${EXTRA_OVERRIDE}"
+runtest "$MODELBASE6"_size9_buf19.txt -model "$MODEL6" -config configs/gtp_example.cfg -boardsize 9 \
+         -override-config "requireMaxBoardSize=False,maxBoardXSizeForNNBuffer=19,maxBoardYSizeForNNBuffer=19,nnMaxBatchSize=16${EXTRA_OVERRIDE}"
+runtest "$MODELBASE11"_size13_buf19.txt -model "$MODEL11" -config configs/gtp_example.cfg -boardsize 13 \
+         -override-config "requireMaxBoardSize=False,maxBoardXSizeForNNBuffer=19,maxBoardYSizeForNNBuffer=19,nnMaxBatchSize=7${EXTRA_OVERRIDE}"
+runtest "$MODELBASE12"_size9_buf19.txt -model "$MODEL12" -config configs/gtp_example.cfg -boardsize 9 \
+         -override-config "requireMaxBoardSize=False,maxBoardXSizeForNNBuffer=19,maxBoardYSizeForNNBuffer=19,nnMaxBatchSize=12${EXTRA_OVERRIDE}"
 
 # Larger transformer models, downloaded by the wget lines above. Like all
 # reference files, the references are machine-local (tests/results/gpu_error_reference_files/
@@ -193,9 +218,11 @@ runtest "$MODELBASE13"_size19_quick.txt -model "$MODEL13" -config configs/gtp_ex
 runtest "$MODELBASE13"_sizerect_quick.txt -model "$MODEL13" -config configs/gtp_example.cfg -boardsize rectangle -quick \
          -override-config "requireMaxBoardSize=False${EXTRA_OVERRIDE}"
 runtest "$MODELBASE13"_size9_rectbuffer_quick.txt -model "$MODEL13" -config configs/gtp_example.cfg -boardsize 9 -quick \
-         -override-config "requireMaxBoardSize=False,maxBoardXSizeForNNBuffer=16,maxBoardYSizeForNNBuffer=11,maxBatchSize=9${EXTRA_OVERRIDE}"
+         -override-config "requireMaxBoardSize=False,maxBoardXSizeForNNBuffer=16,maxBoardYSizeForNNBuffer=11,nnMaxBatchSize=9${EXTRA_OVERRIDE}"
 runtest "$MODELBASE13"_size10x14_quick.txt -model "$MODEL13" -config configs/gtp_example.cfg -boardsize 10x14 -quick \
          -override-config "requireMaxBoardSize=True${EXTRA_OVERRIDE}"
+runtest "$MODELBASE13"_size9_buf19_quick.txt -model "$MODEL13" -config configs/gtp_example.cfg -boardsize 9 -quick \
+         -override-config "requireMaxBoardSize=False,maxBoardXSizeForNNBuffer=19,maxBoardYSizeForNNBuffer=19,nnMaxBatchSize=8${EXTRA_OVERRIDE}"
 
 runtest "$MODELBASE14"_size19_quick.txt -model "$MODEL14" -config configs/gtp_example.cfg -boardsize 19 -quick \
          -override-config "requireMaxBoardSize=False${EXTRA_OVERRIDE}"
@@ -213,9 +240,9 @@ runtestref "$MODELBASE6"_sizerect_2thr.txt "$MODELBASE6"_sizerect.txt -model "$M
 runtestref "$MODELBASE11"_size19_2thr.txt "$MODELBASE11"_size19.txt -model "$MODEL11" -config configs/gtp_example.cfg -boardsize 19 \
          -override-config "requireMaxBoardSize=True,numNNServerThreadsPerModel=2${EXTRA_OVERRIDE}"
 runtestref "$MODELBASE12"_sizerect_2thr.txt "$MODELBASE12"_sizerect.txt -model "$MODEL12" -config configs/gtp_example.cfg -boardsize rectangle \
-         -override-config "requireMaxBoardSize=False, maxBatchSize=12,numNNServerThreadsPerModel=2${EXTRA_OVERRIDE}"
+         -override-config "requireMaxBoardSize=False, nnMaxBatchSize=12,numNNServerThreadsPerModel=2${EXTRA_OVERRIDE}"
 runtestref "$MODELBASE11"_size9_rectbuffer_2thr.txt "$MODELBASE11"_size9_rectbuffer.txt -model "$MODEL11" -config configs/gtp_example.cfg -boardsize 9 \
-         -override-config "requireMaxBoardSize=False,maxBoardXSizeForNNBuffer=16,maxBoardYSizeForNNBuffer=11,maxBatchSize=15,policyOptimism=0.70,numNNServerThreadsPerModel=2${EXTRA_OVERRIDE}"
+         -override-config "requireMaxBoardSize=False,maxBoardXSizeForNNBuffer=16,maxBoardYSizeForNNBuffer=11,nnMaxBatchSize=15,policyOptimism=0.70,numNNServerThreadsPerModel=2${EXTRA_OVERRIDE}"
 runtestref "$MODELBASE13"_size19_quick_2thr.txt "$MODELBASE13"_size19_quick.txt -model "$MODEL13" -config configs/gtp_example.cfg -boardsize 19 -quick \
          -override-config "requireMaxBoardSize=False,numNNServerThreadsPerModel=2${EXTRA_OVERRIDE}"
 

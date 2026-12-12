@@ -1,6 +1,7 @@
 #include "../neuralnet/desc.h"
 
 #include <cmath>
+#include <cstdint>
 #include <fstream>
 #include <zlib.h>
 
@@ -24,6 +25,12 @@ static void checkWeightFinite(float f, const string& name) {
 }
 #define CHECKFINITE(x, name) \
   { checkWeightFinite((x), name); }
+
+// Bounds on layer sizes read from a model file, far above any real model, so that a malformed file
+// cannot overflow the size computations below.
+static constexpr int MAX_CONV_SIZE = 1024;
+static constexpr int MAX_LAYER_CHANNELS = 1 << 20;
+static constexpr int MAX_ATTENTION_HEADS_OR_DIM = 4096;
 
 //For some strange reason, this function is noticeably faster than
 //float x; in >> x;
@@ -130,9 +137,18 @@ ConvLayerDesc::ConvLayerDesc(istream& in, bool binaryFloats) {
   if(convXSize % 2 != 1 || convYSize % 2 != 1)
     throw StringError(name + ": convolution filter sizes must be odd, found even sizes");
 
+  // Bound the sizes before multiplying them, so that the weight count cannot overflow. Backends
+  // index weights with int, so the count must also fit in an int.
+  if(convYSize > MAX_CONV_SIZE || convXSize > MAX_CONV_SIZE)
+    throw StringError(name + ": convolution filter size too large");
+  if(inChannels > MAX_LAYER_CHANNELS || outChannels > MAX_LAYER_CHANNELS)
+    throw StringError(name + ": number of in or out channels too large");
+  const size_t numWeights = (size_t)convYSize * convXSize * inChannels * outChannels;
+  if(numWeights > (size_t)INT32_MAX)
+    throw StringError(name + ": too many convolution weights");
+
   // Model file order is y,x,ic,oc
   // Cuda's order is oc,ic,y,x
-  int numWeights = convYSize * convXSize * inChannels * outChannels;
   weights.resize(numWeights);
   int ocStride = convYSize * convXSize * inChannels;
   int icStride = convYSize * convXSize;
@@ -140,7 +156,7 @@ ConvLayerDesc::ConvLayerDesc(istream& in, bool binaryFloats) {
   int xStride = 1;
 
   vector<float> floats;
-  readFloats(in, (size_t)convYSize * convXSize * inChannels * outChannels, binaryFloats, name, floats);
+  readFloats(in, numWeights, binaryFloats, name, floats);
   size_t idx = 0;
   for(int y = 0; y < convYSize; y++) {
     for(int x = 0; x < convXSize; x++) {
@@ -460,15 +476,20 @@ MatMulLayerDesc::MatMulLayerDesc(istream& in, bool binaryFloats) {
   if(inChannels <= 0 || outChannels <= 0)
     throw StringError(name + ": number of in and out channels must be positive");
 
+  if(inChannels > MAX_LAYER_CHANNELS || outChannels > MAX_LAYER_CHANNELS)
+    throw StringError(name + ": number of in or out channels too large");
+  const size_t numWeights = (size_t)inChannels * outChannels;
+  if(numWeights > (size_t)INT32_MAX)
+    throw StringError(name + ": too many matmul weights");
+
   // Model file order is ic,oc
   // Cublas order used is also ic,oc since we transpose
-  int numWeights = inChannels * outChannels;
   weights.resize(numWeights);
   int icStride = outChannels;
   int ocStride = 1;
 
   vector<float> floats;
-  readFloats(in, (size_t)inChannels * outChannels, binaryFloats, name, floats);
+  readFloats(in, numWeights, binaryFloats, name, floats);
   size_t idx = 0;
   for(int ic = 0; ic < inChannels; ic++) {
     for(int oc = 0; oc < outChannels; oc++) {
@@ -1195,6 +1216,9 @@ TransformerAttentionDesc::TransformerAttentionDesc(istream& in, bool binaryFloat
     throw StringError(name + ": numHeads must be divisible by numKVHeads");
   if(qHeadDim < 1 || vHeadDim < 1)
     throw StringError(name + ": head dims must be positive");
+  if(numHeads > MAX_ATTENTION_HEADS_OR_DIM || numKVHeads > MAX_ATTENTION_HEADS_OR_DIM ||
+     qHeadDim > MAX_ATTENTION_HEADS_OR_DIM || vHeadDim > MAX_ATTENTION_HEADS_OR_DIM)
+    throw StringError(name + ": transformer attention head count or head dim too large");
   // RoPE rotates interleaved channel pairs (2p, 2p+1), so qHeadDim must be even when rope is used.
   // All backends assume this (qHeadDim/2 pairs); guard here so an odd qHeadDim fails loudly at load
   // rather than silently dropping the last channel.
@@ -1215,6 +1239,16 @@ TransformerAttentionDesc::TransformerAttentionDesc(istream& in, bool binaryFloat
     throw StringError(name + Global::strprintf(": vProj.outChannels (%d) != numKVHeads*vHeadDim (%d)", vProj.outChannels, numKVHeads * vHeadDim));
   if(outProj.inChannels != numHeads * vHeadDim)
     throw StringError(name + Global::strprintf(": outProj.inChannels (%d) != numHeads*vHeadDim (%d)", outProj.inChannels, numHeads * vHeadDim));
+  // All of the block's inputs and its output have qProj.inChannels channels, which the enclosing
+  // block stack checks against the trunk.
+  if(preLN.numChannels != qProj.inChannels)
+    throw StringError(name + Global::strprintf(": preLN.numChannels (%d) != qProj.inChannels (%d)", preLN.numChannels, qProj.inChannels));
+  if(kProj.inChannels != qProj.inChannels)
+    throw StringError(name + Global::strprintf(": kProj.inChannels (%d) != qProj.inChannels (%d)", kProj.inChannels, qProj.inChannels));
+  if(vProj.inChannels != qProj.inChannels)
+    throw StringError(name + Global::strprintf(": vProj.inChannels (%d) != qProj.inChannels (%d)", vProj.inChannels, qProj.inChannels));
+  if(outProj.outChannels != qProj.inChannels)
+    throw StringError(name + Global::strprintf(": outProj.outChannels (%d) != qProj.inChannels (%d)", outProj.outChannels, qProj.inChannels));
 
   ropeNumKVHeads = 0;
   ropeNumPairs = 0;
@@ -1393,6 +1427,8 @@ TransformerFFNDesc::TransformerFFNDesc(istream& in, bool binaryFloats) {
   }
   linear2 = MatMulLayerDesc(in, binaryFloats);
 
+  if(preLN.numChannels != numChannels)
+    throw StringError(name + Global::strprintf(": preLN.numChannels (%d) != numChannels (%d)", preLN.numChannels, numChannels));
   if(linear1.inChannels != numChannels)
     throw StringError(name + Global::strprintf(": linear1.inChannels (%d) != numChannels (%d)", linear1.inChannels, numChannels));
   if(linear1.outChannels != ffnChannels)
@@ -2692,6 +2728,71 @@ int ModelDesc::maxConvChannels(int convXSize, int convYSize) const {
   };
   iterConvLayers(f);
   return c;
+}
+
+static void iterTransformerBlocksRecursive(
+  const std::vector<std::pair<int, unique_ptr_void>>& blocks,
+  const std::function<void(const TransformerAttentionDesc*)>& fAttention,
+  const std::function<void(const TransformerFFNDesc*)>& fFFN
+) {
+  for(size_t i = 0; i < blocks.size(); i++) {
+    if(blocks[i].first == TRANSFORMER_ATTENTION_BLOCK_KIND)
+      fAttention((const TransformerAttentionDesc*)blocks[i].second.get());
+    else if(blocks[i].first == TRANSFORMER_FFN_BLOCK_KIND)
+      fFFN((const TransformerFFNDesc*)blocks[i].second.get());
+    else if(blocks[i].first == NESTED_BOTTLENECK_BLOCK_KIND)
+      iterTransformerBlocksRecursive(
+        ((const NestedBottleneckResidualBlockDesc*)blocks[i].second.get())->blocks, fAttention, fFFN);
+  }
+}
+
+int ModelDesc::maxChannelsPerPosition(bool fusedProjections) const {
+  int c = trunk.trunkNumChannels;
+  iterConvLayers([&c](const ConvLayerDesc& desc) noexcept {
+    c = std::max(c, std::max(desc.inChannels, desc.outChannels));
+  });
+  iterTransformerBlocksRecursive(
+    trunk.blocks,
+    [&c,fusedProjections](const TransformerAttentionDesc* desc) {
+      if(fusedProjections)
+        c = std::max(c, desc->qProj.outChannels + desc->kProj.outChannels + desc->vProj.outChannels);
+      c = std::max(c, desc->qProj.outChannels);
+      c = std::max(c, desc->kProj.outChannels);
+      c = std::max(c, desc->vProj.outChannels);
+      c = std::max(c, desc->outProj.inChannels);
+      c = std::max(c, desc->numHeads * std::max(desc->qHeadDim, desc->vHeadDim));
+    },
+    [&c,fusedProjections](const TransformerFFNDesc* desc) {
+      c = std::max(c, desc->numChannels);
+      c = std::max(c, desc->ffnChannels);
+      if(fusedProjections && desc->useSwiGLU)
+        c = std::max(c, 2 * desc->ffnChannels);
+    }
+  );
+  return c;
+}
+
+int ModelDesc::maxAttentionHeads() const {
+  int h = 0;
+  iterTransformerBlocksRecursive(
+    trunk.blocks,
+    [&h](const TransformerAttentionDesc* desc) { h = std::max(h, desc->numHeads); },
+    [](const TransformerFFNDesc*) {}
+  );
+  return h;
+}
+
+void ModelDesc::checkMaxBatchSizeFits(
+  const string& backendName, const string& tensorDescription,
+  int maxBatchSize, int64_t eltsPerBatchRow, int64_t maxElements
+) {
+  if(eltsPerBatchRow <= 0 || (int64_t)maxBatchSize * eltsPerBatchRow <= maxElements)
+    return;
+  const int64_t largestBatchSize = maxElements / eltsPerBatchRow;
+  throw StringError(
+    backendName + " backend: nnMaxBatchSize is " + Global::intToString(maxBatchSize) +
+    ", but at most " + Global::int64ToString(largestBatchSize) + " is supported for this neural net at this board size (" +
+    tensorDescription + " would exceed " + Global::int64ToString(maxElements) + " elements). Lower nnMaxBatchSize.");
 }
 
 double ModelDesc::getTrunkSpatialConvDepth() const {

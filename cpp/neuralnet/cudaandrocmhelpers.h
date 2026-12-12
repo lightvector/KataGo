@@ -130,8 +130,10 @@ void customCudaFlashAttention(
   const half* Q, const half* K, const half* V, const half* mask, half* output,
   int batchSize, int seqLen, int numHeads, int numKVHeads, int qHeadDim, int vHeadDim, cudaStream_t stream
 );
+//Whether customCudaFlashAttention is instantiated for these head dims.
+bool customCudaFlashAttentionSupportsShape(int qHeadDim, int vHeadDim);
 
-//Tensor-core (mma.sync) flash attention, CUDA-only and sm_80+ only. Same semantics as
+//Tensor-core (mma.sync) flash attention, CUDA-only, compute capability 7.5+. Same semantics as
 //customCudaFlashAttention except that Q and K/V take explicit per-token row strides (in
 //halfs), allowing them to be interior slices of a combined projection output. Returns false
 //without launching anything if the build, shape, strides, or alignment do not support it -

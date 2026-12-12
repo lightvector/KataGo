@@ -454,6 +454,12 @@ struct ComputeContext {
         useFP16TensorCores = tuneParams.shouldUseFP16TensorCores;
         useFP16TensorCoresFor1x1 = tuneParams.shouldUseFP16TensorCoresFor1x1;
       }
+      // FP16 tensor cores for 1x1 convolutions (the hgemmWmmaNCHW kernel) are only used when FP16
+      // tensor cores are also used for the batched matrix multiplies (hgemmWmma, which the 3x3
+      // convolutions use). The tuner only recommends that combination, and CompiledPrograms only
+      // compiles the 1x1 kernel in that case.
+      if(!useFP16TensorCores)
+        useFP16TensorCoresFor1x1 = false;
 
       CompiledPrograms* compiledPrograms = new CompiledPrograms(
         device->context, deviceIds, tuneParams,
@@ -737,10 +743,11 @@ struct ComputeHandleInternal {
       xgemmBatchedNNKernel = clCreateKernel(progs->xgemmProgram, "hgemmWmmaBatched", &err);
     else
       xgemmBatchedNNKernel = clCreateKernel(progs->xgemmProgram, "XgemmBatched", &err);
+    CHECK_ERR(err);
     if(usingFP16TensorCoresFor1x1) {
       hgemmWmmaNCHWKernel = clCreateKernel(progs->hgemmWmmaNCHWProgram, "hgemmWmmaNCHW", &err);
+      CHECK_ERR(err);
     }
-    CHECK_ERR(err);
   }
 
   ~ComputeHandleInternal();
@@ -833,7 +840,7 @@ static void addChannelBiases(ComputeHandleInternal* handle, cl_mem src, cl_mem b
 // would not fit in a positive int, and returns it as int for the kernel arg.
 static int checkedTotalElts(int64_t a, int64_t b, int64_t c, const char* whatKernel) {
   int64_t total = a * b * c;
-  if(total >= (int64_t)2147483647)
+  if(total > TensorLimits::MAX_ELEMENTS_INT32_INDEXED)
     throw StringError(
       std::string(whatKernel) + ": total element count " + Global::int64ToString(total) +
       " exceeds the 32-bit index limit used by this kernel");
@@ -1275,8 +1282,8 @@ struct ConvLayer {
     int outChannelsPadded = roundUpToMultipleInt(outChannels, handle->getXGemmNPaddingMult());
     int inChannelsPadded = roundUpToMultipleInt(inChannels, handle->getXGemmKPaddingMult());
     elts = ConvWorkspaceEltsNeeded(
-      numTilesTotalPadded * inChannelsPadded * inTileXYSize,
-      numTilesTotalPadded * outChannelsPadded * inTileXYSize
+      (size_t)numTilesTotalPadded * inChannelsPadded * inTileXYSize,
+      (size_t)numTilesTotalPadded * outChannelsPadded * inTileXYSize
     );
     // No separate pad buffer needed for WMMA 1x1 - input is pre-padded to paddedNNXYLen
     return elts;
@@ -3148,17 +3155,19 @@ struct Trunk {
     debugPrint3D(string("After initial conv"), handle, trunk, batchSize, trunkNumChannels);
     #endif
 
-    //Feed the matmul into trunkScratch, which will certainly be a big enough buffer
-    initialMatMul->apply(handle,batchSize,inputGlobal,trunkScratch.buf);
+    //The matmul and metadata encoder outputs are FP32 per batch and channel, so they get their own buffer.
+    //Writing them into trunkScratch would leave FP32 bit patterns in its spatial padding, which no later kernel
+    //overwrites, and the residual adds would carry them into the trunk as arbitrary FP16 values, including inf/NaN.
+    SizedBuf<cl_mem> channelBiases(scratch->allocator, scratch->getBufSizeFloat(trunkNumChannels));
+    initialMatMul->apply(handle,batchSize,inputGlobal,channelBiases.buf);
     //Then accumulate it into trunk, broadcasting during the process
-    addChannelBiases(handle, trunk, trunkScratch.buf, batchSize * trunkNumChannels, paddedNNXYLen);
+    addChannelBiases(handle, trunk, channelBiases.buf, batchSize * trunkNumChannels, paddedNNXYLen);
 
     if(sgfMetadataEncoder != nullptr) {
       testAssert(inputMeta != NULL);
-      //Feed the result into trunkScratch
-      sgfMetadataEncoder->apply(handle,scratch,batchSize,inputMeta,trunkScratch.buf);
+      sgfMetadataEncoder->apply(handle,scratch,batchSize,inputMeta,channelBiases.buf);
       //Then accumulate it into trunk, broadcasting during the process
-      addChannelBiases(handle, trunk, trunkScratch.buf, batchSize * trunkNumChannels, paddedNNXYLen);
+      addChannelBiases(handle, trunk, channelBiases.buf, batchSize * trunkNumChannels, paddedNNXYLen);
     }
     else {
       testAssert(inputMeta == NULL);
@@ -3484,6 +3493,15 @@ struct Model {
       throw StringError(Global::strprintf("nnYLen (%d) is greater than NNPos::MAX_BOARD_LEN (%d)",
         nnYLen, NNPos::MAX_BOARD_LEN
       ));
+    // Most kernels index a tensor of batch * padded board positions * channels with 32-bit ints.
+    {
+      const int maxChannels = desc->maxChannelsPerPosition();
+      ModelDesc::checkMaxBatchSizeFits(
+        "OpenCL",
+        "its widest activation tensor, with " + Global::intToString(maxChannels) + " channels over " +
+        Global::intToString(paddedNNXYLen) + " padded board positions,",
+        maxBatchSize, (int64_t)paddedNNXYLen * maxChannels, TensorLimits::MAX_ELEMENTS_INT32_INDEXED);
+    }
 
     numInputChannels = desc->numInputChannels;
     numInputGlobalChannels = desc->numInputGlobalChannels;
@@ -3529,11 +3547,39 @@ struct Model {
 
 
   ConvWorkspaceEltsNeeded requiredConvWorkspaceElts(ComputeHandleInternal* handle) const {
+    return requiredConvWorkspaceElts(handle, maxBatchSize);
+  }
+  ConvWorkspaceEltsNeeded requiredConvWorkspaceElts(ComputeHandleInternal* handle, int batchSize) const {
     ConvWorkspaceEltsNeeded maxElts;
-    maxElts = ConvWorkspaceEltsNeeded::getMax(maxElts,trunk->requiredConvWorkspaceElts(handle,maxBatchSize));
-    maxElts = ConvWorkspaceEltsNeeded::getMax(maxElts,policyHead->requiredConvWorkspaceElts(handle,maxBatchSize));
-    maxElts = ConvWorkspaceEltsNeeded::getMax(maxElts,valueHead->requiredConvWorkspaceElts(handle,maxBatchSize));
+    maxElts = ConvWorkspaceEltsNeeded::getMax(maxElts,trunk->requiredConvWorkspaceElts(handle,batchSize));
+    maxElts = ConvWorkspaceEltsNeeded::getMax(maxElts,policyHead->requiredConvWorkspaceElts(handle,batchSize));
+    maxElts = ConvWorkspaceEltsNeeded::getMax(maxElts,valueHead->requiredConvWorkspaceElts(handle,batchSize));
     return maxElts;
+  }
+
+  // The Winograd convolution kernels index their workspaces with 32-bit ints. The workspace size depends
+  // on the tuned tile size and padding, so this is checked separately from the activation tensors.
+  void checkConvWorkspaceFits(ComputeHandleInternal* handle) const {
+    const size_t maxElts = (size_t)TensorLimits::MAX_ELEMENTS_INT32_INDEXED;
+    auto fits = [&](int batchSize) {
+      ConvWorkspaceEltsNeeded elts = requiredConvWorkspaceElts(handle, batchSize);
+      return elts.size1 <= maxElts && elts.size2 <= maxElts;
+    };
+    if(fits(maxBatchSize))
+      return;
+    int lo = 0;
+    int hi = maxBatchSize;
+    while(hi - lo > 1) {
+      int mid = lo + (hi - lo) / 2;
+      if(fits(mid))
+        lo = mid;
+      else
+        hi = mid;
+    }
+    throw StringError(
+      "OpenCL backend: nnMaxBatchSize is " + Global::intToString(maxBatchSize) + ", but at most " +
+      Global::intToString(lo) + " is supported for this neural net at this board size (its convolution workspace " +
+      "would exceed " + Global::uint64ToString(maxElts) + " elements). Lower nnMaxBatchSize.");
   }
 
 
@@ -3706,6 +3752,7 @@ struct Buffers {
     ownershipElts = m.valueHead->ownershipChannels * batchXYElts;
     ownership = createReadWriteBuffer(handle, ownershipElts, useFP16);
 
+    m.checkConvWorkspaceFits(handle);
     ConvWorkspaceEltsNeeded convWorkspaceElts = m.requiredConvWorkspaceElts(handle);
     convWorkspace = createReadWriteBuffer(handle, convWorkspaceElts.size1, useFP16);
     convWorkspace2 = createReadWriteBuffer(handle, convWorkspaceElts.size2, useFP16);

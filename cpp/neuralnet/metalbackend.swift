@@ -43,7 +43,12 @@ public func createMetalComputeContext(
 
 /// Handle that wraps the loaded MLModel for inference
 public class CoreMLComputeHandle {
-    let model: MLModel
+    // Optional only so that deinit can release it before deleting its compiled bundle.
+    private var model: MLModel?
+    /// The compiled .mlmodelc that the model was loaded from. MLModel may read it lazily while the
+    /// model is alive, so it is deleted in deinit. Each handle compiles its own bundle, and bundles
+    /// are never reused across runs.
+    let compiledModelURL: URL
     let nnXLen: Int32
     let nnYLen: Int32
     let optimizeIdentityMask: Bool
@@ -69,7 +74,7 @@ public class CoreMLComputeHandle {
         static let scoreValueOutput = "value_sv3_bias"
     }
 
-    init(model: MLModel, nnXLen: Int32, nnYLen: Int32,
+    init(model: MLModel, compiledModelURL: URL, nnXLen: Int32, nnYLen: Int32,
          optimizeIdentityMask: Bool,
          numInputChannels: Int,
          numInputGlobalChannels: Int,
@@ -79,6 +84,7 @@ public class CoreMLComputeHandle {
          numScoreValueChannels: Int,
          numOwnershipChannels: Int) {
         self.model = model
+        self.compiledModelURL = compiledModelURL
         self.nnXLen = nnXLen
         self.nnYLen = nnYLen
         self.optimizeIdentityMask = optimizeIdentityMask
@@ -89,6 +95,11 @@ public class CoreMLComputeHandle {
         self.numValueChannels = numValueChannels
         self.numScoreValueChannels = numScoreValueChannels
         self.numOwnershipChannels = numOwnershipChannels
+    }
+
+    deinit {
+        model = nil
+        try? FileManager.default.removeItem(at: compiledModelURL)
     }
 
     /// Run inference on a batch of inputs
@@ -192,7 +203,7 @@ public class CoreMLComputeHandle {
 
         // Run prediction
         let featureProvider = try MLDictionaryFeatureProvider(dictionary: inputDict)
-        let prediction = try model.prediction(from: featureProvider)
+        let prediction = try model!.prediction(from: featureProvider)
 
         // Extract outputs and copy to output buffers
         extractOutputs(
@@ -367,6 +378,9 @@ public func createCoreMLComputeHandle(
     // Ensure temp file is deleted regardless of success/failure
     defer { deleteSourceModel(at: mlpackagePath, serverThreadIdx: serverThreadIdx) }
 
+    // The compiled bundle, once it exists, so that a failed load below can delete it.
+    var compiledBundleURL: URL? = nil
+
     // Load Core ML model (already converted by C++ katagocoreml library)
     do {
         let config = MLModelConfiguration()
@@ -374,6 +388,7 @@ public func createCoreMLComputeHandle(
 
         printError("Metal backend \(serverThreadIdx): Compiling model...")
         let compiledURL = try MLModel.compileModel(at: mlpackagePath)
+        compiledBundleURL = compiledURL
 
         // compileModel(at:) writes the .mlmodelc into NSTemporaryDirectory(), which
         // ignores TMPDIR. Move it next to the .mlpackage the C++ side passed in
@@ -381,13 +396,14 @@ public func createCoreMLComputeHandle(
         // shares that directory's lifetime. Derive the destination from that path
         // rather than resolving the temp directory again here.
         // A failed move is not fatal: load from where compileModel left the bundle.
-        // Do not delete the compiled bundle on either path: MLModel may read it lazily.
+        // The handle deletes the bundle when it is freed (see CoreMLComputeHandle).
         let stagedURL = mlpackagePath.deletingLastPathComponent()
             .appendingPathComponent(compiledURL.lastPathComponent)
         let modelURL: URL
         do {
             try FileManager.default.moveItem(at: compiledURL, to: stagedURL)
             modelURL = stagedURL
+            compiledBundleURL = stagedURL
         } catch {
             printError("Metal backend \(serverThreadIdx): Warning: Failed to move compiled model to \(stagedURL.path), loading it from \(compiledURL.path): \(error)")
             modelURL = compiledURL
@@ -400,6 +416,7 @@ public func createCoreMLComputeHandle(
 
         return CoreMLComputeHandle(
             model: model,
+            compiledModelURL: modelURL,
             nnXLen: context.nnXLen,
             nnYLen: context.nnYLen,
             optimizeIdentityMask: optimizeMask,
@@ -413,6 +430,9 @@ public func createCoreMLComputeHandle(
         )
     } catch {
         printError("Metal backend: Failed to load model: \(error)")
+        if let url = compiledBundleURL {
+            try? FileManager.default.removeItem(at: url)
+        }
         return nil
     }
 }

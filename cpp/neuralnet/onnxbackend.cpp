@@ -216,6 +216,20 @@ ComputeContext* NeuralNet::createComputeContext(
   // Provider selection. OpenVINO is the EP used for Intel Arc GPUs.
   ctx->providerName = getRequiredProviderLowercase(cfg);
 
+  {
+    bool knownProvider = false;
+    for(const char* p : kKnownProviders) {
+      if(ctx->providerName == p) {
+        knownProvider = true;
+        break;
+      }
+    }
+    if(!knownProvider)
+      throw StringError(
+        "ONNX backend: unknown onnxProvider '" + ctx->providerName +
+        "'. Known providers: cpu, openvino, cuda, tensorrt, migraphx, coreml, directml.");
+  }
+
   // OpenVINO EP options.
   ctx->openvinoDeviceType = cfg.contains("onnxOpenVINODeviceType") ? cfg.getString("onnxOpenVINODeviceType") : "GPU";
   ctx->openvinoCacheDir = cfg.contains("onnxOpenVINOCacheDir") ? cfg.getString("onnxOpenVINOCacheDir") : "";
@@ -316,20 +330,6 @@ ComputeContext* NeuralNet::createComputeContext(
           " is not supported. For CPU inference use onnxProvider = cpu (or the Eigen backend); "
           "the OpenVINO provider is for GPU/NPU acceleration only.");
     }
-  }
-
-  {
-    bool knownProvider = false;
-    for(const char* p : kKnownProviders) {
-      if(ctx->providerName == p) {
-        knownProvider = true;
-        break;
-      }
-    }
-    if(!knownProvider)
-      throw StringError(
-        "ONNX backend: unknown onnxProvider '" + ctx->providerName +
-        "'. Known providers: cpu, openvino, cuda, tensorrt, migraphx, coreml, directml.");
   }
 
   if(logger != NULL)
@@ -581,11 +581,14 @@ struct ComputeHandle {
         logger->write("ONNX backend: CUDA execution provider enabled, device_id=" + Global::intToString((int)cudaOpts.device_id));
     }
     else if(provider == "tensorrt") {
-      OrtTensorRTProviderOptions trtOpts{};
-      trtOpts.device_id = (unsigned int)(deviceIdxForThread >= 0 ? deviceIdxForThread : 0);
-      sessionOpts.AppendExecutionProvider_TensorRT(trtOpts);
+      // The V2 options start from ORT's defaults. The legacy OrtTensorRTProviderOptions struct has no
+      // constructor, so zero-filling it sets some options to invalid values that ORT warns about.
+      const int deviceId = deviceIdxForThread >= 0 ? deviceIdxForThread : 0;
+      Ort::TensorRTProviderOptions trtOpts;
+      trtOpts.Update({{"device_id", Global::intToString(deviceId)}});
+      sessionOpts.AppendExecutionProvider_TensorRT_V2(*trtOpts);
       if(logger != NULL)
-        logger->write("ONNX backend: TensorRT execution provider enabled, device_id=" + Global::intToString((int)trtOpts.device_id));
+        logger->write("ONNX backend: TensorRT execution provider enabled, device_id=" + Global::intToString(deviceId));
     }
     else if(provider == "migraphx") {
       OrtMIGraphXProviderOptions migraphxOpts{};
@@ -822,11 +825,33 @@ ComputeHandle* NeuralNet::createComputeHandle(
   int gpuIdxForThisThread,
   int serverThreadIdx
 ) {
-  // ONNX Runtime sessions support dynamic batch sizes, but the InputBuffers maxBatchSize
-  // field still enforces the upper bound at inference time.
-  (void)maxBatchSize;
   if(inputsUseNHWC)
     throw StringError("ONNX backend: inputsUseNHWC = true not supported, must use NCHW");
+
+  // Bound the largest tensors of the graph at nnMaxBatchSize. The graph materializes the attention
+  // scores (batch * heads * positions^2), and the CUDA provider's Softmax fails past 2^31 elements.
+  // OpenVINO and CoreML likely limit single buffers to about 4 GB, and DirectML possibly to 2 GB, hence
+  // the smaller bounds for them. A model loaded from an .onnx file has no layer
+  // descriptions here, so this check passes trivially for it.
+  {
+    const ModelDesc& desc = loadedModel->modelDesc;
+    const string threadProvider = getThreadProvider(context, serverThreadIdx);
+    const int64_t maxElements =
+      threadProvider == "directml" ? TensorLimits::MAX_ELEMENTS_2GB_BUFFERS :
+      (threadProvider == "openvino" || threadProvider == "coreml") ? TensorLimits::MAX_ELEMENTS_4GB_BUFFERS :
+      TensorLimits::MAX_ELEMENTS_INT32_INDEXED;
+    const int64_t numPositions = (int64_t)context->nnXLen * context->nnYLen;
+    const int maxChannels = desc.maxChannelsPerPosition();
+    const int maxHeads = desc.maxAttentionHeads();
+    ModelDesc::checkMaxBatchSizeFits(
+      "ONNX (" + threadProvider + ")",
+      "its widest activation tensor, with " + Global::intToString(maxChannels) + " values per board position,",
+      maxBatchSize, numPositions * maxChannels, maxElements);
+    ModelDesc::checkMaxBatchSizeFits(
+      "ONNX (" + threadProvider + ")",
+      "its attention scores, with " + Global::intToString(maxHeads) + " heads over every pair of board positions,",
+      maxBatchSize, (int64_t)maxHeads * numPositions * numPositions, maxElements);
+  }
 
   if(logger != NULL) {
     logger->write("ONNX backend thread " + Global::intToString(serverThreadIdx) +
@@ -1100,6 +1125,24 @@ void NeuralNet::getOutput(
       "ONNX backend: graph is missing expected outputs "
       "(OutputPolicyPass/OutputPolicy/OutputValue/OutputScoreValue/OutputOwnership)");
 
+  // The graph's declared output shapes are checked at load, but ONNX Runtime does not enforce them, so
+  // a .onnx file whose computed outputs differ from what it declares would otherwise be read out of
+  // bounds below.
+  auto checkOutputSize = [&](int idx, size_t singleElts) {
+    const size_t expected = singleElts * (size_t)runBatchSize;
+    const size_t actual = outputTensors[idx].GetTensorTypeAndShapeInfo().GetElementCount();
+    if(actual != expected)
+      throw StringError(
+        "ONNX backend: output " + gpuHandle->outputNames[idx] + " has " + Global::uint64ToString(actual) +
+        " elements, expected " + Global::uint64ToString(expected) + " for batch size " +
+        Global::intToString(runBatchSize));
+  };
+  checkOutputSize(policyPassIdx, inputBuffers->singlePolicyPassResultElts);
+  checkOutputSize(policyIdx, inputBuffers->singlePolicyResultElts);
+  checkOutputSize(valueIdx, inputBuffers->singleValueResultElts);
+  checkOutputSize(scoreValueIdx, inputBuffers->singleScoreValueResultElts);
+  checkOutputSize(ownershipIdx, inputBuffers->singleOwnershipResultElts);
+
   const float* policyPassData = outputTensors[policyPassIdx].GetTensorData<float>();
   const float* policyData = outputTensors[policyIdx].GetTensorData<float>();
   const float* valueData = outputTensors[valueIdx].GetTensorData<float>();
@@ -1288,7 +1331,10 @@ int NeuralNet::getNumEffectiveDevices(ConfigParser& cfg, const std::vector<int>&
   // test evaluators that never select a provider at all.
   string provider = Global::toLower(cfg.contains("onnxProvider") ? cfg.getString("onnxProvider") : "cpu");
   if(provider != "openvino") {
-    std::set<int> distinctDevices(gpuIdxByServerThread.begin(), gpuIdxByServerThread.end());
+    // -1 (no device configured) selects device 0 in the ComputeHandle constructor.
+    std::set<int> distinctDevices;
+    for(int gpuIdx : gpuIdxByServerThread)
+      distinctDevices.insert(gpuIdx == -1 ? 0 : gpuIdx);
     return std::max(1, (int)distinctDevices.size());
   }
   // OpenVINO selects devices by device-type string, with the thread's gpu index only refining it

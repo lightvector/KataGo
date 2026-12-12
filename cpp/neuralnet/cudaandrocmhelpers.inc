@@ -34,6 +34,8 @@
 #include <stdexcept>
 #include <string>
 
+#include "../neuralnet/tensorlimits.h"
+
 
 //TODO maybe tune this number, it varies by GPU
 static const int targetNumThreads = 512;
@@ -41,12 +43,12 @@ static const int targetNumThreads = 512;
 // The custom kernels below compute flattened element indices in 32-bit int (e.g.
 // (n*cSize+c)*xySize+xy). For every board/batch/channel size KataGo actually runs this stays well
 // under INT_MAX, but an extreme size would silently overflow into out-of-bounds memory access rather
-// than fail cleanly. Guard the launchers: throw loudly if the total element count (the largest index
-// any kernel here forms) does not fit in a positive int. Takes the dimensions as int64 so the
-// product itself can't overflow during the check.
+// than fail cleanly. Guard the launchers: throw loudly if the total element count exceeds
+// TensorLimits::MAX_ELEMENTS_INT32_INDEXED, the same limit the backend checks at load. Takes the
+// dimensions as int64 so the product itself can't overflow during the check.
 static void checkBufferIndexFitsInt(int64_t a, int64_t b, int64_t c, const char* whatKernel) {
   int64_t total = a * b * c;
-  if(total >= (int64_t)2147483647)  // INT_MAX; indices range over [0,total) so total itself must fit
+  if(total > TensorLimits::MAX_ELEMENTS_INT32_INDEXED)
     throw std::runtime_error(
       std::string(whatKernel) + ": total element count " + std::to_string(total) +
       " exceeds the 32-bit index limit used by this kernel");
@@ -3131,7 +3133,7 @@ bool customCudaFlashAttentionMmaSupported() {
 
 //--------------------------------------------------------------------------------------------------------------
 // FlashAttention-style scaled dot product attention with online softmax (tiled).
-// Grid: (numQGroups, batchSize * numHeads), block: BLOCK_Q threads.
+// Grid: (numQGroups, numHeads, batchSize), block: BLOCK_Q threads.
 // Each thread handles Q_PER_THREAD query positions, separated by BLOCK_Q within a workgroup.
 // BLOCK_KV K/V rows are loaded into shared memory and reused across BLOCK_Q*Q_PER_THREAD queries.
 // Layout: BSHD row-major (see header). Templated on qHeadDim/vHeadDim so inner loops unroll.
@@ -3148,9 +3150,8 @@ void flashAttentionTiledImpl(
 ) {
   const int tid = threadIdx.x;
   const int qBlockStart = blockIdx.x * (BLOCK_Q * Q_PER_THREAD);
-  const int bh = blockIdx.y;
-  const int n = bh / numHeads;
-  const int h = bh % numHeads;
+  const int n = blockIdx.z;
+  const int h = blockIdx.y;
   const int kvh = h * numKVHeads / numHeads;
 
   const int qTotalDim = numHeads * qHeadDim;
@@ -3309,7 +3310,7 @@ void flashAttentionKernelHalf(
 #define FA_LAUNCH_FLOAT(QD, VD, BQ, BKV, QPT)                                   \
   do {                                                                          \
     int totalQPerBlock = (BQ) * (QPT);                                          \
-    dim3 grid((seqLen + totalQPerBlock - 1) / totalQPerBlock, batchSize * numHeads); \
+    dim3 grid((seqLen + totalQPerBlock - 1) / totalQPerBlock, numHeads, batchSize); \
     flashAttentionKernelFloat<(QD), (VD), (BQ), (BKV), (QPT)><<<grid, (BQ), 0, stream>>>( \
       Q, K, V, mask, output, seqLen, numHeads, numKVHeads, scale);              \
   } while(0)
@@ -3317,7 +3318,7 @@ void flashAttentionKernelHalf(
 #define FA_LAUNCH_HALF(QD, VD, BQ, BKV, QPT)                                    \
   do {                                                                          \
     int totalQPerBlock = (BQ) * (QPT);                                          \
-    dim3 grid((seqLen + totalQPerBlock - 1) / totalQPerBlock, batchSize * numHeads); \
+    dim3 grid((seqLen + totalQPerBlock - 1) / totalQPerBlock, numHeads, batchSize); \
     flashAttentionKernelHalf<(QD), (VD), (BQ), (BKV), (QPT)><<<grid, (BQ), 0, stream>>>(  \
       Q, K, V, mask, output, seqLen, numHeads, numKVHeads, scale);              \
   } while(0)
@@ -3326,8 +3327,8 @@ void customCudaFlashAttention(
   const float* Q, const float* K, const float* V, const float* mask, float* output,
   int batchSize, int seqLen, int numHeads, int numKVHeads, int qHeadDim, int vHeadDim, cudaStream_t stream
 ) {
-  if(batchSize * numHeads > 65535)
-    throw std::runtime_error("customCudaFlashAttention: batchSize * numHeads too large");
+  if(batchSize > 65535 || numHeads > 65535)
+    throw std::runtime_error("customCudaFlashAttention: batchSize or numHeads too large");
   float scale = 1.0f / sqrtf((float)qHeadDim);
   // Only (qHeadDim,vHeadDim) pairs that stay comfortably under the 255-register-per-thread cap on
   // EVERY target arch are instantiated. The per-thread qReg[qHeadDim]+acc[vHeadDim] arrays (at
@@ -3347,8 +3348,8 @@ void customCudaFlashAttention(
   const half* Q, const half* K, const half* V, const half* mask, half* output,
   int batchSize, int seqLen, int numHeads, int numKVHeads, int qHeadDim, int vHeadDim, cudaStream_t stream
 ) {
-  if(batchSize * numHeads > 65535)
-    throw std::runtime_error("customCudaFlashAttention: batchSize * numHeads too large");
+  if(batchSize > 65535 || numHeads > 65535)
+    throw std::runtime_error("customCudaFlashAttention: batchSize or numHeads too large");
   float scale = 1.0f / sqrtf((float)qHeadDim);
   // See the float overload above for why only these small pairs are instantiated (255-register cap,
   // arch-dependent spills for head dims >= 96).
@@ -3362,6 +3363,16 @@ void customCudaFlashAttention(
 
 #undef FA_LAUNCH_FLOAT
 #undef FA_LAUNCH_HALF
+
+bool customCudaFlashAttentionSupportsShape(int qHeadDim, int vHeadDim) {
+  // Must match the instantiated pairs in the two launchers above.
+  return
+    (qHeadDim == 32 && vHeadDim == 32) ||
+    (qHeadDim == 32 && vHeadDim == 16) ||
+    (qHeadDim == 64 && vHeadDim == 64) ||
+    (qHeadDim == 64 && vHeadDim == 32) ||
+    (qHeadDim == 32 && vHeadDim == 64);
+}
 
 //--------------------------------------------------------------------------------------------------------------
 // Convert mask [batchSize, seqLen] (0/1) into a fully-materialized additive attention bias of shape

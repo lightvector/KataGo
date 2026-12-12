@@ -130,7 +130,7 @@ int MainCmds::benchmarknn(const vector<string>& args) {
   const string expectedSha256 = "";
   const int maxBatchSize =
     batchSizeOverride > 0 ? batchSizeOverride :
-    cfg.contains("nnMaxBatchSize") ? cfg.getInt("nnMaxBatchSize",1,65536) :
+    cfg.contains("nnMaxBatchSize") ? cfg.getInt("nnMaxBatchSize",1,65535) :
     16;
   const int expectedConcurrentEvals = maxBatchSize;
   const bool disableFP16 = false;

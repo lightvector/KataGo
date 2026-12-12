@@ -283,7 +283,7 @@ run_case t_default_exact19 "$TMODEL" 19 quick "$TMODELBASE"_size19_quick.txt \
   "$SDPA_USED@$MMA_REJECTED@$FFN_REJECTED@$FUSED_RESNORM"
 
 run_case t_default_rectbuffer "$TMODEL" 9 quick "$TMODELBASE"_size9_rectbuffer_quick.txt \
-  "requireMaxBoardSize=False,maxBoardXSizeForNNBuffer=16,maxBoardYSizeForNNBuffer=11,maxBatchSize=9" \
+  "requireMaxBoardSize=False,maxBoardXSizeForNNBuffer=16,maxBoardYSizeForNNBuffer=11,nnMaxBatchSize=9" \
   "$MMA_USED@$QKV_COMBINED@$FUSED_RESNORM@$FFN_USED" \
   "$SDPA_USED@$MMA_REJECTED@$FFN_REJECTED"
 
@@ -397,7 +397,7 @@ run_case t_share_weights_fp32_rect "$TMODEL" rectangle quick "$TMODELBASE"_sizer
 # shape at runtime and the backend must fall back (cudnn SDPA), with combined QKV never engaged.
 
 run_case tgqa_default_rect "$TGQA" rectangle full "$TGQABASE"_sizerect.txt \
-  "requireMaxBoardSize=False,maxBatchSize=12" \
+  "requireMaxBoardSize=False,nnMaxBatchSize=12" \
   "$MMA_REJECTED@$SDPA_ANY@$FUSED_RESNORM" \
   "$MMA_USED@$QKV_COMBINED"
 
@@ -408,7 +408,7 @@ run_case tgqa_default_exact19 "$TGQA" 19 full "$TGQABASE"_size19.txt \
 
 # GQA shapes through the plain attention kernel.
 run_case tgqa_plain_attention_rect "$TGQA" rectangle full "$TGQABASE"_sizerect.txt \
-  "requireMaxBoardSize=False,maxBatchSize=12,cudaUseMmaAttention=false,cudaDisableGraphSDPA=true" \
+  "requireMaxBoardSize=False,nnMaxBatchSize=12,cudaUseMmaAttention=false,cudaDisableGraphSDPA=true" \
   "$SDPA_KNOB_OFF@$FUSED_RESNORM" \
   "$MMA_USED@$SDPA_USED@$QKV_COMBINED"
 
@@ -416,7 +416,7 @@ run_case tgqa_plain_attention_rect "$TGQA" rectangle full "$TGQABASE"_sizerect.t
 # Small transformer with spatial rmsnorm trunk tip, on the non-square-buffer scenario.
 
 run_case trsnh_default_rectbuffer "$TRSNH" 9 full "$TRSNHBASE"_size9_rectbuffer.txt \
-  "requireMaxBoardSize=False,maxBoardXSizeForNNBuffer=16,maxBoardYSizeForNNBuffer=11,maxBatchSize=15,policyOptimism=0.70" \
+  "requireMaxBoardSize=False,maxBoardXSizeForNNBuffer=16,maxBoardYSizeForNNBuffer=11,nnMaxBatchSize=15,policyOptimism=0.70" \
   "$MMA_USED@$QKV_COMBINED@$FUSED_RESNORM" \
   "$SDPA_USED"
 

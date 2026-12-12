@@ -5,6 +5,7 @@
 #include "../neuralnet/rocmckgemm.h"
 #include "../neuralnet/rocmgemmepilogue_device.h"
 
+#include <algorithm>
 #include <stdexcept>
 #include <string>
 
@@ -368,6 +369,15 @@ bool rocmCkGemmSupports(
   if(outChannels % 8 != 0 || inStride % 8 != 0 || wStride % 8 != 0 || outStride % 8 != 0)
     return false;
   if(op == RocmGemmOp::ADD_ROWSS && outChannels % 32 != 0)
+    return false;
+  // CK's classic gridwise GEMM addresses operands with 32-bit tensor descriptors and buffer offsets,
+  // including for the out-of-range rows of a partial last tile, so leave operands of 1 GB or more to
+  // hipBLAS and the mma kernels. Only RDNA2 uses these kernels, and its GPUs run out of memory first.
+  constexpr int64_t maxOperandBytes = (int64_t)1 << 30;
+  const int64_t halfBytes = (int64_t)sizeof(half);
+  if((int64_t)tokens * std::max(inStride, inChannels) * halfBytes >= maxOperandBytes ||
+     (int64_t)tokens * std::max(outStride, outChannels) * halfBytes >= maxOperandBytes ||
+     (int64_t)outChannels * std::max(wStride, inChannels) * halfBytes >= maxOperandBytes)
     return false;
   return runIndexed(
     instance, op, true, nullptr, inStride, nullptr, wStride, nullptr, outStride, tokens, outChannels, inChannels,

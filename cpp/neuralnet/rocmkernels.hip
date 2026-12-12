@@ -245,7 +245,7 @@ void rkAttnPrepKernel(
 #endif
 }
 
-// Grid (ceil(seqLen / (NT*TM)), batchSize*numHeads), block NT*KS. Each lane owns TM query slots of
+// Grid (ceil(seqLen / (NT*TM)), numHeads, batchSize), block NT*KS. Each lane owns TM query slots of
 // the prep kernel's permutation (on-board positions first). Per key pair it computes the two
 // scores of each of its rows against K rows held in SGPRs, updates a lazily-rescaled online
 // softmax, and accumulates both keys into every output channel with one dot2 per channel against
@@ -267,9 +267,8 @@ void rkDot2AttnKernel(
   // which keeps the K/V loads below on the scalar unit.
   const int split = __builtin_amdgcn_readfirstlane(threadIdx.x / NT);
   const int tid = threadIdx.x - split * NT;
-  const int bh = blockIdx.y;
-  const int n = bh / numHeads;
-  const int h = bh - n * numHeads;
+  const int h = blockIdx.y;
+  const int n = blockIdx.z;
   const int kvh = h / (numHeads / numKVHeads);
   const int oStride = numHeads * D;
   const short* perm = permIn + (size_t)n * rkPermStride(seqLen);
@@ -510,7 +509,7 @@ static void rkLaunchDot2Attention(
   bool splitKeys, const half* q, const half* kc, const uint32_t* vc, const short* perm, half* output,
   int batchSize, int seqLen, int numHeads, int numKVHeads, int qStride, hipStream_t stream
 ) {
-  dim3 grid((seqLen + NT * TM - 1) / (NT * TM), batchSize * numHeads);
+  dim3 grid((seqLen + NT * TM - 1) / (NT * TM), numHeads, batchSize);
   if(splitKeys)
     rkDot2AttnKernel<D, TM, NT, KS><<<grid, NT * KS, 0, stream>>>(
       q, kc, vc, perm, output, seqLen, numHeads, numKVHeads, qStride);
@@ -526,8 +525,8 @@ void rocmDot2Attention(
 ) {
   if(!rocmDot2AttentionSupportsShape(numHeads, numKVHeads, headDim, headDim))
     throw std::runtime_error("rocmDot2Attention: unsupported head configuration");
-  if((long long)batchSize * numHeads > 65535)
-    throw std::runtime_error("rocmDot2Attention: batchSize * numHeads too large");
+  if(batchSize > 65535 || numHeads > 65535)
+    throw std::runtime_error("rocmDot2Attention: batchSize or numHeads too large");
   const uint32_t* vcw = (const uint32_t*)vc;
   // Measured on gfx1030: head dim 32 prefers two query rows per lane (more scalar-operand reuse at
   // a still high occupancy), head dim 64 one row (its accumulators are twice as large).

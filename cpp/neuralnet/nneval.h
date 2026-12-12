@@ -352,10 +352,9 @@ class NNEvaluator {
     NNResultBuf& buf
   ) const;
 
-  // Run forward passes with an empty board on this freshly-created handle: batch size 1 on every
-  // backend, so that libraries do any setup they defer to the first run, and on CUDA every batch
-  // size 1 to maxBatchSize for transformer models, which pre-compiles the cuDNN SDPA execution
-  // plans so the first real searches aren't stalled.
+  // Run the warmup forward passes that the backend asks for (see NeuralNet::getWarmupConfig) with an
+  // empty board on this freshly-created handle, so that libraries do any setup they defer to the first
+  // run, such as building cuDNN SDPA execution plans, before real searches.
   // gpuHandle may be NULL (neural-net-less), in which case this is a no-op.
   void maybeWarmupComputeHandle(ComputeHandle* gpuHandle, int serverThreadIdx);
 

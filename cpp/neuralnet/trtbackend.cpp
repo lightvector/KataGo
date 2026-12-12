@@ -378,7 +378,7 @@ struct ModelParser {
 
     inputGlobal =
       network->addInput("InputGlobal", DataType::kFLOAT, {4, {-1, numInputGlobalChannels, 1, 1}});
-    inputSpatial->setAllowedFormats(1U << static_cast<int>(TensorFormat::kLINEAR));
+    inputGlobal->setAllowedFormats(1U << static_cast<int>(TensorFormat::kLINEAR));
     profile->setDimensions("InputGlobal", OptProfileSelector::kMIN, Dims4(1, numInputGlobalChannels, 1, 1));
     profile->setDimensions(
       "InputGlobal", OptProfileSelector::kOPT, Dims4(model->maxBatchSize, numInputGlobalChannels, 1, 1));
@@ -388,7 +388,7 @@ struct ModelParser {
     if(numInputMetaChannels > 0) {
       inputMeta =
         network->addInput("InputMeta", DataType::kFLOAT, {4, {-1, numInputMetaChannels, 1, 1}});
-      inputSpatial->setAllowedFormats(1U << static_cast<int>(TensorFormat::kLINEAR));
+      inputMeta->setAllowedFormats(1U << static_cast<int>(TensorFormat::kLINEAR));
       profile->setDimensions("InputMeta", OptProfileSelector::kMIN, Dims4(1, numInputMetaChannels, 1, 1));
       profile->setDimensions(
         "InputMeta", OptProfileSelector::kOPT, Dims4(model->maxBatchSize, numInputMetaChannels, 1, 1));
@@ -1594,21 +1594,25 @@ struct ComputeHandle {
         config->setTimingCache(*timingCache, false);
       }
 
-      unique_ptr<IHostMemory> planBuffer;
-      if(invalidTimingCache || !timingCacheBlob.size()) {
-        planBuffer.reset(builder->buildSerializedNetwork(*model->network, *config));
-        if(!planBuffer) {
-          throw StringError("TensorRT backend: failed to create plan");
-        }
-        auto serializedTimingCache = unique_ptr<IHostMemory>(config->getTimingCache()->serialize());
+      unique_ptr<IHostMemory> planBuffer(builder->buildSerializedNetwork(*model->network, *config));
+      if(!planBuffer) {
+        throw StringError("TensorRT backend: failed to create plan");
+      }
+      // Write the cache back after every build, which rewrites it on every startup. On the default ONNX
+      // path nets of the same model version share a cache file, and a corrupt file loads as an empty
+      // cache, so writing only new files would leave those builds timing every tactic again on each
+      // startup. Comparing with the loaded bytes to skip unchanged writes does not work: TensorRT 10.9
+      // serializes the same entries in a different order each time, so the bytes almost always differ.
+      // The cache only speeds up later builds, so a failed write (e.g. a read-only cache directory) is
+      // logged rather than fatal.
+      auto serializedTimingCache = unique_ptr<IHostMemory>(config->getTimingCache()->serialize());
+      try {
         writeFileAtomically(
-          timingCacheFile, static_cast<char*>(serializedTimingCache->data()), serializedTimingCache->size());
-        logger->write("Saved new timing cache to " + timingCacheFile);
-      } else {
-        planBuffer.reset(builder->buildSerializedNetwork(*model->network, *config));
-        if(!planBuffer) {
-          throw StringError("TensorRT backend: failed to create plan");
-        }
+          timingCacheFile, static_cast<const char*>(serializedTimingCache->data()), serializedTimingCache->size());
+        logger->write("Saved timing cache to " + timingCacheFile);
+      }
+      catch(const std::exception& e) {
+        logger->write(string("Warning: could not save timing cache to ") + timingCacheFile + ": " + e.what());
       }
       plan.insert(
         plan.end(),
@@ -1666,10 +1670,12 @@ struct ComputeHandle {
       size_t bytes = accumulate(dims.d + 1, dims.d + dims.nbDims, maxBatchSize * sizeof(float), multiplies<size_t>());
       CUDA_ERR("ComputeHandle", cudaMalloc(&buffer, bytes));
       buffers.emplace(make_pair(name, buffer));
-      exec->setTensorAddress(name, buffer);
+      if(!exec->setTensorAddress(name, buffer))
+        throw StringError(string("TensorRT backend: failed to set the address of tensor ") + name);
     }
 
-    exec->setOptimizationProfileAsync(0, cudaStreamPerThread);
+    if(!exec->setOptimizationProfileAsync(0, cudaStreamPerThread))
+      throw StringError("TensorRT backend: failed to set the optimization profile");
     cudaStreamSynchronize(cudaStreamPerThread);
     trtErrorRecorder.clear();
   }
@@ -1816,6 +1822,19 @@ ComputeHandle* NeuralNet::createComputeHandle(
     throw StringError("TensorRT backend: inputsUseNHWC = false required, other configurations not supported");
   }
 
+  // TensorRT builds the engine for nnMaxBatchSize, and its kernels index many tensors with 32-bit ints.
+  // In FP32 engines TensorRT also materializes the attention scores, but it computed those correctly
+  // past 2^31 elements (TensorRT 10.9), so only the activation tensors are bounded. A model loaded from
+  // an .onnx file has no layer descriptions here, so this check passes trivially for it.
+  {
+    const ModelDesc& desc = loadedModel->modelDesc;
+    const int64_t numPositions = (int64_t)context->nnXLen * context->nnYLen;
+    const int maxChannels = desc.maxChannelsPerPosition();
+    ModelDesc::checkMaxBatchSizeFits(
+      "TensorRT", "its widest activation tensor, with " + Global::intToString(maxChannels) + " values per board position,",
+      maxBatchSize, numPositions * maxChannels, TensorLimits::MAX_ELEMENTS_INT32_INDEXED);
+  }
+
   // Use whatever CUDA believes GPU 0 to be.
   if(gpuIdxForThisThread == -1)
     gpuIdxForThisThread = 0;
@@ -1890,7 +1909,10 @@ NeuralNet::BatchPolicy NeuralNet::getBatchPolicy(ConfigParser& cfg) {
 
 int NeuralNet::getNumEffectiveDevices(ConfigParser& cfg, const std::vector<int>& gpuIdxByServerThread) {
   (void)cfg;
-  std::set<int> distinctDevices(gpuIdxByServerThread.begin(), gpuIdxByServerThread.end());
+  // -1 (no device configured) selects device 0 in createComputeHandle.
+  std::set<int> distinctDevices;
+  for(int gpuIdx : gpuIdxByServerThread)
+    distinctDevices.insert(gpuIdx == -1 ? 0 : gpuIdx);
   return std::max(1, (int)distinctDevices.size());
 }
 
@@ -2036,7 +2058,6 @@ void NeuralNet::getOutput(
     const float* rowSpatial = inputBufs[nIdx]->rowSpatialBuf.data();
     const float* rowMeta = inputBufs[nIdx]->rowMetaBuf.data();
     const bool hasRowMeta = inputBufs[nIdx]->hasRowMeta;
-    copy(rowGlobal, rowGlobal + numGlobalFeatures, rowGlobalInput);
     std::copy(rowGlobal,rowGlobal+numGlobalFeatures,rowGlobalInput);
     if(numMetaFeatures > 0) {
       testAssert(rowMeta != NULL);
@@ -2112,16 +2133,23 @@ void NeuralNet::getOutput(
   auto spatialInputDims = gpuHandle->getBufferDynamicShape("InputSpatial", batchSize);
   auto globalInputDims = gpuHandle->getBufferDynamicShape("InputGlobal", batchSize);
 
-  gpuHandle->exec->setInputShape("InputMask", maskInputDims);
-  gpuHandle->exec->setInputShape("InputSpatial", spatialInputDims);
-  gpuHandle->exec->setInputShape("InputGlobal", globalInputDims);
+  // TensorRT reports a failure here only through the return value (and a log message that is not
+  // necessarily fatal), so a failed enqueue would otherwise return the previous batch's outputs.
+  auto setInputShape = [&](const char* name, const auto& dims) {
+    if(!gpuHandle->exec->setInputShape(name, dims))
+      throw StringError(string("TensorRT backend: failed to set the input shape of ") + name);
+  };
+  setInputShape("InputMask", maskInputDims);
+  setInputShape("InputSpatial", spatialInputDims);
+  setInputShape("InputGlobal", globalInputDims);
 
   if(numMetaFeatures > 0) {
     auto metaInputDims = gpuHandle->getBufferDynamicShape("InputMeta", batchSize);
-    gpuHandle->exec->setInputShape("InputMeta", metaInputDims);
+    setInputShape("InputMeta", metaInputDims);
   }
 
-  gpuHandle->exec->enqueueV3(cudaStreamPerThread);
+  if(!gpuHandle->exec->enqueueV3(cudaStreamPerThread))
+    throw StringError("TensorRT backend: failed to enqueue the forward pass");
 
   CUDA_ERR(
     "getOutput",
