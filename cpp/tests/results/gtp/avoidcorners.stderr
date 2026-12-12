@@ -74,8 +74,8 @@ koPOSITIONALscoreAREAtaxNONEsui1komi7.5
 Time taken: ###
 Root visits: 1500
 New playouts: 1500
-NN rows: 1295
-NN batches: 1295
+NN rows: 1293
+NN batches: 1293
 NN avg batch size: 1
 PV: C3 D17 D16 C16 E17 C17 Q3 Q17
 Tree:

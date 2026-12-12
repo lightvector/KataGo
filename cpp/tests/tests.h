@@ -151,6 +151,7 @@ namespace Tests {
   //testmisc.cpp
   void runCollectFilesTests();
   void runLoadModelTests();
+  void runNNCacheTableTests();
 
   //testbook.cpp
   void runBookTests();

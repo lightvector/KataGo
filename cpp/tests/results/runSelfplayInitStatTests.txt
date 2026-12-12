@@ -1923,4 +1923,4 @@ bSizeDistribution
 19x19 100
 turnDistribution
 0 100
-: GPU 0 finishing, processed 60813 rows 60813 batches
+: GPU 0 finishing, processed 60718 rows 60718 batches

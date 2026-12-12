@@ -149,8 +149,8 @@ koPOSITIONALscoreAREAtaxNONEsui1komi7.5
 Time taken: ###
 Root visits: 1500
 New playouts: 1500
-NN rows: 1295
-NN batches: 1295
+NN rows: 1293
+NN batches: 1293
 NN avg batch size: 1
 PV: C3 D17 D16 C16 E17 C17 Q3 Q17
 Tree:
@@ -260,5 +260,5 @@ R4  : T -34.67c W   5.43c S  -0.01c ( +1.3 L  +1.6) LCB  -49.31c P  8.44% WF  11
 C5  : T -11.99c W   4.79c S  -0.30c ( +0.9 L  +1.0) LCB  -26.19c P  2.14% WF  15.4 PSV      11 N      16  --  C5 Q17 D16 D17 C16
 
 : = P3
-: GPU -1 finishing, processed 5171 rows 5171 batches
+: GPU -1 finishing, processed 5169 rows 5169 batches
 : All cleaned up, quitting
