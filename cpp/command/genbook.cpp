@@ -1092,7 +1092,8 @@ int MainCmds::genbook(const vector<string>& args) {
 
 
   // Perform a short search and update thisValuesNotInBook for a node. The search uses at most maxVisitsCap visits
-  // (and at most maxVisits); genbook uses maxVisitsForLeaves.
+  // (and at most maxVisits). This is maxVisitsForLeaves, except for leaves whose earlier values came from a larger
+  // search, which get as many visits as that search gave them.
   auto searchAndUpdateNodeThisValues = [&](Search* search, SymBookNode node, int64_t maxVisitsCap) {
     ConstSymBookNode constNode(node);
     BoardHistory hist;
@@ -1272,18 +1273,28 @@ int MainCmds::genbook(const vector<string>& args) {
   };
 
   // Returns true if any child was added directly to this node (doesn't count recursive stuff).
+  // A child whose values are taken from its subtree of this search is also added to nodesHashesToSearch, and its
+  // subtree visit count recorded in subtreeVisitsByHash. The subtree was searched with the book exploration
+  // settings and not as a root, so if the child is still a leaf afterwards, it is re-searched normally with that
+  // many visits (at least maxVisitsForLeaves).
   std::function<bool(
     Search*, const SearchNode*, SymBookNode,
     const Board&, const BoardHistory&, int,
-    std::set<BookHash>&, std::set<BookHash>&,
+    std::set<BookHash>&, std::map<BookHash,int64_t>&, std::set<BookHash>&,
     std::set<const SearchNode*>&
   )> expandFromSearchResultRecursively;
   expandFromSearchResultRecursively = [&](
     Search* search, const SearchNode* searchNode, SymBookNode node,
     const Board& board, const BoardHistory& hist, int maxDepth,
-    std::set<BookHash>& nodesHashesToSearch, std::set<BookHash>& nodesHashesToUpdate,
+    std::set<BookHash>& nodesHashesToSearch, std::map<BookHash,int64_t>& subtreeVisitsByHash,
+    std::set<BookHash>& nodesHashesToUpdate,
     std::set<const SearchNode*>& searchNodesRecursedOn
   ) {
+    auto recordSubtreeValuesUsed = [&](SymBookNode child, int64_t childSearchVisits) {
+      nodesHashesToSearch.insert(child.hash());
+      int64_t& visits = subtreeVisitsByHash[child.hash()];
+      visits = std::max(visits, childSearchVisits);
+    };
     // cout << "Entering expandFromSearchResultRecursively " << timer.getSeconds() << endl;
 
     if(maxDepth <= 0)
@@ -1365,6 +1376,7 @@ int MainCmds::genbook(const vector<string>& args) {
               // Carefully use an empty vector for the avoidMoveUntilByLoc, since the child didn't avoid any moves.
               std::vector<int> childAvoidMoveUntilByLoc;
               setNodeThisValuesFromFinishedSearch(child, search, childSearchNode, nextBoard, nextHist, childAvoidMoveUntilByLoc);
+              recordSubtreeValuesUsed(child, childSearchVisits);
             }
 
             // Top off the child with a new search if as a leaf it doesn't have enough and our search also doesn't have enough.
@@ -1408,6 +1420,7 @@ int MainCmds::genbook(const vector<string>& args) {
               // cout << "Calling setNodeThisValuesFromFinishedSearch " << timer.getSeconds() << endl;
               setNodeThisValuesFromFinishedSearch(child, search, childSearchNode, nextBoard, nextHist, childAvoidMoveUntilByLoc);
               // cout << "Returned from setNodeThisValuesFromFinishedSearch " << timer.getSeconds() << endl;
+              recordSubtreeValuesUsed(child, childSearchVisits);
             }
 
             // Top off the child with a new search if as a leaf it doesn't have enough and our search also doesn't have enough.
@@ -1422,7 +1435,7 @@ int MainCmds::genbook(const vector<string>& args) {
           // cout << "Calling expandFromSearchResultRecursively " << maxDepth << " " << childSearchVisits << " " << timer.getSeconds() << endl;
           expandFromSearchResultRecursively(
             search, childSearchNode, child, nextBoard, nextHist, maxDepth-1,
-            nodesHashesToSearch, nodesHashesToUpdate, searchNodesRecursedOn
+            nodesHashesToSearch, subtreeVisitsByHash, nodesHashesToUpdate, searchNodesRecursedOn
           );
           // cout << "Returned from expandFromSearchResultRecursively " << maxDepth << " " << childSearchVisits << " " << timer.getSeconds() << endl;
         }
@@ -1555,11 +1568,12 @@ int MainCmds::genbook(const vector<string>& args) {
     // cout << "Beginning recurison " << timer.getSeconds() << endl;
 
     std::set<BookHash> nodesHashesToSearch;
+    std::map<BookHash,int64_t> subtreeVisitsByHash;
     std::set<BookHash> nodesHashesToUpdate;
     std::set<const SearchNode*> searchNodesRecursedOn;
     bool anythingAdded = expandFromSearchResultRecursively(
       search, search->rootNode, node, board, hist, maxDepthToRecord,
-      nodesHashesToSearch, nodesHashesToUpdate, searchNodesRecursedOn
+      nodesHashesToSearch, subtreeVisitsByHash, nodesHashesToUpdate, searchNodesRecursedOn
     );
 
     // cout << "Ending recursion " << timer.getSeconds() << endl;
@@ -1585,7 +1599,16 @@ int MainCmds::genbook(const vector<string>& args) {
 
       // cout << "Doing searches to update " << timer.getSeconds() << endl;
       for(SymBookNode nodeToSearch: nodesToSearch) {
-        searchAndUpdateNodeThisValues(search,nodeToSearch,maxVisitsForLeaves);
+        // A node that got values from its subtree of the expansion search and is still a leaf gets as many visits
+        // as that subtree had. Any node with moves in the book gets the usual maxVisitsForLeaves.
+        int64_t maxVisitsCap = maxVisitsForLeaves;
+        {
+          std::lock_guard<std::mutex> lock(bookMutex);
+          auto iter = subtreeVisitsByHash.find(nodeToSearch.hash());
+          if(iter != subtreeVisitsByHash.end() && nodeToSearch.numUniqueMovesInBook() == 0)
+            maxVisitsCap = std::max(maxVisitsForLeaves, iter->second);
+        }
+        searchAndUpdateNodeThisValues(search,nodeToSearch,maxVisitsCap);
       }
       // cout << "Done searches to update " << timer.getSeconds() << endl;
     }
