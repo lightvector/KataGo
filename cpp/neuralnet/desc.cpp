@@ -2860,7 +2860,7 @@ bool ModelDesc::hasAnyTransformerBlocks() const {
   return trunk.hasAnyTransformerBlocks();
 }
 
-bool ModelDesc::applyScale8ToReduceActivations() {
+bool ModelDesc::canApplyScale8ToReduceActivations() const {
   // Scale8 scales the entire net's activations by 1/8 and compensates with MISH_SCALE8.
   // This is unsafe when:
   // - Non-standard trunk norm (RMSNorm is scale-invariant, so it would undo the 1/8 scaling)
@@ -2871,6 +2871,12 @@ bool ModelDesc::applyScale8ToReduceActivations() {
   if(trunk.trunkTipActivation.activation == ACTIVATION_SILU)
     return false;
   if(blocksContainTransformerRecursive(trunk.blocks))
+    return false;
+  return true;
+}
+
+bool ModelDesc::applyScale8ToReduceActivations() {
+  if(!canApplyScale8ToReduceActivations())
     return false;
 
   trunk.applyScale8ToReduceActivations();

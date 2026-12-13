@@ -593,6 +593,8 @@ struct ModelDesc {
   //postProcessParams.outputScaleMultiplier. Returns whether it was applied: for models where the
   //rescaling would be unsound it changes nothing and returns false.
   bool applyScale8ToReduceActivations();
+  //Whether the rescaling is sound for this model, i.e. whether applyScale8ToReduceActivations would apply it.
+  bool canApplyScale8ToReduceActivations() const;
 
   //Loads a model from a file that may or may not be gzipped, storing it in descBuf
   //If expectedSha256 is nonempty, will also verify sha256 of the loaded data.

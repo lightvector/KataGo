@@ -918,6 +918,8 @@ struct StartupCheckErrors {
       avg(sumOwnershipError) <= STARTUP_CHECK_MAX_AVG_OWNERSHIP_ERROR;
   }
   string toString() const {
+    if(numNonFinite == numEvals)
+      return Global::strprintf("all %d evaluations had NaN or infinite values", numEvals);
     string s = Global::strprintf(
       "over %d evaluations, average winrate difference %.4f (limit %.2f), average policy KL divergence %.4f "
       "(limit %.2f), average ownership difference %.4f (limit %.2f)",
@@ -1242,11 +1244,24 @@ ComputeHandle* NeuralNet::createComputeHandle(
   string deviceDescription = "onnxProvider = " + threadProvider;
   if(threadProvider == "openvino")
     deviceDescription += " on device " + getThreadDeviceType(context, serverThreadIdx);
+  string hints;
+  if(nhwcCouldBeTheCause && context->transformerNHWCWasSet)
+    hints += " For this net, onnxTransformerNHWC = false may also help.";
+  // NaN or infinity in FP16 can mean the activations overflowed, which the scale8 workaround prevents. But on
+  // at least one Intel GPU the graph with the workaround gave NaN and the one without it did not, so suggest
+  // switching it either way. It has no effect on a graph from a .onnx file or on a net it cannot apply to.
+  if(errors.numNonFinite > 0 && handle->usingFP16) {
+    string scale8Hint;
+    if(!loadedModel->isExternalOnnx && loadedModel->scale8Applied)
+      scale8Hint = "onnxSkipScale8 = true or ";
+    else if(!loadedModel->isExternalOnnx && loadedModel->modelDesc.canApplyScale8ToReduceActivations())
+      scale8Hint = "onnxSkipScale8 = false or ";
+    hints += " Some results were NaN or infinite, so setting " + scale8Hint + "onnxUseFP16 = false may also help.";
+  }
   throw StringError(
     threadLabel + ": the neural net gives wrong results with " + deviceDescription + ". Compared to the CPU, " +
     errors.toString() + ". This is most likely a bug in the execution provider or the GPU driver. Updating the "
-    "GPU driver, or using a different onnxProvider or KataGo backend, may help." +
-    (nhwcCouldBeTheCause && context->transformerNHWCWasSet ? " For this net, onnxTransformerNHWC = false may also help." : "") +
+    "GPU driver, or using a different onnxProvider or KataGo backend, may help." + hints +
     " If you are sure that the results are fine, set onnxStartupCheck = false to skip this check.");
 }
 
