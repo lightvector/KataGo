@@ -270,7 +270,11 @@ struct TrainingWriteBuffers {
   //were always legal, regardless of the actual suicide rule (BoardHistoryModes::alwaysComputePassAliveUnderSuicideRules).
   //C69: 1 if territory scoring with TaxRule NONE for this game's adjudication and featurization excluded empty points
   //adjacent to chains in atari (BoardHistoryModes::excludeTerritoryAdjacentToAtari).
-  //C70-79: Unused, zero-filled.
+  //C70: KataGo version that wrote this row, as major * 10000 + minor * 100 + patch (11900 for 1.19.0).
+  //C71: Backend of the KataGo that wrote this row: 1 = CUDA, 2 = TensorRT, 3 = ROCm, 4 = Metal, 5 = OpenCL,
+  //6 = Eigen, 7 = ONNX, 8 = no neural net backend.
+  //C70 and C71 are zero in data from versions before 1.19.0, which left them unused.
+  //C72-79: Unused, zero-filled.
 
   NumpyBuffer<float> globalTargetsNC;
 
@@ -353,15 +357,19 @@ struct TrainingWriteBuffers {
   );
 
   void writeToZipFile(const std::string& fileName);
-  void writeToTextOstream(std::ostream& out);
+  //Human-readable dump of the rows. If maskBackendCode, the backend code in globalTargetsNC channel 71 is printed
+  //as "*", so that the output is the same for every backend, as needed by tests that compare against expected output.
+  void writeToTextOstream(std::ostream& out, bool maskBackendCode);
 
 };
 
 class TrainingDataWriter {
  public:
   TrainingDataWriter(const std::string& outputDir, int inputsVersion, int maxRowsPerFile, double firstFileMinRandProp, int dataXLen, int dataYLen, const std::string& randSeed);
-  TrainingDataWriter(std::ostream* debugOut, int inputsVersion, int maxRowsPerFile, double firstFileMinRandProp, int dataXLen, int dataYLen, int onlyWriteEvery, const std::string& randSeed);
-  TrainingDataWriter(const std::string& outputDir, std::ostream* debugOut, int inputsVersion, int maxRowsPerFile, double firstFileMinRandProp, int dataXLen, int dataYLen, int onlyWriteEvery, const std::string& randSeed);
+  //If debugOut is not NULL, rows are written to it as text instead of to npz files. debugMaskBackendCode is passed
+  //to TrainingWriteBuffers::writeToTextOstream.
+  TrainingDataWriter(std::ostream* debugOut, bool debugMaskBackendCode, int inputsVersion, int maxRowsPerFile, double firstFileMinRandProp, int dataXLen, int dataYLen, int onlyWriteEvery, const std::string& randSeed);
+  TrainingDataWriter(const std::string& outputDir, std::ostream* debugOut, bool debugMaskBackendCode, int inputsVersion, int maxRowsPerFile, double firstFileMinRandProp, int dataXLen, int dataYLen, int onlyWriteEvery, const std::string& randSeed);
   ~TrainingDataWriter();
 
   void writeGame(const FinishedGameData& data);
@@ -381,6 +389,7 @@ class TrainingDataWriter {
   TrainingWriteBuffers* writeBuffers;
 
   std::ostream* debugOut;
+  bool debugMaskBackendCode;
   int debugOnlyWriteEvery;
   // Atomic only so that numRowsWritten() can be read for stats from other threads;
   // all mutation happens on the single thread using this writer.

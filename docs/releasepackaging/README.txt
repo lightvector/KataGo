@@ -1,4 +1,4 @@
-KataGo v1.18.2
+KataGo v1.19.0
 https://github.com/lightvector/KataGo
 
 For neural nets from the latest run, download from here:

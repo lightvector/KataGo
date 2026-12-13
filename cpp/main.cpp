@@ -244,11 +244,49 @@ int main(int argc, const char* const* argv) {
 
 
 string Version::getKataGoVersion() {
-  return string("1.18.2");
+  return string("1.19.0");
 }
 
 string Version::getKataGoVersionForHelp() {
-  return string("KataGo v1.18.2");
+  return string("KataGo v1.19.0");
+}
+
+int Version::parseVersionNumberForTrainingData(const string& version) {
+  vector<string> pieces = Global::split(version,'.');
+  int major, minor, patch;
+  if(pieces.size() != 3 ||
+     !Global::tryStringToInt(pieces[0],major) || !Global::tryStringToInt(pieces[1],minor) || !Global::tryStringToInt(pieces[2],patch) ||
+     major < 0 || minor < 0 || minor >= 100 || patch < 0 || patch >= 100)
+    throw StringError("Could not parse KataGo version for training data: " + version);
+  return major * 10000 + minor * 100 + patch;
+}
+
+int Version::getKataGoVersionNumberForTrainingData() {
+  static const int versionNumber = Version::parseVersionNumberForTrainingData(Version::getKataGoVersion());
+  return versionNumber;
+}
+
+//Codes are permanent once released: never reuse or renumber one, only add new ones.
+int Version::getBackendCodeForTrainingData() {
+#if defined(USE_CUDA_BACKEND)
+  return 1;
+#elif defined(USE_TENSORRT_BACKEND)
+  return 2;
+#elif defined(USE_ROCM_BACKEND)
+  return 3;
+#elif defined(USE_METAL_BACKEND)
+  return 4;
+#elif defined(USE_OPENCL_BACKEND)
+  return 5;
+#elif defined(USE_EIGEN_BACKEND)
+  return 6;
+#elif defined(USE_ONNX_BACKEND)
+  return 7;
+#elif defined(USE_DUMMY_BACKEND)
+  return 8;
+#else
+  #error "No training data backend code for this backend, add one to Version::getBackendCodeForTrainingData"
+#endif
 }
 
 string Version::getKataGoVersionFullInfo() {

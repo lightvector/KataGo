@@ -20,6 +20,7 @@ from katago.train import modelconfigs
 from katago.train.model_pytorch import Model, ExtraOutputs, MetadataEncoder
 from katago.train.metrics_pytorch import Metrics
 from katago.train import data_processing_pytorch
+from katago.train import trainloop_helpers
 from katago.train.load_model import load_model
 
 # HANDLE COMMAND AND ARGS -------------------------------------------------------------------
@@ -131,6 +132,9 @@ def main(args):
         forward_model = raw_model
     else:
         logging.info("Using torch.compile mode=default")
+        # Same compile setup as training. Without it, a flex-attention model compiled as one graph can compute
+        # wrong outputs.
+        trainloop_helpers.configure_model_for_compile(raw_model)
         forward_model = torch.compile(raw_model, mode="default")
 
     if not no_tf32:

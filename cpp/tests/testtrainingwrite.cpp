@@ -5,6 +5,7 @@
 #include "../neuralnet/nneval.h"
 #include "../program/playutils.h"
 #include "../program/play.h"
+#include "../main.h"
 
 using namespace std;
 using namespace TestCommon;
@@ -149,7 +150,19 @@ static void runReanalysisRowChannelsTest() {
   testAssert(row1[66] == 0.125f);
   testAssert(row1[67] == 137.0f);
 
-  for(int c = 68; c<80; c++) {
+  for(int c = 68; c<70; c++) {
+    testAssert(row0[c] == 0.0f);
+    testAssert(row1[c] == 0.0f);
+  }
+  const float versionNumber = (float)Version::getKataGoVersionNumberForTrainingData();
+  const float backendCode = (float)Version::getBackendCodeForTrainingData();
+  testAssert(versionNumber >= 11900.0f);
+  testAssert(backendCode >= 1.0f && backendCode <= 8.0f);
+  testAssert(row0[70] == versionNumber);
+  testAssert(row1[70] == versionNumber);
+  testAssert(row0[71] == backendCode);
+  testAssert(row1[71] == backendCode);
+  for(int c = 72; c<80; c++) {
     testAssert(row0[c] == 0.0f);
     testAssert(row1[c] == 0.0f);
   }
@@ -269,6 +282,41 @@ static void runBonusPointsButtonTest() {
   cout << "Bonus points button test passed" << endl;
 }
 
+//Training data rows record the KataGo version as a number, so the version string must always parse. A version
+//string this cannot parse would otherwise only fail once the first training row is written.
+void Tests::runTrainingDataVersionTests() {
+  cout << "Running training data version tests" << endl;
+  testAssert(Version::parseVersionNumberForTrainingData("1.19.0") == 11900);
+  testAssert(Version::parseVersionNumberForTrainingData("0.0.1") == 1);
+  testAssert(Version::parseVersionNumberForTrainingData("2.0.0") == 20000);
+  testAssert(Version::parseVersionNumberForTrainingData("12.34.56") == 123456);
+  testAssert(Version::parseVersionNumberForTrainingData("1.99.99") == 19999);
+
+  const vector<string> badVersions = {
+    "", "1", "1.19", "1.19.0.1", "1.19.0-rc1", "v1.19.0", "1.19.x", "1..0", "1.100.0", "1.19.100", "-1.19.0", "1.-1.0"
+  };
+  for(const string& version: badVersions) {
+    bool threw = false;
+    try {
+      Version::parseVersionNumberForTrainingData(version);
+    }
+    catch(const StringError&) {
+      threw = true;
+    }
+    if(!threw)
+      throw StringError("Expected version to fail to parse: " + version);
+  }
+
+  testAssert(
+    Version::getKataGoVersionNumberForTrainingData() ==
+    Version::parseVersionNumberForTrainingData(Version::getKataGoVersion())
+  );
+  testAssert(Version::getKataGoVersionNumberForTrainingData() >= 11900);
+  const int backendCode = Version::getBackendCodeForTrainingData();
+  testAssert(backendCode >= 1 && backendCode <= 8);
+  cout << "Training data version tests passed" << endl;
+}
+
 void Tests::runTrainingWriteTests() {
   bool inputsNHWC = true;
   bool useNHWC = false;
@@ -276,6 +324,14 @@ void Tests::runTrainingWriteTests() {
 
   cout << "Running training write tests" << endl;
   NeuralNet::globalInitialize();
+
+  {
+    const int versionNumber = Version::getKataGoVersionNumberForTrainingData();
+    testAssert(versionNumber == Version::parseVersionNumberForTrainingData(Version::getKataGoVersion()));
+    testAssert(versionNumber >= 11900);
+    const int backendCode = Version::getBackendCodeForTrainingData();
+    testAssert(backendCode >= 1 && backendCode <= 8);
+  }
 
   runReanalysisRowChannelsTest();
   runBonusPointsButtonTest();
@@ -296,7 +352,7 @@ void Tests::runTrainingWriteTests() {
     int boardXLen, int boardYLen,
     bool cheapLongSgf
   ) {
-    TrainingDataWriter dataWriter(&cout,inputsVersion, maxRows, firstFileMinRandProp, nnXLen, nnYLen, debugOnlyWriteEvery, seedBase+"dwriter");
+    TrainingDataWriter dataWriter(&cout,true,inputsVersion, maxRows, firstFileMinRandProp, nnXLen, nnYLen, debugOnlyWriteEvery, seedBase+"dwriter");
 
     NNEvaluator* nnEval = startNNEval("/dev/null",seedBase+"nneval",logger,0,inputsNHWC,useNHWC,false);
 
@@ -414,7 +470,7 @@ void Tests::runTrainingWriteTests() {
     int nnXLen = 5;
     int nnYLen = 5;
     //Write every row rather than every 5th, so that the reanalyzed rows all show up in the test output.
-    TrainingDataWriter dataWriter(&cout,inputsVsn, maxRows, firstFileMinRandProp, nnXLen, nnYLen, 1, seedBase+"dwriter");
+    TrainingDataWriter dataWriter(&cout,true,inputsVsn, maxRows, firstFileMinRandProp, nnXLen, nnYLen, 1, seedBase+"dwriter");
 
     NNEvaluator* nnEval = startNNEval("/dev/null",seedBase+"nneval",logger,0,inputsNHWC,useNHWC,false);
 
@@ -1666,7 +1722,7 @@ xxxxxxxx.
       GameRunner* gameRunner = new GameRunner(cfg, seed, playSettings, logger);
       auto shouldStop = []() noexcept { return false; };
       WaitableFlag* shouldPause = nullptr;
-      TrainingDataWriter dataWriter(&cout,inputsVersion, maxRows, firstFileMinRandProp, 9, 9, debugOnlyWriteEvery, seed);
+      TrainingDataWriter dataWriter(&cout,true,inputsVersion, maxRows, firstFileMinRandProp, 9, 9, debugOnlyWriteEvery, seed);
 
       Sgf::PositionSample startPosSample;
       startPosSample.board = Board(9,9);
@@ -1697,7 +1753,7 @@ xxxxxxxx.
       GameRunner* gameRunner = new GameRunner(cfg, seed, playSettings, logger);
       auto shouldStop = []() noexcept { return false; };
       WaitableFlag* shouldPause = nullptr;
-      TrainingDataWriter dataWriter(&cout,inputsVersion, maxRows, firstFileMinRandProp, 9, 9, debugOnlyWriteEvery, seed);
+      TrainingDataWriter dataWriter(&cout,true,inputsVersion, maxRows, firstFileMinRandProp, 9, 9, debugOnlyWriteEvery, seed);
 
       Sgf::PositionSample startPosSample;
       startPosSample.board = Board(9,9);
@@ -1826,7 +1882,7 @@ xxxxxxxx.
       GameRunner* gameRunner = new GameRunner(cfg, seed, playSettings, logger);
       auto shouldStop = []() noexcept { return false; };
       WaitableFlag* shouldPause = nullptr;
-      TrainingDataWriter dataWriter(&cout,inputsVersion, maxRows, firstFileMinRandProp, 9, 9, debugOnlyWriteEvery, seed);
+      TrainingDataWriter dataWriter(&cout,true,inputsVersion, maxRows, firstFileMinRandProp, 9, 9, debugOnlyWriteEvery, seed);
 
       Sgf::PositionSample startPosSample;
       startPosSample.board = Board::parseBoard(9,9,R"%%(
@@ -3289,7 +3345,7 @@ void Tests::runSekiTrainWriteTests(const string& modelFile) {
     int maxRows = 256;
     double firstFileMinRandProp = 1.0;
     int debugOnlyWriteEvery = 1000;
-    TrainingDataWriter dataWriter(&cout,inputsVersion, maxRows, firstFileMinRandProp, nnXLen, nnYLen, debugOnlyWriteEvery, seedBase+"dwriter");
+    TrainingDataWriter dataWriter(&cout,true,inputsVersion, maxRows, firstFileMinRandProp, nnXLen, nnYLen, debugOnlyWriteEvery, seedBase+"dwriter");
 
     nnEval->clearCache();
     nnEval->clearStats();
@@ -3562,7 +3618,7 @@ void Tests::runPassAliveSuicideGameTests() {
     double firstFileMinRandProp = 1.0;
     int debugOnlyWriteEvery = 5;
     int inputsVersion = 7;
-    TrainingDataWriter dataWriter(&cout,inputsVersion, maxRows, firstFileMinRandProp, 7, 7, debugOnlyWriteEvery, "passalivesuicidedwriter");
+    TrainingDataWriter dataWriter(&cout,true,inputsVersion, maxRows, firstFileMinRandProp, 7, 7, debugOnlyWriteEvery, "passalivesuicidedwriter");
     FinishedGameData* gameData = runGameWithModes("passalive-forcedtrue", enabled_t::True, enabled_t::True, true, rules);
     cout << "seedBase: passalive-forcedtrue" << endl;
     cout << "Game-level alwaysComputePassAliveUnderSuicideRules: " << gameData->endHist.modes.alwaysComputePassAliveUnderSuicideRules << endl;
@@ -3908,7 +3964,7 @@ void Tests::runStartPosRulesTests() {
         testAssert(data->endHist.moveHistory.size() == sample.moves.size());
         testAssert(data->startHist.moveHistory.size() == sample.moves.size());
 
-        TrainingDataWriter dataWriter(nullptr, 7, 256, 1.0, 9, 9, 1, seed);
+        TrainingDataWriter dataWriter(nullptr, false, 7, 256, 1.0, 9, 9, 1, seed);
         dataWriter.writeGame(*data);
         testAssert(dataWriter.isEmpty());
         std::ostringstream sgfOut;

@@ -1844,6 +1844,8 @@ elseif(USE_BACKEND STREQUAL "ONNX")
           $<TARGET_FILE_DIR:katago>)
     endforeach()
   endif()
+elseif(USE_BACKEND STREQUAL "")
+  target_compile_definitions(katago PRIVATE USE_DUMMY_BACKEND)
 endif()
 
 # The TensorRT and ONNX backends both build their network by emitting an ONNX ModelProto with

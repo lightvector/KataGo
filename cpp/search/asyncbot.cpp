@@ -475,9 +475,9 @@ void AsyncBot::internalSearchThreadLoop() {
           if(!search->getRootValues(unusedVals)) {
             periodToWait = periodToWait * 1.25 + 0.001;
             double cap = std::max(firstCallbackAfter, (callbackPeriod < 0 ? 1.0 : callbackPeriod));
-            //Always wait a little. With a cap of zero this loop would never release controlMutex, since wait_for
-            //with a zero duration may return without unlocking, and a search that ends before it has any root
-            //values could then never stop this loop.
+            //Always wait a little. With a cap of zero, wait_for returns immediately and this thread reacquires
+            //controlMutex right away, so the thread trying to stop this loop may never get the mutex, and a search
+            //that ends before it has any root values could then never stop this loop.
             periodToWait = std::max(std::min(periodToWait,cap),0.001);
             continue;
           }

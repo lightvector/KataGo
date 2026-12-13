@@ -70,6 +70,7 @@ namespace Tests {
   void runTimeControlsTests();
 
   //testtrainingwrite.cpp
+  void runTrainingDataVersionTests();
   void runTrainingWriteTests();
   void runPassAliveSuicideGameTests();
   void runStartPosRulesTests();

@@ -309,6 +309,9 @@ namespace Play {
 
   //If allowDirectPolicyMoves and node is the root with no children, the target is the raw policy instead of
   //failing an assert. Only appropriate where a target with no search improvement over the raw policy is acceptable.
+  //If the search also uses a human SL model with humanSLChosenMoveProp > 0, allowDirectPolicyMoves additionally
+  //lets the target at the root include legal moves that have no child, even when the root has children.
+  //See Search::getPlaySelectionValues.
   void extractPolicyTarget(
     std::vector<PolicyTargetMove>& buf,
     const Search* toMoveBot,
