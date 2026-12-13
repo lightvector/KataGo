@@ -128,7 +128,8 @@ NNEvaluator::NNEvaluator(
   const string& rSeed,
   bool doRandomize,
   int defaultSymmetry,
-  ConfigParser& cfg
+  ConfigParser& cfg,
+  const RemoteNNConfig& remoteConfig
 )
   :modelName(mName),
    modelFileName(mFileName),
@@ -155,12 +156,13 @@ NNEvaluator::NNEvaluator(
    numServerThreadsEverSpawned(0),
    serverThreads(),
    maxBatchSize(maxBatchSz),
-   numEffectiveDevices(NeuralNet::getNumEffectiveDevices(cfg, gpuIdxByServerThr)),
+   numEffectiveDevices((!skipNeuralNet && remoteConfig.remoteOnly) ? 0 : NeuralNet::getNumEffectiveDevices(cfg, gpuIdxByServerThr)),
    m_numRowsProcessed(0),
    m_numBatchesProcessed(0),
    m_numCacheHits(0),
    bufferMutex(),
    isKilled(false),
+   isKilledAtomic(false),
    numServerThreadsStartingUp(0),
    mainThreadWaitingForSpawn(),
    numOngoingEvals(0),
@@ -171,7 +173,13 @@ NNEvaluator::NNEvaluator(
    currentDefaultSymmetry(defaultSymmetry),
    maxRowsToSendPerBatch(maxBatchSz),
    queryQueue(),
-   handleStartupLatch()
+   handleStartupLatch(),
+   remoteOnly(!skipNeuralNet && remoteConfig.remoteOnly),
+   remoteTimeoutSeconds(remoteConfig.timeoutSeconds),
+   remoteModelDesc(),
+   remoteServers(),
+   remoteClientsMutex(),
+   killCV()
 {
   if(nnXLen > NNPos::MAX_BOARD_LEN)
     throw StringError("Maximum supported nnEval board size is " + Global::intToString(NNPos::MAX_BOARD_LEN));
@@ -193,35 +201,111 @@ NNEvaluator::NNEvaluator(
   if(nnCacheSizePowerOfTwo >= 0)
     nnCacheTable = new NNCacheTable(nnCacheSizePowerOfTwo, nnMutexPoolSizePowerofTwo);
 
-  if(!debugSkipNeuralNet) {
-    vector<int> gpuIdxs = gpuIdxByServerThread;
-    std::sort(gpuIdxs.begin(), gpuIdxs.end());
-    auto last = std::unique(gpuIdxs.begin(), gpuIdxs.end());
-    gpuIdxs.erase(last,gpuIdxs.end());
-    loadedModel = NeuralNet::loadModelFile(modelFileName,expectedSha256);
-    const ModelDesc& desc = NeuralNet::getModelDesc(loadedModel);
-    internalModelName = desc.name;
-    modelVersion = desc.modelVersion;
-    inputsVersion = NNModelVersion::getInputsVersion(modelVersion);
-    numInputMetaChannels = desc.numInputMetaChannels;
-    computeContext = NeuralNet::createComputeContext(
-      gpuIdxs,logger,nnXLen,nnYLen,
-      homeDataDirOverride,
-      usingFP16Mode,loadedModel,cfg
-    );
-    // Snapshot postProcessParams only after createComputeContext: backends may apply
-    // config-dependent transforms to the model desc there (e.g. the ONNX backend's
-    // scale8 workaround multiplies outputScaleMultiplier by 8).
-    postProcessParams = desc.postProcessParams;
+  try {
+    if(!debugSkipNeuralNet) {
+      string referenceSha256 = expectedSha256;
+      if(!remoteOnly) {
+        vector<int> gpuIdxs = gpuIdxByServerThread;
+        std::sort(gpuIdxs.begin(), gpuIdxs.end());
+        auto last = std::unique(gpuIdxs.begin(), gpuIdxs.end());
+        gpuIdxs.erase(last,gpuIdxs.end());
+        loadedModel = NeuralNet::loadModelFile(modelFileName,expectedSha256);
+        const ModelDesc& desc = NeuralNet::getModelDesc(loadedModel);
+        internalModelName = desc.name;
+        modelVersion = desc.modelVersion;
+        inputsVersion = NNModelVersion::getInputsVersion(modelVersion);
+        numInputMetaChannels = desc.numInputMetaChannels;
+        referenceSha256 = desc.sha256;
+        computeContext = NeuralNet::createComputeContext(
+          gpuIdxs,logger,nnXLen,nnYLen,
+          homeDataDirOverride,
+          usingFP16Mode,loadedModel,cfg
+        );
+        // Snapshot postProcessParams only after createComputeContext: backends may apply
+        // config-dependent transforms to the model desc there (e.g. the ONNX backend's
+        // scale8 workaround multiplies outputScaleMultiplier by 8).
+        postProcessParams = desc.postProcessParams;
+      }
+
+      if(remoteOnly && remoteConfig.serverAddresses.empty())
+        throw StringError("Remote-only NNEvaluator requires at least one remote NN server address");
+
+      for(const string& addr : remoteConfig.serverAddresses) {
+        auto client = std::make_unique<RemoteNNClient>(addr, remoteTimeoutSeconds, &isKilledAtomic);
+        RemoteNNServerInfo info = client->connectAndHandshake(nnXLen, nnYLen, requireExactNNLen, referenceSha256);
+
+        const string remoteModelName = info.modelDesc.name;
+        if(remoteOnly && remoteModelDesc == nullptr) {
+          referenceSha256 = info.modelDesc.sha256;
+          internalModelName = info.modelDesc.name;
+          modelVersion = info.modelDesc.modelVersion;
+          inputsVersion = NNModelVersion::getInputsVersion(modelVersion);
+          numInputMetaChannels = info.modelDesc.numInputMetaChannels;
+          postProcessParams = info.modelDesc.postProcessParams;
+          remoteModelDesc = std::make_unique<ModelDesc>(std::move(info.modelDesc));
+        }
+        else {
+          const ModelDesc* refDesc = getModelDesc();
+          testAssert(refDesc != NULL);
+          if(
+            info.modelDesc.modelVersion != refDesc->modelVersion ||
+            info.modelDesc.numInputChannels != refDesc->numInputChannels ||
+            info.modelDesc.numInputGlobalChannels != refDesc->numInputGlobalChannels ||
+            info.modelDesc.numInputMetaChannels != refDesc->numInputMetaChannels
+          ) {
+            throw StringError("Remote NN server '" + addr + "' model metadata does not match local/primary model");
+          }
+        }
+
+        int clientThreads =
+          remoteConfig.threadsPerServer > 0 ? remoteConfig.threadsPerServer :
+          std::max(2, info.numServerThreads);
+
+        numEffectiveDevices += info.numGpus;
+
+        if(logger != NULL) {
+          logger->write(
+            "Connected remote NN server " + addr +
+            ": model=" + remoteModelName +
+            " gpus=" + Global::intToString(info.numGpus) +
+            " serverThreads=" + Global::intToString(info.numServerThreads) +
+            " clientStreams=" + Global::intToString(clientThreads) +
+            " maxBatch=" + Global::intToString(info.maxBatchSize) +
+            " fp16=" + (info.usingFP16 ? "true" : "false")
+          );
+        }
+
+        RemoteServerState state;
+        state.address = addr;
+        state.maxBatchSize = info.maxBatchSize;
+        state.numGpus = info.numGpus;
+        state.numServerThreads = info.numServerThreads;
+        state.usingFP16 = info.usingFP16;
+        state.numClientThreads = clientThreads;
+        state.initialClient = std::move(client);
+        remoteServers.push_back(std::move(state));
+      }
+    }
+    else {
+      internalModelName = "random";
+      modelVersion = NNModelVersion::defaultModelVersion;
+      inputsVersion = NNModelVersion::getInputsVersion(modelVersion);
+    }
   }
-  else {
-    internalModelName = "random";
-    modelVersion = NNModelVersion::defaultModelVersion;
-    inputsVersion = NNModelVersion::getInputsVersion(modelVersion);
+  catch(...) {
+    if(computeContext != NULL)
+      NeuralNet::freeComputeContext(computeContext);
+    computeContext = NULL;
+    if(loadedModel != NULL)
+      NeuralNet::freeLoadedModel(loadedModel);
+    loadedModel = NULL;
+    delete nnCacheTable;
+    nnCacheTable = NULL;
+    throw;
   }
 
   // Reserve a decent amount above the batch size so that allocation is unlikely.
-  queryQueue.reserve(maxBatchSize * 4 * gpuIdxByServerThread.size());
+  queryQueue.reserve(maxBatchSize * 4 * std::max(1, getNumServerThreads()));
   // Starts readonly. Becomes writable once we spawn server threads
   queryQueue.setReadOnly();
 }
@@ -300,6 +384,23 @@ Logger* NNEvaluator::getLogger() {
 bool NNEvaluator::isNeuralNetLess() const {
   return debugSkipNeuralNet;
 }
+bool NNEvaluator::isRemoteOnly() const {
+  return remoteOnly;
+}
+bool NNEvaluator::hasRemoteServers() const {
+  return !remoteServers.empty();
+}
+bool NNEvaluator::getInputsUseNHWC() const {
+  return inputsUseNHWC;
+}
+const ModelPostProcessParams& NNEvaluator::getPostProcessParams() const {
+  return postProcessParams;
+}
+const ModelDesc* NNEvaluator::getModelDesc() const {
+  if(loadedModel != NULL)
+    return &NeuralNet::getModelDesc(loadedModel);
+  return remoteModelDesc.get();
+}
 int NNEvaluator::getMaxBatchSize() const {
   return maxBatchSize;
 }
@@ -319,7 +420,10 @@ int NNEvaluator::getNumGpus() const {
   return numEffectiveDevices;
 }
 int NNEvaluator::getNumServerThreads() const {
-  return (int)gpuIdxByServerThread.size();
+  int total = (int)gpuIdxByServerThread.size();
+  for(const RemoteServerState& s : remoteServers)
+    total += s.numClientThreads;
+  return total;
 }
 const std::vector<int>& NNEvaluator::getGpuIdxByServerThread() const {
   return gpuIdxByServerThread;
@@ -327,7 +431,8 @@ const std::vector<int>& NNEvaluator::getGpuIdxByServerThread() const {
 std::set<int> NNEvaluator::getGpuIdxs() const {
   std::set<int> gpuIdxs;
 #ifdef USE_EIGEN_BACKEND
-  gpuIdxs.insert(0);
+  if(!remoteOnly)
+    gpuIdxs.insert(0);
 #else
   for(int i = 0; i<gpuIdxByServerThread.size(); i++) {
     gpuIdxs.insert(gpuIdxByServerThread[i]);
@@ -349,19 +454,23 @@ int NNEvaluator::getModelVersion() const {
   return modelVersion;
 }
 double NNEvaluator::getTrunkSpatialConvDepth() const {
-  return NeuralNet::getModelDesc(loadedModel).getTrunkSpatialConvDepth();
+  const ModelDesc* desc = getModelDesc();
+  return desc != NULL ? desc->getTrunkSpatialConvDepth() : 0.0;
 }
 
 int64_t NNEvaluator::getNumModelParameters() const {
-  return NeuralNet::getModelDesc(loadedModel).getNumParameters();
+  const ModelDesc* desc = getModelDesc();
+  return desc != NULL ? desc->getNumParameters() : 0;
 }
 
 bool NNEvaluator::modelHasAnyTransformerBlocks() const {
-  return NeuralNet::getModelDesc(loadedModel).hasAnyTransformerBlocks();
+  const ModelDesc* desc = getModelDesc();
+  return desc != NULL ? desc->hasAnyTransformerBlocks() : false;
 }
 
 bool NNEvaluator::modelHasAnyNestedBottleneckBlocks() const {
-  return NeuralNet::getModelDesc(loadedModel).hasAnyNestedBottleneckBlocks();
+  const ModelDesc* desc = getModelDesc();
+  return desc != NULL ? desc->hasAnyNestedBottleneckBlocks() : false;
 }
 
 enabled_t NNEvaluator::getUsingFP16Mode() const {
@@ -373,15 +482,17 @@ bool NNEvaluator::supportsShorttermError() const {
 }
 
 bool NNEvaluator::modelPreferPassAliveUnderSuicideRules() const {
-  if(loadedModel == NULL)
+  const ModelDesc* desc = getModelDesc();
+  if(desc == NULL)
     return false;
-  return NeuralNet::getModelDesc(loadedModel).preferPassAliveUnderSuicideRules;
+  return desc->preferPassAliveUnderSuicideRules;
 }
 
 bool NNEvaluator::modelPreferExcludeTerritoryAdjacentToAtari() const {
-  if(loadedModel == NULL)
+  const ModelDesc* desc = getModelDesc();
+  if(desc == NULL)
     return false;
-  return NeuralNet::getModelDesc(loadedModel).preferExcludeTerritoryAdjacentToAtari;
+  return desc->preferExcludeTerritoryAdjacentToAtari;
 }
 
 bool NNEvaluator::getDoRandomize() const {
@@ -398,11 +509,12 @@ void NNEvaluator::setDefaultSymmetry(int s) {
 }
 
 Rules NNEvaluator::getSupportedRules(const Rules& desiredRules, bool& supported) const {
-  if(loadedModel == NULL) {
+  const ModelDesc* desc = getModelDesc();
+  if(desc == NULL) {
     supported = true;
     return desiredRules;
   }
-  return NeuralNet::getModelDesc(loadedModel).getSupportedRules(desiredRules, supported);
+  return desc->getSupportedRules(desiredRules, supported);
 }
 
 uint64_t NNEvaluator::numRowsProcessed() const {
@@ -445,8 +557,9 @@ bool NNEvaluator::isAnyThreadUsingFP16() const {
 static void serveEvals(
   string randSeedThisThread,
   NNEvaluator* nnEval,
-  int gpuIdxForThisThread,
-  int serverThreadIdx
+  int idxForThisThread,
+  int serverThreadIdx,
+  bool isRemote
 ) {
   Rand rand(randSeedThisThread);
 
@@ -457,7 +570,10 @@ static void serveEvals(
   // logger, since the logger may be temporarily disabled (e.g. the benchmark suppresses logging
   // while respawning server threads).
   try {
-    nnEval->serve(rand,gpuIdxForThisThread,serverThreadIdx);
+    if(isRemote)
+      nnEval->serveRemote(rand,idxForThisThread,serverThreadIdx);
+    else
+      nnEval->serve(rand,idxForThisThread,serverThreadIdx);
   }
   catch(const std::exception& e) {
     Logger* logger = nnEval->getLogger();
@@ -478,6 +594,8 @@ static void serveEvals(
 void NNEvaluator::setNumThreads(const vector<int>& gpuIdxByServerThr) {
   if(serverThreads.size() != 0)
     throw StringError("NNEvaluator::setNumThreads called when threads were already running!");
+  if(remoteOnly && !gpuIdxByServerThr.empty())
+    throw StringError("NNEvaluator::setNumThreads cannot add local GPU threads to a remote-only evaluator");
   numThreads = (int)gpuIdxByServerThr.size();
   gpuIdxByServerThread = gpuIdxByServerThr;
 }
@@ -492,9 +610,10 @@ void NNEvaluator::spawnServerThreads() {
   if(serverThreads.size() != 0)
     throw StringError("NNEvaluator::spawnServerThreads called when threads were already running!");
 
+  const int totalThreads = getNumServerThreads();
   {
     lock_guard<std::mutex> lock(bufferMutex);
-    serverThreadsIsUsingFP16.resize(numThreads,0);
+    serverThreadsIsUsingFP16.resize(totalThreads,0);
   }
 
   queryQueue.unsetReadOnly();
@@ -503,15 +622,29 @@ void NNEvaluator::spawnServerThreads() {
   // their own one-time library setup.
   handleStartupLatch = std::make_unique<ComputeHandleStartupLatch>();
 
-  numServerThreadsStartingUp = numThreads;
+  numServerThreadsStartingUp = totalThreads;
+  int threadIdx = 0;
   for(int i = 0; i<numThreads; i++) {
     int gpuIdxForThisThread = gpuIdxByServerThread[i];
     string randSeedThisThread = randSeed + ":NNEvalServerThread:" + Global::intToString(numServerThreadsEverSpawned);
     numServerThreadsEverSpawned++;
     std::thread* thread = new std::thread(
-      &serveEvals,randSeedThisThread,this,gpuIdxForThisThread,i
+      &serveEvals,randSeedThisThread,this,gpuIdxForThisThread,threadIdx,false
     );
     serverThreads.push_back(thread);
+    threadIdx++;
+  }
+
+  for(int sIdx = 0; sIdx < (int)remoteServers.size(); sIdx++) {
+    for(int c = 0; c < remoteServers[sIdx].numClientThreads; c++) {
+      string randSeedThisThread = randSeed + ":NNEvalRemoteThread:" + Global::intToString(numServerThreadsEverSpawned);
+      numServerThreadsEverSpawned++;
+      std::thread* thread = new std::thread(
+        &serveEvals,randSeedThisThread,this,sIdx,threadIdx,true
+      );
+      serverThreads.push_back(thread);
+      threadIdx++;
+    }
   }
 
   unique_lock<std::mutex> lock(bufferMutex);
@@ -522,7 +655,9 @@ void NNEvaluator::spawnServerThreads() {
 void NNEvaluator::killServerThreads() {
   unique_lock<std::mutex> lock(bufferMutex);
   isKilled = true;
+  isKilledAtomic.store(true, std::memory_order_release);
   lock.unlock();
+  killCV.notify_all();
   queryQueue.setReadOnly();
 
   waitingForFinish.notify_all();
@@ -536,6 +671,7 @@ void NNEvaluator::killServerThreads() {
 
   // Can unset now that threads are dead
   isKilled = false;
+  isKilledAtomic.store(false, std::memory_order_release);
 
   testAssert(numOngoingEvals == 0);
   testAssert(numWaitingEvals == 0);
@@ -677,7 +813,7 @@ NNEvalBenchmarkResult NNEvaluator::benchmarkPureForward(
     throw StringError("benchmarkPureForward: numWarmups must be nonnegative");
   if(boardSizes.size() <= 0)
     throw StringError("benchmarkPureForward: no board sizes specified");
-  if(debugSkipNeuralNet || loadedModel == NULL || computeContext == NULL)
+  if(debugSkipNeuralNet || (!remoteOnly && (loadedModel == NULL || computeContext == NULL)))
     throw StringError("benchmarkPureForward requires a real neural net model");
   if(serverThreads.size() > 0)
     throw StringError("benchmarkPureForward: server threads must not be spawned");
@@ -688,9 +824,20 @@ NNEvalBenchmarkResult NNEvaluator::benchmarkPureForward(
       throw StringError("benchmarkPureForward: requireExactNNLen is set but board size " + Global::intToString(bSize) + " does not fill the NN buffer");
   }
 
-  const int numThreadsToUse = (int)gpuIdxByServerThread.size();
+  const int numLocalThreads = (int)gpuIdxByServerThread.size();
+  const int numThreadsToUse = getNumServerThreads();
   const int batchSize = maxBatchSize;
   testAssert(numThreadsToUse > 0);
+
+  vector<int> remoteServerIdxByThread;
+  remoteServerIdxByThread.reserve(numThreadsToUse);
+  for(int i = 0; i < numLocalThreads; i++)
+    remoteServerIdxByThread.push_back(-1);
+  for(int sIdx = 0; sIdx < (int)remoteServers.size(); sIdx++) {
+    for(int c = 0; c < remoteServers[sIdx].numClientThreads; c++)
+      remoteServerIdxByThread.push_back(sIdx);
+  }
+  testAssert((int)remoteServerIdxByThread.size() == numThreadsToUse);
 
   // Left populated after the benchmark returns, deliberately: callers query
   // isAnyThreadUsingFP16() afterward to report what precision was measured.
@@ -729,34 +876,51 @@ NNEvalBenchmarkResult NNEvaluator::benchmarkPureForward(
   for(int threadIdx = 0; threadIdx < numThreadsToUse; threadIdx++) {
     threads.emplace_back([&,threadIdx]() {
       try {
-        // Same startup ordering as serve().
-        ComputeHandleStartupLatch::Turn startupTurn(startupLatch);
-        ComputeHandle* gpuHandle = NeuralNet::createComputeHandle(
-          computeContext,
-          loadedModel,
-          logger,
-          maxBatchSize,
-          requireExactNNLen,
-          inputsUseNHWC,
-          gpuIdxByServerThread[threadIdx],
-          threadIdx
-        );
-        // Declared before the try so that on an exception it is destroyed after the catch frees
-        // the compute handle, matching the normal teardown order below.
+        const int remoteServerIdx = remoteServerIdxByThread[threadIdx];
+        ComputeHandle* gpuHandle = NULL;
         std::unique_ptr<NNServerBuf> serverBuf;
-        try {
-          // Mirror serve(): one compute handle and one set of input buffers per server thread,
-          // with the buffers allocated only after createComputeHandle has bound this thread to
-          // its GPU (see serve() for why the order matters).
-          serverBuf = std::make_unique<NNServerBuf>(*this, loadedModel);
-          maybeWarmupComputeHandle(gpuHandle, threadIdx);
-          startupTurn.finish();
-          {
-            std::lock_guard<std::mutex> lock(bufferMutex);
-            if((size_t)threadIdx < serverThreadsIsUsingFP16.size())
-              serverThreadsIsUsingFP16[threadIdx] = NeuralNet::isUsingFP16(gpuHandle) ? 1 : 0;
-          }
+        std::unique_ptr<RemoteNNClient> remoteClient;
+        const ModelDesc* desc = getModelDesc();
+        testAssert(desc != NULL);
+        const float outputRescale =
+          postProcessParams.outputScaleMultiplier != 1.0f ? (1.0f / postProcessParams.outputScaleMultiplier) : 1.0f;
 
+        if(remoteServerIdx >= 0) {
+          RemoteServerState& srv = remoteServers[remoteServerIdx];
+          remoteClient = acquireRemoteClient(remoteServerIdx);
+          std::lock_guard<std::mutex> lock(bufferMutex);
+          if((size_t)threadIdx < serverThreadsIsUsingFP16.size())
+            serverThreadsIsUsingFP16[threadIdx] = srv.usingFP16 ? 1 : 0;
+        }
+        else {
+          // Same startup ordering as serve().
+          ComputeHandleStartupLatch::Turn startupTurn(startupLatch);
+          gpuHandle = NeuralNet::createComputeHandle(
+            computeContext,
+            loadedModel,
+            logger,
+            maxBatchSize,
+            requireExactNNLen,
+            inputsUseNHWC,
+            gpuIdxByServerThread[threadIdx],
+            threadIdx
+          );
+          try {
+            serverBuf = std::make_unique<NNServerBuf>(*this, loadedModel);
+            maybeWarmupComputeHandle(gpuHandle, threadIdx);
+          }
+          catch(...) {
+            serverBuf.reset();
+            NeuralNet::freeComputeHandle(gpuHandle);
+            throw;
+          }
+          startupTurn.finish();
+          std::lock_guard<std::mutex> lock(bufferMutex);
+          if((size_t)threadIdx < serverThreadsIsUsingFP16.size())
+            serverThreadsIsUsingFP16[threadIdx] = NeuralNet::isUsingFP16(gpuHandle) ? 1 : 0;
+        }
+
+        try {
           MiscNNInputParams nnInputParams;
           SGFMetadata sgfMeta;
           const SGFMetadata* sgfMetaPtr = NULL;
@@ -799,8 +963,19 @@ NNEvalBenchmarkResult NNEvaluator::benchmarkPureForward(
             outputs.push_back(out);
           }
 
+          auto runOne = [&]() {
+            if(remoteClient != nullptr)
+              remoteClient->evalBatch(
+                batchSize, nnXLen, nnYLen, inputsUseNHWC,
+                desc->numInputChannels, desc->numInputGlobalChannels, numInputMetaChannels,
+                outputRescale, resultBufs.data(), outputs
+              );
+            else
+              NeuralNet::getOutput(gpuHandle, serverBuf->inputBuffers, batchSize, resultBufs.data(), outputs);
+          };
+
           for(int i = 0; i < numWarmups; i++)
-            NeuralNet::getOutput(gpuHandle, serverBuf->inputBuffers, batchSize, resultBufs.data(), outputs);
+            runOne();
 
           readyCount.fetch_add(1);
           while(!startFlag.load(std::memory_order_acquire))
@@ -810,17 +985,21 @@ NNEvalBenchmarkResult NNEvaluator::benchmarkPureForward(
           times.reserve(numIterations);
           for(int i = 0; i < numIterations; i++) {
             std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
-            NeuralNet::getOutput(gpuHandle, serverBuf->inputBuffers, batchSize, resultBufs.data(), outputs);
+            runOne();
             std::chrono::steady_clock::time_point t1 = std::chrono::steady_clock::now();
             times.push_back(std::chrono::duration<double>(t1-t0).count());
           }
           threadEndTimes[threadIdx] = std::chrono::steady_clock::now();
         }
         catch(...) {
-          NeuralNet::freeComputeHandle(gpuHandle);
+          serverBuf.reset();
+          if(gpuHandle != NULL)
+            NeuralNet::freeComputeHandle(gpuHandle);
           throw;
         }
-        NeuralNet::freeComputeHandle(gpuHandle);
+        serverBuf.reset();
+        if(gpuHandle != NULL)
+          NeuralNet::freeComputeHandle(gpuHandle);
       }
       catch(...) {
         anyError.store(true);
@@ -860,6 +1039,104 @@ NNEvalBenchmarkResult NNEvaluator::benchmarkPureForward(
     result.actualWallNNEvalsPerSec =
       (double)numThreadsToUse * (double)batchSize * (double)numIterations / result.actualWallSeconds;
   return result;
+}
+
+std::unique_ptr<RemoteNNClient> NNEvaluator::acquireRemoteClient(int remoteServerIdx, int* serverMaxBatchOut) {
+  RemoteServerState& srv = remoteServers[remoteServerIdx];
+  std::unique_ptr<RemoteNNClient> client;
+  {
+    std::lock_guard<std::mutex> lock(remoteClientsMutex);
+    if(srv.initialClient != nullptr)
+      client = std::move(srv.initialClient);
+  }
+  if(client != nullptr) {
+    if(serverMaxBatchOut != NULL)
+      *serverMaxBatchOut = srv.maxBatchSize;
+    return client;
+  }
+  const ModelDesc* desc = getModelDesc();
+  testAssert(desc != NULL);
+  client = std::make_unique<RemoteNNClient>(srv.address, remoteTimeoutSeconds, &isKilledAtomic);
+  RemoteNNServerInfo info = client->connectAndHandshake(nnXLen, nnYLen, requireExactNNLen, desc->sha256);
+  if(serverMaxBatchOut != NULL)
+    *serverMaxBatchOut = info.maxBatchSize;
+  return client;
+}
+
+void NNEvaluator::prepareBatchOutputs(
+  const vector<NNResultBuf*>& resultBufs,
+  vector<NNOutput*>& outputBuf,
+  Rand& rand
+) const {
+  const bool doRandomize = currentDoRandomize.load(std::memory_order_acquire);
+  const int defaultSymmetry = currentDefaultSymmetry.load(std::memory_order_acquire);
+  const int numRows = (int)resultBufs.size();
+  outputBuf.clear();
+  outputBuf.reserve(numRows);
+  for(int row = 0; row < numRows; row++) {
+    NNOutput* emptyOutput = new NNOutput();
+    testAssert(resultBufs[row] != NULL);
+    emptyOutput->whiteWinProb = 0.0f;
+    emptyOutput->whiteLossProb = 0.0f;
+    emptyOutput->whiteNoResultProb = 0.0f;
+    emptyOutput->whiteScoreMean = 0.0f;
+    emptyOutput->whiteScoreMeanSq = 0.0f;
+    emptyOutput->whiteLead = 0.0f;
+    emptyOutput->varTimeLeft = 0.0f;
+    emptyOutput->shorttermWinlossError = 0.0f;
+    emptyOutput->shorttermScoreError = 0.0f;
+    emptyOutput->nnXLen = nnXLen;
+    emptyOutput->nnYLen = nnYLen;
+    emptyOutput->whiteOwnerMap = resultBufs[row]->includeOwnerMap ? new float[nnXLen * nnYLen] : NULL;
+    outputBuf.push_back(emptyOutput);
+
+    if(resultBufs[row]->symmetry == NNInputs::SYMMETRY_NOTSPECIFIED) {
+      if(doRandomize)
+        resultBufs[row]->symmetry = rand.nextUInt(SymmetryHelpers::NUM_SYMMETRIES);
+      else {
+        testAssert(defaultSymmetry >= 0 && defaultSymmetry <= SymmetryHelpers::NUM_SYMMETRIES - 1);
+        resultBufs[row]->symmetry = defaultSymmetry;
+      }
+    }
+  }
+}
+
+void NNEvaluator::completeBatchAndNotify(
+  vector<NNResultBuf*>& resultBufs,
+  const vector<NNOutput*>& outputBuf,
+  int64_t& numRowsHandledThisThread,
+  int64_t& numBatchesHandledThisThread
+) {
+  const int numRows = (int)resultBufs.size();
+  testAssert((int)outputBuf.size() == numRows);
+
+  m_numRowsProcessed.fetch_add(numRows, std::memory_order_relaxed);
+  m_numBatchesProcessed.fetch_add(1, std::memory_order_relaxed);
+  numRowsHandledThisThread += numRows;
+  numBatchesHandledThisThread += 1;
+
+  for(int row = 0; row < numRows; row++) {
+    testAssert(resultBufs[row] != NULL);
+    NNResultBuf* resultBuf = resultBufs[row];
+    resultBufs[row] = NULL;
+
+    unique_lock<std::mutex> resultLock(resultBuf->resultMutex);
+    testAssert(resultBuf->hasResult == false);
+    resultBuf->result = std::shared_ptr<NNOutput>(outputBuf[row]);
+    resultBuf->hasResult = true;
+    resultBuf->clientWaitingForResult.notify_all();
+    resultLock.unlock();
+  }
+}
+
+void NNEvaluator::finishOngoingEvals(int numRows) {
+  unique_lock<std::mutex> lock(bufferMutex);
+  numOngoingEvals -= numRows;
+  if(numWaitingEvals > 0) {
+    numEvalsToAwaken += numWaitingEvals;
+    numWaitingEvals = 0;
+    waitingForFinish.notify_all();
+  }
 }
 
 void NNEvaluator::serve(
@@ -908,7 +1185,6 @@ void NNEvaluator::serve(
 
   vector<NNOutput*> outputBuf;
 
-  unique_lock<std::mutex> lock(bufferMutex,std::defer_lock);
   while(true) {
     resultBufs.clear();
     int desiredBatchSize = std::min(maxBatchSize, maxRowsToSendPerBatch.load(std::memory_order_acquire));
@@ -919,9 +1195,6 @@ void NNEvaluator::serve(
 
     int numRows = (int)resultBufs.size();
     testAssert(numRows > 0);
-
-    bool doRandomize = currentDoRandomize.load(std::memory_order_acquire);
-    int defaultSymmetry = currentDefaultSymmetry.load(std::memory_order_acquire);
 
     if(debugSkipNeuralNet) {
       for(int row = 0; row < numRows; row++) {
@@ -992,63 +1265,12 @@ void NNEvaluator::serve(
       }
     }
     else {
-      outputBuf.clear();
-      for(int row = 0; row<numRows; row++) {
-        NNOutput* emptyOutput = new NNOutput();
-        testAssert(resultBufs[row] != NULL);
-        emptyOutput->nnXLen = nnXLen;
-        emptyOutput->nnYLen = nnYLen;
-        if(resultBufs[row]->includeOwnerMap)
-          emptyOutput->whiteOwnerMap = new float[nnXLen*nnYLen];
-        else
-          emptyOutput->whiteOwnerMap = NULL;
-        outputBuf.push_back(emptyOutput);
-      }
-
-      for(int row = 0; row<numRows; row++) {
-        if(resultBufs[row]->symmetry == NNInputs::SYMMETRY_NOTSPECIFIED) {
-          if(doRandomize)
-            resultBufs[row]->symmetry = rand.nextUInt(SymmetryHelpers::NUM_SYMMETRIES);
-          else {
-            testAssert(defaultSymmetry >= 0 && defaultSymmetry <= SymmetryHelpers::NUM_SYMMETRIES-1);
-            resultBufs[row]->symmetry = defaultSymmetry;
-          }
-        }
-      }
-
+      prepareBatchOutputs(resultBufs, outputBuf, rand);
       NeuralNet::getOutput(gpuHandle, buf.inputBuffers, numRows, resultBufs.data(), outputBuf);
-      testAssert(outputBuf.size() == numRows);
-
-      m_numRowsProcessed.fetch_add(numRows, std::memory_order_relaxed);
-      m_numBatchesProcessed.fetch_add(1, std::memory_order_relaxed);
-      numRowsHandledThisThread += numRows;
-      numBatchesHandledThisThread += 1;
-
-      for(int row = 0; row < numRows; row++) {
-        testAssert(resultBufs[row] != NULL);
-        NNResultBuf* resultBuf = resultBufs[row];
-        resultBufs[row] = NULL;
-
-        unique_lock<std::mutex> resultLock(resultBuf->resultMutex);
-        testAssert(resultBuf->hasResult == false);
-        resultBuf->result = std::shared_ptr<NNOutput>(outputBuf[row]);
-        resultBuf->hasResult = true;
-        resultBuf->clientWaitingForResult.notify_all();
-        resultLock.unlock();
-      }
+      completeBatchAndNotify(resultBufs, outputBuf, numRowsHandledThisThread, numBatchesHandledThisThread);
     }
 
-    // Lock and update stats before looping again
-    lock.lock();
-    numOngoingEvals -= numRows;
-
-    if(numWaitingEvals > 0) {
-      numEvalsToAwaken += numWaitingEvals;
-      numWaitingEvals = 0;
-      waitingForFinish.notify_all();
-    }
-    lock.unlock();
-    continue;
+    finishOngoingEvals(numRows);
   }
 
   NeuralNet::freeComputeHandle(gpuHandle);
@@ -1058,6 +1280,154 @@ void NNEvaluator::serve(
       Global::int64ToString(numRowsHandledThisThread) + " rows " +
       Global::int64ToString(numBatchesHandledThisThread) + " batches"
     );
+  }
+}
+
+void NNEvaluator::serveRemote(
+  Rand& rand,
+  int remoteServerIdx,
+  int serverThreadIdx
+) {
+  int64_t numBatchesHandledThisThread = 0;
+  int64_t numRowsHandledThisThread = 0;
+
+  RemoteServerState& srv = remoteServers[remoteServerIdx];
+  const ModelDesc* desc = getModelDesc();
+  testAssert(desc != NULL);
+  const string expectedSha = desc->sha256;
+  const int numSpatialCh = desc->numInputChannels;
+  const int numGlobalCh = desc->numInputGlobalChannels;
+  const float outputRescale =
+    postProcessParams.outputScaleMultiplier != 1.0f ? (1.0f / postProcessParams.outputScaleMultiplier) : 1.0f;
+
+  int serverMaxBatch = srv.maxBatchSize;
+  std::unique_ptr<RemoteNNClient> client = acquireRemoteClient(remoteServerIdx, &serverMaxBatch);
+
+  {
+    lock_guard<std::mutex> lock(bufferMutex);
+    testAssert(serverThreadIdx < (int)serverThreadsIsUsingFP16.size());
+    serverThreadsIsUsingFP16[serverThreadIdx] = srv.usingFP16 ? 1 : 0;
+    numServerThreadsStartingUp--;
+    if(numServerThreadsStartingUp <= 0)
+      mainThreadWaitingForSpawn.notify_all();
+  }
+
+  vector<NNResultBuf*> resultBufs;
+  resultBufs.reserve(std::min(maxBatchSize, serverMaxBatch));
+  vector<NNOutput*> outputBuf;
+
+  while(true) {
+    resultBufs.clear();
+    int desiredBatchSize = std::min(
+      std::min(maxBatchSize, maxRowsToSendPerBatch.load(std::memory_order_acquire)),
+      serverMaxBatch
+    );
+    bool gotAnything = queryQueue.waitPopUpToN(resultBufs, desiredBatchSize);
+    if(!gotAnything)
+      break;
+
+    int numRows = (int)resultBufs.size();
+    testAssert(numRows > 0);
+
+    prepareBatchOutputs(resultBufs, outputBuf, rand);
+
+    try {
+      client->evalBatch(
+        numRows,
+        nnXLen,
+        nnYLen,
+        inputsUseNHWC,
+        numSpatialCh,
+        numGlobalCh,
+        numInputMetaChannels,
+        outputRescale,
+        resultBufs.data(),
+        outputBuf
+      );
+    }
+    catch(const std::exception& e) {
+      for(NNOutput* out : outputBuf)
+        delete out;
+      outputBuf.clear();
+      client->close();
+
+      if(logger != NULL) {
+        logger->write(
+          "WARNING: Remote NN server " + srv.address + " failed (" + e.what() +
+          "); re-queuing " + Global::intToString(numRows) + " eval(s) and reconnecting"
+        );
+      }
+
+      // Re-queue unfinished work so healthy local or remote threads can complete it immediately.
+      bool requeued = queryQueue.forcePushAll(resultBufs);
+      if(!requeued || isKilledAtomic.load(std::memory_order_acquire))
+        break;
+
+      // Reconnect with bounded exponential backoff before pulling new work.
+      int backoffMs = 200;
+      bool reconnected = false;
+      while(true) {
+        {
+          unique_lock<std::mutex> killLock(bufferMutex);
+          if(killCV.wait_for(killLock, std::chrono::milliseconds(backoffMs), [&]() { return isKilled; }))
+            break;
+        }
+        try {
+          RemoteNNServerInfo reInfo = client->connectAndHandshake(nnXLen, nnYLen, requireExactNNLen, expectedSha);
+          serverMaxBatch = reInfo.maxBatchSize;
+          reconnected = true;
+          if(logger != NULL)
+            logger->write("Reconnected to remote NN server " + srv.address);
+          break;
+        }
+        catch(const std::exception& reconnectErr) {
+          if(isKilledAtomic.load(std::memory_order_acquire))
+            break;
+          if(logger != NULL)
+            logger->write("WARNING: Reconnect to " + srv.address + " failed: " + reconnectErr.what());
+          backoffMs = std::min(backoffMs * 2, 5000);
+        }
+      }
+      if(!reconnected)
+        break;
+      continue;
+    }
+
+    completeBatchAndNotify(resultBufs, outputBuf, numRowsHandledThisThread, numBatchesHandledThisThread);
+    finishOngoingEvals(numRows);
+  }
+
+  client->close();
+  if(logger != NULL) {
+    logger->write(
+      "Remote " + srv.address + " (thread " + Global::intToString(serverThreadIdx) + ") finishing, processed " +
+      Global::int64ToString(numRowsHandledThisThread) + " rows " +
+      Global::int64ToString(numBatchesHandledThisThread) + " batches"
+    );
+  }
+}
+
+void NNEvaluator::evaluateRawBatch(vector<NNResultBuf*>& bufs) {
+  testAssert(!isKilled);
+  if(bufs.empty())
+    return;
+  for(NNResultBuf* buf : bufs) {
+    testAssert(buf != NULL);
+    buf->hasResult = false;
+  }
+
+  {
+    unique_lock<std::mutex> lock(bufferMutex);
+    numOngoingEvals += (int)bufs.size();
+  }
+
+  bool suc = queryQueue.forcePushAll(bufs);
+  testAssert(suc);
+
+  for(NNResultBuf* buf : bufs) {
+    unique_lock<std::mutex> resultLock(buf->resultMutex);
+    while(!buf->hasResult)
+      buf->clientWaitingForResult.wait(resultLock);
   }
 }
 

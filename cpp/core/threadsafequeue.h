@@ -133,6 +133,25 @@ class ThreadSafeContainer
     return forcePush(std::move(copy));
   }
 
+  // Push all elements without blocking under a single lock acquisition.
+  // Returns true if the push was successful, false if the queue was closed or readonly.
+  template<typename U = T>
+  inline std::enable_if_t<std::is_copy_constructible<U>::value, bool>
+  forcePushAll(const std::vector<T>& elts)
+  {
+    std::unique_lock<std::mutex> lock(mutex);
+    if(closed || readOnly)
+      return false;
+    if(elts.empty())
+      return true;
+    for(const T& elt : elts) {
+      T copy(elt);
+      pushUnsynchronized(std::move(copy));
+    }
+    notEmptyCondVar.notify_all();
+    return true;
+  }
+
   // Attempt to pop an element into buf without blocking.
   // Returns true if successful, returns false if the queue is closed or empty.
   inline bool tryPop(T& buf)

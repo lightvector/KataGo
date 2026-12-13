@@ -9,6 +9,7 @@ namespace MainCmds {
   int gatekeeper(const std::vector<std::string>& args);
   int genconfig(const std::vector<std::string>& args, const std::string& firstCommand);
   int gtp(const std::vector<std::string>& args);
+  int nnserver(const std::vector<std::string>& args);
   int tuner(const std::vector<std::string>& args);
   int match(const std::vector<std::string>& args);
   int selfplay(const std::vector<std::string>& args);

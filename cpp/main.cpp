@@ -44,6 +44,7 @@ match : Run self-play match games based on a config, more efficient than gtp due
 version : Print version and exit.
 
 analysis : Runs an engine designed to analyze entire games in parallel.
+nnserver : Runs a network neural net inference server for distributed inference.
 tuner : (OpenCL only) Run tuning to find and optimize parameters that work on your GPU.
 
 ---Selfplay training subcommands---------
@@ -98,6 +99,8 @@ static int handleSubcommand(const string& subcommand, const vector<string>& args
     return MainCmds::genconfig(subArgs,args[0]);
   else if(subcommand == "gtp")
     return MainCmds::gtp(subArgs);
+  else if(subcommand == "nnserver")
+    return MainCmds::nnserver(subArgs);
   else if(subcommand == "tuner")
     return MainCmds::tuner(subArgs);
   else if(subcommand == "match")

@@ -153,6 +153,7 @@ namespace Tests {
   void runCollectFilesTests();
   void runLoadModelTests();
   void runNNCacheTableTests();
+  void runRemoteNNTests();
 
   //testbook.cpp
   void runBookTests();

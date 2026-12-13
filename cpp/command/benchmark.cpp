@@ -4,6 +4,7 @@
 #include "../core/timer.h"
 #include "../dataio/sgf.h"
 #include "../search/asyncbot.h"
+#include "../neuralnet/nnremote.h"
 #include "../program/setup.h"
 #include "../program/playutils.h"
 #include "../program/gtpconfig.h"
@@ -347,7 +348,9 @@ int MainCmds::benchmark(const vector<string>& args) {
 
   Setup::initializeSession(cfg);
 
-  const NeuralNet::BatchPolicy backendPolicy = NeuralNet::getBatchPolicy(cfg);
+  const bool isRemoteOnly = RemoteNN::isRemoteModelUrl(modelFile);
+  const NeuralNet::BatchPolicy backendPolicy =
+    isRemoteOnly ? NeuralNet::BatchPolicy::Dynamic : NeuralNet::getBatchPolicy(cfg);
   const BatchSizeScheme batchSizeScheme =
     fixedBatchSize != -1 ? BatchSizeScheme::EXACT :
     useHalfBatchSize ? BatchSizeScheme::HALF_THREADS :
@@ -488,7 +491,7 @@ int MainCmds::benchmark(const vector<string>& args) {
     cout << "If you care about performance, you may want to edit numSearchThreads in " << cfg.getFileName() << " based on the above results!" << endl;
     printBatchSizeAdvice(cfg,nnEval,backendPolicy,batchSizeScheme,fixedBatchSize,bestThreads);
 #ifdef USE_EIGEN_BACKEND
-    if(cfg.contains("numEigenThreadsPerModel")) {
+    if(!isRemoteOnly && cfg.contains("numEigenThreadsPerModel")) {
       cout << "Note: Your numEigenThreadsPerModel is hardcoded to " + cfg.getString("numEigenThreadsPerModel") + ", this benchmark ignores it assumes that it is always set equal to the smaller of the number of search threads and the number of CPU cores on your computer when computing its performance stats." << endl;
     }
 #endif
@@ -543,7 +546,9 @@ static NNEvaluator* createNNEval(int maxNumThreads, Setup::MaxBatchSizeRequest m
   //For warm-starting the eigen backend (BatchPolicy::CpuLocal), we really don't need all that many
   //backend threads, which are determined via expectedConcurrentEvals. The real count for each tested
   //thread count is set afterward by respawnEigenServerThreadsForNumThreads.
-  if(NeuralNet::getBatchPolicy(cfg) == NeuralNet::BatchPolicy::CpuLocal && expectedConcurrentEvals > 2)
+  const NeuralNet::BatchPolicy backendPolicy =
+    RemoteNN::isRemoteModelUrl(modelFile) ? NeuralNet::BatchPolicy::Dynamic : NeuralNet::getBatchPolicy(cfg);
+  if(backendPolicy == NeuralNet::BatchPolicy::CpuLocal && expectedConcurrentEvals > 2)
     expectedConcurrentEvals = 2;
 
   const bool defaultRequireExactNNLen = true;
@@ -574,7 +579,7 @@ static void respawnEigenServerThreadsForNumThreads(NNEvaluator* nnEval, Logger& 
   //CpuLocal currently exactly identifies the eigen backend, where by default numNNServerThreadsPerModel
   //is based on numSearchThreads, because the server threads are themselves the CPU workers doing the
   //compute. So reset the number of threads in the nnEval each time we change the search numthreads.
-  if(backendPolicy != NeuralNet::BatchPolicy::CpuLocal)
+  if(backendPolicy != NeuralNet::BatchPolicy::CpuLocal || nnEval->isRemoteOnly())
     return;
   //Disable the logger to suppress the kill and respawn messages.
   logger.setDisabled(true);
@@ -648,7 +653,7 @@ static ExtraGpuTuneResult doExtraGpuTuning(
   // not a tradeoff this test covers.
   {
     std::set<int> distinctGpus(out.origGpuIdxByServerThread.begin(), out.origGpuIdxByServerThread.end());
-    if(distinctGpus.size() != out.origGpuIdxByServerThread.size())
+    if(out.origGpuIdxByServerThread.empty() || distinctGpus.size() != out.origGpuIdxByServerThread.size())
       testServerThreads = false;
   }
   // With 1 search thread there is at most one query in flight, so neither variant can help.

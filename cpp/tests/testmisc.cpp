@@ -5,6 +5,7 @@
 #include "../dataio/loadmodel.h"
 #include "../neuralnet/desc.h"
 #include "../neuralnet/nneval.h"
+#include "../neuralnet/nnremote.h"
 
 #include <atomic>
 #include <chrono>
@@ -326,6 +327,119 @@ void Tests::runNNCacheTableTests() {
       t.join();
     testAssert(numBad.load() == 0);
     testAssert(numHits.load() > 0);
+  }
+  cout << "Done" << endl;
+}
+
+void Tests::runRemoteNNTests() {
+  cout << "Running remote NN protocol tests" << endl;
+
+  testAssert(RemoteNN::isRemoteModelUrl("remote://127.0.0.1:9001"));
+  testAssert(!RemoteNN::isRemoteModelUrl("model.bin.gz"));
+  testAssert(!RemoteNN::isRemoteModelUrl("remote:/bad"));
+
+  auto checkHostPort = [](const string& addr, bool allowEmpty, const string& expHost, const string& expPort) {
+    string h, p;
+    RemoteNN::parseHostPort(addr, h, p, allowEmpty);
+    testAssert(h == expHost && p == expPort);
+  };
+  auto checkHostPortFails = [](const string& addr, bool allowEmpty) {
+    string h, p;
+    bool threw = false;
+    try { RemoteNN::parseHostPort(addr, h, p, allowEmpty); }
+    catch(const StringError&) { threw = true; }
+    testAssert(threw);
+  };
+
+  checkHostPort("127.0.0.1:9001", false, "127.0.0.1", "9001");
+  checkHostPort("gpu-node.local:17731", false, "gpu-node.local", "17731");
+  checkHostPort("[::1]:9001", false, "::1", "9001");
+  checkHostPort(":9001", true, "", "9001");
+  checkHostPort("127.0.0.1:0", true, "127.0.0.1", "0");
+  checkHostPortFails(":9001", false);
+  checkHostPortFails("127.0.0.1:0", false);
+  checkHostPortFails("127.0.0.1", false);
+  checkHostPortFails("::1:9001", false);
+  checkHostPortFails("[::1]", false);
+  checkHostPortFails("127.0.0.1:70000", false);
+
+  {
+    vector<string> list = RemoteNN::parseServerList("remote://127.0.0.1:9001, [::1]:9002; host3:9003  host4:9004");
+    testAssert(list.size() == 4);
+    testAssert(list[0] == "127.0.0.1:9001");
+    testAssert(list[1] == "[::1]:9002");
+    testAssert(list[2] == "host3:9003");
+    testAssert(list[3] == "host4:9004");
+
+    vector<string> list2 = RemoteNN::parseServerList("remote://h1:9001,remote://h2:9002");
+    testAssert(list2.size() == 2);
+    testAssert(list2[0] == "h1:9001");
+    testAssert(list2[1] == "h2:9002");
+  }
+
+  // Lossless spatial bitpack/unpack roundtrip across layouts and smaller->larger board sizes.
+  Rand rand("remotenn_test");
+  for(bool srcNHWC : {false, true}) {
+    for(bool dstNHWC : {false, true}) {
+      for(pair<int,int> sz : vector<pair<int,int>>{{19, 19}, {9, 9}, {19, 9}}) {
+        const int numCh = 22;
+        const int srcX = sz.first;
+        const int srcY = sz.second;
+        const int dstX = 19;
+        const int dstY = 19;
+        vector<float> src(static_cast<size_t>(numCh * srcX * srcY), 0.0f);
+        for(int c = 0; c < numCh; c++) {
+          for(int y = 0; y < srcY; y++) {
+            for(int x = 0; x < srcX; x++) {
+              float v = (rand.nextUInt(5) == 0) ? 1.0f : 0.0f;
+              int pos = y * srcX + x;
+              src[static_cast<size_t>(srcNHWC ? (pos * numCh + c) : (c * srcX * srcY + pos))] = v;
+            }
+          }
+        }
+        vector<uint8_t> packed;
+        bool isBitpacked = false;
+        RemoteNN::packSpatialRow(src.data(), numCh, srcX, srcY, srcNHWC, packed, isBitpacked);
+        testAssert(isBitpacked);
+        testAssert(packed.size() == static_cast<size_t>((numCh * srcX * srcY + 7) / 8));
+
+        vector<float> dst(static_cast<size_t>(numCh * dstX * dstY), -99.0f);
+        RemoteNN::unpackSpatialRow(packed.data(), packed.size(), isBitpacked, numCh, srcX, srcY, dst.data(), dstX, dstY, dstNHWC);
+        for(int c = 0; c < numCh; c++) {
+          for(int y = 0; y < dstY; y++) {
+            for(int x = 0; x < dstX; x++) {
+              int dPos = y * dstX + x;
+              float got = dst[static_cast<size_t>(dstNHWC ? (dPos * numCh + c) : (c * dstX * dstY + dPos))];
+              if(x < srcX && y < srcY) {
+                int sPos = y * srcX + x;
+                float expected = src[static_cast<size_t>(srcNHWC ? (sPos * numCh + c) : (c * srcX * srcY + sPos))];
+                testAssert(got == expected);
+              }
+              else {
+                testAssert(got == 0.0f);
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // Non-binary spatial fallback roundtrip.
+  {
+    const int numCh = 3, xLen = 4, yLen = 5;
+    vector<float> src(static_cast<size_t>(numCh * xLen * yLen), 0.0f);
+    src[0] = 1.0f;
+    src[7] = 0.25f;
+    src[19] = -1.5f;
+    vector<uint8_t> packed;
+    bool isBitpacked = true;
+    RemoteNN::packSpatialRow(src.data(), numCh, xLen, yLen, true, packed, isBitpacked);
+    testAssert(!isBitpacked);
+    testAssert(packed.size() == src.size() * sizeof(float));
+    vector<float> dst(src.size(), 0.0f);
+    RemoteNN::unpackSpatialRow(packed.data(), packed.size(), isBitpacked, numCh, xLen, yLen, dst.data(), xLen, yLen, true);
+    testAssert(dst == src);
   }
   cout << "Done" << endl;
 }
