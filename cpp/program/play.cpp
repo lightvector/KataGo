@@ -919,13 +919,13 @@ void Play::extractPolicyTarget(
   const Search* toMoveBot,
   const SearchNode* node,
   vector<Loc>& locsBuf,
-  vector<double>& playSelectionValuesBuf
+  vector<double>& playSelectionValuesBuf,
+  bool allowDirectPolicyMoves
 ) {
   double scaleMaxToAtLeast = 10.0;
 
   testAssert(node != NULL);
   testAssert(!toMoveBot->searchParams.rootSymmetryPruning);
-  bool allowDirectPolicyMoves = false;
   bool success = toMoveBot->getPlaySelectionValues(*node,locsBuf,playSelectionValuesBuf,NULL,scaleMaxToAtLeast,allowDirectPolicyMoves);
   testAssert(success);
 

@@ -312,7 +312,8 @@ namespace Play {
     const Search* toMoveBot,
     const SearchNode* node,
     std::vector<Loc>& locsBuf,
-    std::vector<double>& playSelectionValuesBuf
+    std::vector<double>& playSelectionValuesBuf,
+    bool allowDirectPolicyMoves = false
   );
 
 }
