@@ -4,7 +4,7 @@
 //   - Q/K/V/output are BSHD row-major FP16: element (b, s, h, d) at offset
 //     ((b*seqLen + s)*numHeads + h)*headDim + d, with numKVHeads for K/V.
 //   - GQA: query head h uses kv head (h * numKVHeads / numHeads).
-//   - Softmax scale 1/sqrt(qHeadDim), applied to the FP32 QK^T result.
+//   - Softmax scale 1/sqrt(qHeadDim), applied to the QK^T sum after it is converted to FP32.
 //   - mask: optional [batchSize, seqLen] FP16, NULL = no mask. mask[b*s+k] == 0 excludes
 //     key position k (as if score were -inf). A query row whose own mask is 0, or whose
 //     keys are all masked, outputs zeros.
@@ -14,7 +14,10 @@
 // rounded to FP16 for the PV mma, as in standard FlashAttention implementations. The QK^T and
 // PV mmas accumulate in FP16 (2x issue rate on consumer GeForce GPUs) or in FP32, selected per
 // launch through the kernel's F16ACC template parameter. FP16 accumulation overflows when a raw
-// QK^T sum exceeds the FP16 range, which bounds attention logits at about 65504/sqrt(head dim).
+// QK^T sum exceeds the FP16 range, which bounds attention logits at about 65504/sqrt(head dim),
+// or when the PV sum over one tile of 64 keys, of P (at most 1) times V, exceeds it. Sums across
+// tiles are kept in FP32. python/export_model_pytorch.py checks a bound on each of these for
+// every exported net.
 //
 // Requires sm_75+ at runtime. sm_80+ uses mma.sync.aligned.m16n8k16 with cp.async prefetch.
 // sm_75 uses pairs of mma.sync.aligned.m16n8k8 and synchronous copies instead. For older archs

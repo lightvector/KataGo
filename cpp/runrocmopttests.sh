@@ -80,6 +80,9 @@ FP32_NHWC="useFP16 = false useNHWC = true"
 FP32_NCHW="useFP16 = false useNHWC = false"
 # Fires once per handle, from the first 1x1 conv that takes the GEMM instead of a MIOpen conv.
 MATMUL_1X1="running 1x1 NHWC convolutions as a GEMM"
+GRAPHS_ON="using HIP graphs for forward passes"
+CK_GEMM_ON="CK DPP GEMM kernels enabled"
+MMA_GEMM_ON="matrix core GEMM kernels enabled"
 
 #--------------------------------------------------------------------------------------------
 # Expected paths.
@@ -104,7 +107,7 @@ case "$ROCM_GPU_ARCH" in
 esac
 # rocmArchHasDot2 in rocmkernels.hip.
 case "$ROCM_GPU_ARCH" in
-  gfx900|gfx902|gfx909|gfx90c|gfx1010|gfx1013|gfx9-generic|gfx10-1-generic) ARCH_HAS_DOT2=0 ;;
+  gfx6??|gfx7??|gfx8??|gfx900|gfx902|gfx904|gfx909|gfx90c|gfx1010|gfx1013|gfx1250|gfx1251|gfx1310|gfx9-generic|gfx10-1-generic|gfx12-5-generic) ARCH_HAS_DOT2=0 ;;
   *) ARCH_HAS_DOT2=1 ;;
 esac
 # rocmDot2AttentionPreferredArch in rocmkernels.hip. On these, rocmUseDot2Attention=auto runs
@@ -385,6 +388,19 @@ run_case t_1x1matmul_off_rect "$TMODEL" rectangle quick "$TMODELBASE"_sizerect_q
   "requireMaxBoardSize=False,rocmUse1x1Matmul=false" \
   "$(attn_expects $ATTN_HD32 0)@$FUSED_RESNORM@$FP16_NHWC" \
   "$(attn_forbids $ATTN_HD32 0)@$MATMUL_1X1"
+
+# HIP graphs off.
+run_case t_graphs_off_rect "$TMODEL" rectangle quick "$TMODELBASE"_sizerect_quick.txt \
+  "requireMaxBoardSize=False,rocmUseGraphs=false" \
+  "$(attn_expects $ATTN_HD32 0)@$FUSED_RESNORM" \
+  "$(attn_forbids $ATTN_HD32 0)@$GRAPHS_ON"
+
+# All GEMMs on hipBLAS. With no GEMM kernel choices being timed, a batch size is captured as a HIP
+# graph the second time it is used, so this case also checks results replayed from graphs.
+run_case t_fused_gemm_off_rect "$TMODEL" rectangle quick "$TMODELBASE"_sizerect_quick.txt \
+  "requireMaxBoardSize=False,rocmUseMmaGemm=false,rocmUseCkGemm=false" \
+  "$(attn_expects $ATTN_HD32 0)@$FUSED_RESNORM@$GRAPHS_ON" \
+  "$(attn_forbids $ATTN_HD32 0)@$CK_GEMM_ON@$MMA_GEMM_ON"
 
 #--------------------------------------------------------------------------------------------
 # Largest transformer (768 trunk channels, 12 heads), on the masked path.

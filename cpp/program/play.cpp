@@ -190,7 +190,7 @@ void GameInitializer::initShared(ConfigParser& cfg, Logger& logger) {
   const bool cfgKomiBidding = cfg.contains("komiBidding") && cfg.getBool("komiBidding");
   const int numKomiModes = (cfg.contains("komiMean") ? 1 : 0) + (cfgKomiAuto ? 1 : 0) + (cfgKomiBidding ? 1 : 0);
   if(numKomiModes == 0)
-    throw IOError("Must specify one of komiMean=<komi value>, komiAuto=True or komiBidding=True in config");
+    throw IOError("Must specify one of komiMean=<komi value> or komiAuto=True in config, or for match also komiBidding=True");
   if(numKomiModes > 1)
     throw IOError("Must specify only one of komiMean=<komi value>, komiAuto=True or komiBidding=True in config");
 

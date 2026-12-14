@@ -164,12 +164,13 @@ struct StartupCheckOutput {
   bool allFinite = true;
   double winMinusLoss = 0.0;      // from the perspective of the player to move
   vector<double> policy;          // probabilities, over StartupCheckCase::legalPolicyIdxs
-  vector<double> ownership;       // in [-1,1], over every board point
+  vector<double> ownership;       // in [-1,1], over StartupCheckCase::boardPosIdxs
 };
 
 struct StartupCheckCase {
   std::unique_ptr<NNResultBuf> input;
   vector<int> legalPolicyIdxs;    // policy indices of the legal moves, including pass
+  vector<int> boardPosIdxs;       // net positions of the board's points
   StartupCheckOutput reference;   // computed on ONNX Runtime's CPU provider
 };
 
@@ -273,12 +274,15 @@ ComputeContext* NeuralNet::createComputeContext(
   ctx->fp16Mode = useFP16Mode;
   if(ctx->providerName == "openvino" && cfg.contains("onnxOpenVINOPrecision")) {
     // Deprecated in favor of onnxUseFP16. FP16 and FP32 are accepted since they mean exactly
-    // onnxUseFP16 = true and false. The provider's ACCURACY value is rejected. It keeps whatever
-    // precision the graph has, which is not FP32 for a .onnx file that contains FP16 operations.
+    // onnxUseFP16 = true and false. The provider's ACCURACY value keeps whatever precision the
+    // graph has. That is FP32 for the graph built from a .bin.gz model, so it is accepted there
+    // as onnxUseFP16 = false, but not for a .onnx file, which may contain FP16 operations.
     const string precision = Global::toUpper(Global::trim(cfg.getString("onnxOpenVINOPrecision")));
-    if(precision != "FP16" && precision != "FP32")
+    const bool accuracyAsFP32 = precision == "ACCURACY" && !loadedModel->isExternalOnnx;
+    if(precision != "FP16" && precision != "FP32" && !accuracyAsFP32)
       throw StringError(
-        "ONNX backend: onnxOpenVINOPrecision = " + cfg.getString("onnxOpenVINOPrecision") + " is not supported. "
+        "ONNX backend: onnxOpenVINOPrecision = " + cfg.getString("onnxOpenVINOPrecision") + " is not supported" +
+        string(precision == "ACCURACY" ? " for .onnx model files" : "") + ". "
         "onnxOpenVINOPrecision is deprecated, use onnxUseFP16 = false for FP32 or onnxUseFP16 = true for FP16.");
     const enabled_t precisionMode = precision == "FP16" ? enabled_t::True : enabled_t::False;
     // onnxUseFP16 takes precedence. This is also how an FP32 reference evaluator, created with
@@ -456,6 +460,14 @@ static string getThreadDeviceType(const ComputeContext* ctx, int serverThreadIdx
   if(serverThreadIdx >= 0 && serverThreadIdx < (int)ctx->perThreadDeviceType.size())
     return ctx->perThreadDeviceType[serverThreadIdx];
   return ctx->openvinoDeviceType;
+}
+
+// OpenVINO's device string for a thread's device type and device index, e.g. GPU and 1 -> GPU.1. A
+// device type that already selects a device, such as GPU.1 or AUTO:GPU,CPU, is used as is.
+static string openvinoDeviceWithIndex(const string& deviceType, int deviceIdx) {
+  if(deviceIdx > 0 && deviceType.find('.') == string::npos && deviceType.find(':') == string::npos)
+    return deviceType + "." + Global::intToString(deviceIdx);
+  return deviceType;
 }
 
 // Whether this server thread runs on ONNX Runtime's CPU provider instead of OpenVINO. The NPU only
@@ -657,10 +669,8 @@ struct ComputeHandle {
       // device_type suffix, e.g. GPU -> GPU.1. The OpenVINO EP selects devices via device_type
       // ("GPU.0", "GPU.1", ...). The legacy device_id provider option is deprecated and only accepts
       // a bare device name, so passing a numeric index there would throw at session creation.
-      string deviceType = threadDeviceType;
-      if(deviceIdxForThread > 0 && deviceType.find('.') == string::npos && deviceType.find(':') == string::npos)
-        deviceType += "." + Global::intToString(deviceIdxForThread);
-      else if(deviceIdxForThread > 0 && logger != NULL)
+      const string deviceType = openvinoDeviceWithIndex(threadDeviceType, deviceIdxForThread);
+      if(deviceIdxForThread > 0 && deviceType == threadDeviceType && logger != NULL)
         logger->write(
           "ONNX backend: device index " + Global::intToString(deviceIdxForThread) +
           " ignored for device_type '" + deviceType +
@@ -933,23 +943,27 @@ struct StartupCheckErrors {
   }
 };
 
-static vector<StartupCheckCase> makeStartupCheckCases(const ModelDesc& desc, int nnXLen, int nnYLen) {
+static vector<StartupCheckCase> makeStartupCheckCases(const ModelDesc& desc, int nnXLen, int nnYLen, bool requireExactNNLen) {
   const int inputsVersion = NNModelVersion::getInputsVersion(desc.modelVersion);
   const int area = nnXLen * nnYLen;
   Rand rand("onnxStartupCheck");
-  // Numbers of moves as fractions of the board area, so that every board size gets a similar range
-  // from nearly empty to fairly full.
-  const double moveFractions[] = {0.03, 0.1, 0.2, 0.3};
+  // Board sizes and numbers of moves as fractions of the board area, so that every board size gets
+  // a similar range from nearly empty to fairly full. If boards smaller than the net are allowed,
+  // one smaller rectangular board also checks the masking of off-board positions.
+  struct BoardSpec { int xSize; int ySize; double moveFraction; };
+  vector<BoardSpec> specs = {{nnXLen, nnYLen, 0.03}, {nnXLen, nnYLen, 0.1}, {nnXLen, nnYLen, 0.2}, {nnXLen, nnYLen, 0.3}};
+  if(!requireExactNNLen && nnXLen >= 9 && nnYLen >= 9)
+    specs.push_back({nnXLen * 2 / 3, nnYLen * 3 / 5, 0.2});
 
   vector<StartupCheckCase> cases;
-  for(double moveFraction : moveFractions) {
-    Board board(nnXLen, nnYLen);
+  for(const BoardSpec& spec : specs) {
+    Board board(spec.xSize, spec.ySize);
     Player pla = P_BLACK;
     BoardHistory hist(board, pla, Rules::getTrompTaylorish(), 0, BoardHistoryModes());
-    const int numMoves = (int)(moveFraction * area);
+    const int numMoves = (int)(spec.moveFraction * spec.xSize * spec.ySize);
     for(int i = 0; i < numMoves; i++) {
       for(int attempt = 0; attempt < 20; attempt++) {
-        Loc loc = Location::getLoc((int)rand.nextUInt(nnXLen), (int)rand.nextUInt(nnYLen), nnXLen);
+        Loc loc = Location::getLoc((int)rand.nextUInt(spec.xSize), (int)rand.nextUInt(spec.ySize), spec.xSize);
         if(hist.isLegal(board, loc, pla)) {
           hist.makeBoardMoveAssumeLegal(board, loc, pla, NULL);
           pla = getOpp(pla);
@@ -969,17 +983,18 @@ static vector<StartupCheckCase> makeStartupCheckCases(const ModelDesc& desc, int
     if(desc.numInputMetaChannels > 0) {
       SGFMetadata sgfMeta = SGFMetadata::makeDummyWarmupProfile();
       buf.rowMetaBuf.resize(desc.numInputMetaChannels);
-      SGFMetadata::fillMetadataRow(&sgfMeta, buf.rowMetaBuf.data(), pla, area);
+      SGFMetadata::fillMetadataRow(&sgfMeta, buf.rowMetaBuf.data(), pla, spec.xSize * spec.ySize);
       buf.hasRowMeta = true;
     }
     buf.symmetry = 0;
     buf.policyOptimism = 0.0;
 
-    for(int y = 0; y < nnYLen; y++) {
-      for(int x = 0; x < nnXLen; x++) {
-        Loc loc = Location::getLoc(x, y, nnXLen);
+    for(int y = 0; y < spec.ySize; y++) {
+      for(int x = 0; x < spec.xSize; x++) {
+        Loc loc = Location::getLoc(x, y, spec.xSize);
         if(hist.isLegal(board, loc, pla))
-          c.legalPolicyIdxs.push_back(NNPos::locToPos(loc, nnXLen, nnXLen, nnYLen));
+          c.legalPolicyIdxs.push_back(NNPos::locToPos(loc, spec.xSize, nnXLen, nnYLen));
+        c.boardPosIdxs.push_back(NNPos::xyToPos(x, y, nnXLen));
       }
     }
     c.legalPolicyIdxs.push_back(NNPos::getPassPos(nnXLen, nnYLen));
@@ -1058,9 +1073,10 @@ static vector<StartupCheckOutput> evalStartupCheckCases(
     for(double& p : result.policy)
       p /= policySum;
 
-    result.ownership.resize(area);
-    for(int i = 0; i < area; i++)
-      result.ownership[i] = std::tanh(scaled(output.whiteOwnerMap[i]));
+    const vector<int>& boardPosIdxs = cases[row]->boardPosIdxs;
+    result.ownership.resize(boardPosIdxs.size());
+    for(size_t i = 0; i < boardPosIdxs.size(); i++)
+      result.ownership[i] = std::tanh(scaled(output.whiteOwnerMap[boardPosIdxs[i]]));
   }
   return results;
 }
@@ -1077,7 +1093,7 @@ static void computeStartupCheckReference(
   ctx->startupCheckCasesComputed = true;
   ClockTimer timer;
   try {
-    vector<StartupCheckCase> cases = makeStartupCheckCases(loadedModel.modelDesc, ctx->nnXLen, ctx->nnYLen);
+    vector<StartupCheckCase> cases = makeStartupCheckCases(loadedModel.modelDesc, ctx->nnXLen, ctx->nnYLen, requireExactNNLen);
     vector<StartupCheckCase*> casePtrs;
     for(StartupCheckCase& c : cases)
       casePtrs.push_back(&c);
@@ -1243,7 +1259,9 @@ ComputeHandle* NeuralNet::createComputeHandle(
 
   string deviceDescription = "onnxProvider = " + threadProvider;
   if(threadProvider == "openvino")
-    deviceDescription += " on device " + getThreadDeviceType(context, serverThreadIdx);
+    deviceDescription += " on device " + openvinoDeviceWithIndex(getThreadDeviceType(context, serverThreadIdx), gpuIdxForThisThread);
+  else if(threadProvider != "cpu")
+    deviceDescription += " on device " + Global::intToString(std::max(gpuIdxForThisThread, 0));
   string hints;
   if(nhwcCouldBeTheCause && context->transformerNHWCWasSet)
     hints += " For this net, onnxTransformerNHWC = false may also help.";
@@ -1740,11 +1758,8 @@ int NeuralNet::getNumEffectiveDevices(ConfigParser& cfg, const std::vector<int>&
   std::set<string> distinctDevices;
   for(int t = 0; t < (int)gpuIdxByServerThread.size(); t++) {
     string key = "onnxOpenVINODeviceTypeThread" + Global::intToString(t);
-    string deviceType = Global::toUpper(cfg.contains(key) ? cfg.getString(key) : defaultDeviceType);
-    const int deviceIdx = gpuIdxByServerThread[t];
-    if(deviceIdx > 0 && deviceType.find('.') == string::npos && deviceType.find(':') == string::npos)
-      deviceType += "." + Global::intToString(deviceIdx);
-    distinctDevices.insert(deviceType);
+    const string deviceType = Global::toUpper(cfg.contains(key) ? cfg.getString(key) : defaultDeviceType);
+    distinctDevices.insert(openvinoDeviceWithIndex(deviceType, gpuIdxByServerThread[t]));
   }
   return std::max(1, (int)distinctDevices.size());
 }

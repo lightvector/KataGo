@@ -559,7 +559,7 @@ int MainCmds::genbook(const vector<string>& args) {
     TCLAP::MultiArg<string> bonusFileArg("","bonus-file","SGF of bonuses marked",false,"DIR");
     TCLAP::MultiArg<string> hashBonusFileArg("","hash-bonus-file","File of bookhashes and bonuses, one hash per line",false,"DIR");
     TCLAP::ValueArg<int> numIterationsArg("","num-iters","Number of iterations to expand book",true,0,"N");
-    TCLAP::ValueArg<int> saveEveryIterationsArg("","save-every","Number of iterations per save to book file",true,0,"N");
+    TCLAP::ValueArg<int> saveEveryIterationsArg("","save-every","Number of iterations per save to book file, required if -num-iters is greater than 0",false,0,"N");
     TCLAP::ValueArg<double> traceBookMinVisitsArg("","trace-book-min-visits","Require >= this many visits for copying from traceBookFile",false,0.0,"N");
     TCLAP::SwitchArg allowChangingBookParamsArg("","allow-changing-book-params","Allow changing book params");
     TCLAP::SwitchArg htmlDevModeArg("","html-dev-mode","Denser debug output for html");
@@ -3366,7 +3366,8 @@ int MainCmds::mergebookreeval(const vector<string>& args) {
   logger.write("Saving to " + outputBookFile);
   book->saveToFile(outputBookFile);
   // Keep the config and -override-config arguments that genbook saved next to the input book with the output book
-  // too, since the merged book was made with the same search settings.
+  // too, so that later re-evaluation runs on the merged book can check against them. The re-evaluation is expected to
+  // use the same search settings, but only warns if it does not.
   if(FileUtils::exists(bookFile + ".cfg")) {
     std::ofstream out;
     FileUtils::open(out, outputBookFile + ".cfg");

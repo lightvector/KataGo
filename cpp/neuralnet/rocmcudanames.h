@@ -79,6 +79,7 @@ static inline hipError_t cudaGraphInstantiate(hipGraphExec_t* exec, hipGraph_t g
 static inline hipError_t cudaGraphLaunch(hipGraphExec_t exec, hipStream_t stream) { return hipGraphLaunch(exec, stream); }
 static inline hipError_t cudaGraphDestroy(hipGraph_t graph) { return hipGraphDestroy(graph); }
 static inline hipError_t cudaGraphExecDestroy(hipGraphExec_t exec) { return hipGraphExecDestroy(exec); }
+static inline hipError_t cudaMemGetInfo(size_t* freeBytes, size_t* totalBytes) { return hipMemGetInfo(freeBytes, totalBytes); }
 
 // hipBLAS
 static inline hipblasStatus_t cublasCreate(hipblasHandle_t* handle) { return hipblasCreate(handle); }

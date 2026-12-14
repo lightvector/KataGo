@@ -716,7 +716,7 @@ struct CudaHandles {
         (void)hipEventDestroy(e);
     }
   };
-  std::map<std::array<int,7>, FusedGemmChoice> fusedGemmChoices;
+  std::map<std::array<int,6>, FusedGemmChoice> fusedGemmChoices;
   // Set by rocmTokenGemmFusedOrHipblas whenever a call is still timing candidates or deciding
   // between them, which records and queries events and so must not be captured in a graph.
   // Cleared by runForwardMaybeGraph before each uncaptured forward pass.
@@ -771,10 +771,10 @@ struct CudaHandles {
 #ifdef KATAGO_GPU_HIP
 // The key of a GEMM problem in CudaHandles::fusedGemmChoices. The input-row RMSNorm changes the cost,
 // so it is part of the problem.
-static std::array<int,7> rocmFusedGemmKey(
+static std::array<int,6> rocmFusedGemmKey(
   int tokens, int outChannels, int inChannels, int inStride, int outStride, RocmGemmOp op, bool rmsInput
 ) {
-  return {tokens, outChannels, inChannels, inStride, inChannels, outStride, (int)op | (rmsInput ? 0x100 : 0)};
+  return {tokens, outChannels, inChannels, inStride, outStride, (int)op | (rmsInput ? 0x100 : 0)};
 }
 
 // Whether the timed choice of rocmTokenGemmFusedOrHipblas for this problem settled on hipBLAS.
@@ -844,7 +844,7 @@ static void rocmTokenGemmFusedOrHipblas(
     }
     CUDA_ERR(name.c_str(), hipPeekAtLastError());
   };
-  const std::array<int,7> key = rocmFusedGemmKey(
+  const std::array<int,6> key = rocmFusedGemmKey(
     tokens, outChannels, inChannels, inStride, outStride, op, params != nullptr && params->rmsRowSumSq != nullptr);
   CudaHandles::FusedGemmChoice& choice = cudaHandles->fusedGemmChoices[key];
   if(!choice.decided) {
@@ -5936,11 +5936,14 @@ struct ForwardGraphCache {
   bool enabled = false;
   static constexpr int MAX_CAPTURE_ATTEMPTS = 3;
   // Larger batch sizes always run uncaptured. A graph saves per-kernel launch overhead, which is
-  // negligible next to the kernels themselves at large batch sizes (measured 0-1% at 256 and no
-  // gain above it on CUDA GPUs from RTX 3060 to 5090 and A100, and no gain at 256 and above on
-  // RDNA2 to RDNA4 GPUs), while each captured batch size holds GPU memory in every server thread
-  // (about 4 MiB per batch size per thread for tf3-b11c768 on CUDA).
-  static constexpr int MAX_CAPTURED_BATCH_SIZE = 256;
+  // small at large batch sizes (measured 0-2% at 128 and 0-1% at 256 on CUDA GPUs from RTX 3060
+  // to 5090 and A100, and no gain at 256 on RDNA2 to RDNA4 GPUs), while each captured graph holds
+  // about 4 MiB of GPU memory on CUDA, for each batch size and server thread, whatever the net.
+  static constexpr int MAX_CAPTURED_BATCH_SIZE = 128;
+  // A new batch size is not captured while the GPU has less free memory than this, so that graphs
+  // do not use up memory that later allocations, such as loading another net, need.
+  static constexpr size_t MIN_FREE_BYTES_TO_CAPTURE = (size_t)1 << 30;
+  bool loggedLowMemory = false;
   std::vector<cudaGraphExec_t> execs;
   std::vector<int> calls;
   std::vector<int> failedCaptures;
@@ -6037,6 +6040,10 @@ struct ComputeHandle {
     cudaHandles->fuseResidualNorm = context->fuseResidualNorm;
     cudaHandles->combineQKV = context->combineQKV;
     graphCache.enabled = context->useCudaGraphs && useFP16;
+#ifdef DEBUG_INTERMEDIATE_VALUES
+    // The debug prints synchronize the device, which must not happen while a graph is being captured.
+    graphCache.enabled = false;
+#endif
     cudaHandles->mmaAttentionFP16Accum = context->mmaAttentionFP16Accum;
     // Decided before Model construction: TransformerAttentionBlock commits to the combined
     // QKV weight layout at construction when the mma attention path will handle its shapes.
@@ -6180,6 +6187,10 @@ struct ComputeHandle {
 #endif
     cudaHandles->fusedGemmEnabled = cudaHandles->ckGemmEnabled || cudaHandles->mmaGemmEnabled;
     graphCache.enabled = context->useGraphs && useFP16;
+#ifdef DEBUG_INTERMEDIATE_VALUES
+    // The debug prints synchronize the device, which must not happen while a graph is being captured.
+    graphCache.enabled = false;
+#endif
     if(cudaHandles->ckGemmEnabled && logger != NULL)
       logger->write("ROCm backend: CK DPP GEMM kernels enabled for FP16 token GEMMs, used per shape where faster than hipBLAS");
     if(cudaHandles->mmaGemmEnabled && logger != NULL)
@@ -6760,6 +6771,24 @@ static void runForwardMaybeGraph(ComputeHandle* gpuHandle, int batchSize, cudaSt
 #endif
   if(!captureLock.owns_lock()) {
     gc.calls[batchSize] = 1;
+    runUncaptured();
+    return;
+  }
+  size_t freeBytes = 0;
+  size_t totalBytes = 0;
+  if(cudaMemGetInfo(&freeBytes, &totalBytes) != cudaSuccess || freeBytes < ForwardGraphCache::MIN_FREE_BYTES_TO_CAPTURE) {
+    (void)cudaGetLastError();
+    gc.failedCaptures[batchSize] = ForwardGraphCache::MAX_CAPTURE_ATTEMPTS;
+    if(!gc.loggedLowMemory && cudaHandles->logger != NULL) {
+      gc.loggedLowMemory = true;
+      cudaHandles->logger->write(
+#ifdef KATAGO_GPU_HIP
+        "ROCm backend: less than 1 GiB of GPU memory was free, so some batch sizes will run without a HIP graph"
+#else
+        "Cuda backend: less than 1 GiB of GPU memory was free, so some batch sizes will run without a CUDA graph"
+#endif
+      );
+    }
     runUncaptured();
     return;
   }

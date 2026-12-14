@@ -217,6 +217,32 @@ class Board:
             return False
         return True
 
+    #Returns (lowerBound, upperBound) on the number of liberties a new stone placed here would have.
+    #Same as getBoundNumLibertiesAfterPlay in the C++.
+    def get_bound_liberties_after_play(self,pla,loc):
+        opp = Board.get_opp(pla)
+        numImmediateLibs = 0 #empty spaces adjacent
+        numCaps = 0 #number of adjacent directions in which we will capture
+        potentialLibsFromCaps = 0 #Total number of stones we're capturing (possibly with multiplicity)
+        numConnectionLibs = 0 #Sum over friendly groups connected to of their libs-1
+        maxConnectionLibs = 0 #Max over friendly groups connected to of their libs-1
+        for i in range(4):
+            adj = loc + self.adj[i]
+            if self.board[adj] == Board.EMPTY:
+                numImmediateLibs += 1
+            elif self.board[adj] == opp:
+                head = self.group_head[adj]
+                if self.group_liberty_count[head] == 1:
+                    numCaps += 1
+                    potentialLibsFromCaps += int(self.group_stone_count[head])
+            elif self.board[adj] == pla:
+                connLibs = int(self.group_liberty_count[self.group_head[adj]]) - 1
+                numConnectionLibs += connLibs
+                maxConnectionLibs = max(maxConnectionLibs, connLibs)
+        lowerBound = numCaps + max(maxConnectionLibs, numImmediateLibs)
+        upperBound = numImmediateLibs + potentialLibsFromCaps + numConnectionLibs
+        return (lowerBound, upperBound)
+
     #Returns the number of liberties a new stone placed here would have, or maxLibs if it would be >= maxLibs.
     def get_liberties_after_play(self,pla,loc,maxLibs):
         opp = Board.get_opp(pla)
@@ -920,7 +946,7 @@ class Board:
         pla = self.board[loc]
         opp = Board.get_opp(pla)
 
-        arrSize = self.x_size * self.y_size * 2 #A bit bigger due to paranoia about recaptures making the sequence longer.
+        arrSize = self.x_size * self.y_size * 3 // 2 + 1 #A bit bigger due to paranoia about recaptures making the sequence longer.
 
         #Stack for the search. These are lists of possible moves to search at each level of the stack
         moveLists = [[] for i in range(arrSize)]
@@ -1015,7 +1041,30 @@ class Board:
                 if isDefender:
                     moveLists[stackIdx] = []
                     self.findLibertyGainingCaptures(loc,moveLists[stackIdx])
+                    numCaptureMoves = len(moveLists[stackIdx])
                     self.findLiberties(loc,moveLists[stackIdx])
+
+                    #The defender group has exactly one liberty. findLiberties skips points already in the list, so the
+                    #lone liberty is the last element unless it is also one of the capturing moves.
+                    if len(moveLists[stackIdx]) > numCaptureMoves:
+                        loneLiberty = moveLists[stackIdx][-1]
+                    else:
+                        libsBuf = []
+                        self.findLiberties(loc,libsBuf)
+                        loneLiberty = libsBuf[0]
+                    (lowerBoundLibs,upperBoundLibs) = self.get_bound_liberties_after_play(pla,loneLiberty)
+                    #Defender immediately wins if there are provably enough libs
+                    if lowerBoundLibs >= 3:
+                        returnValue = False
+                        returnedFromDeeper = True
+                        stackIdx -= 1
+                        continue
+                    #Attacker immediately wins if defender has not enough libs and there are no alternatives
+                    if len(moveLists[stackIdx]) == 1 and upperBoundLibs <= 1:
+                        returnValue = True
+                        returnedFromDeeper = True
+                        stackIdx -= 1
+                        continue
                 else:
                     moveLists[stackIdx] = []
                     self.findLiberties(loc,moveLists[stackIdx])

@@ -53,7 +53,7 @@ fi
 
 # Pin the settings that testgpuerror reads from the config and that affect outputs, so that edits to the example
 # config do not invalidate the reference outputs. Nonzero policy optimism covers each backend's policy blending.
-OVERRIDE="nnMaxBatchSize=8, policyOptimism=0.25, playoutDoublingAdvantage=0.0, rootPolicyTemperature=1.0"
+OVERRIDE="nnMaxBatchSize=8, policyOptimism=0.25, playoutDoublingAdvantage=0.0, nnPolicyTemperature=1.0"
 
 MODELS=(
     tests/models/g170-b6c96-s175395328-d26788732.bin.gz  # version 8 convnet, relu, 5x5 initial conv

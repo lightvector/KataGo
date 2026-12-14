@@ -747,7 +747,7 @@ struct Builder {
     const string& input,  // [N, heads, hd, S]
     int heads, int hd, int seqLen, int ropeNumPairs,
     const vector<float>& cosTable, const vector<float>& sinTable,
-    bool learnableRope, int numKVHeads, int numHeads,
+    bool learnableRope, int numKVHeads,
     const string& nameBase) {
     // cosFull[h,c,s] / sinSigned[h,c,s] as [1,heads,hd,S] constants (batch-broadcast).
     // Table layout: learnable -> (kvHead, pair, S); fixed -> (pair, S). For Q heads under learnable
@@ -810,8 +810,7 @@ struct Builder {
   // Transformer self-attention block, NHWC-core: input/output both NHWC [N,H,W,C]. Entire block runs
   // channel-last; head ops use [N,heads,S,dim]. maskBiasName is the [N,1,1,S] additive softmax bias.
   string buildTransformerAttentionBlockNhwc(
-    const string& inNhwc, const TransformerAttentionDesc& att,
-    int nnXLen, int nnYLen, const string& maskBiasName) {
+    const string& inNhwc, const TransformerAttentionDesc& att) {
     int seqLen = nnXLen * nnYLen;
     int nH = att.numHeads, nKV = att.numKVHeads, hd = att.qHeadDim, vhd = att.vHeadDim;
 
@@ -864,8 +863,7 @@ struct Builder {
   // Head ops use [N,heads,dim,S]; RoPE via applyRope (hd-axis-2). All NCHW. maskBiasName is the
   // [N,1,1,S] additive softmax bias.
   string buildTransformerAttentionBlock(
-    const string& input, const TransformerAttentionDesc& att,
-    int nnXLen, int nnYLen, const string& maskName, const string& maskBiasName) {
+    const string& input, const TransformerAttentionDesc& att, const string& maskName) {
     int seqLen = nnXLen * nnYLen;
     int nH = att.numHeads, nKV = att.numKVHeads, hd = att.qHeadDim, vhd = att.vHeadDim;
 
@@ -883,8 +881,8 @@ struct Builder {
       int ropeNumPairs = hd / 2;
       vector<float> cosTable, sinTable;
       att.computeRopeCosSin(nnXLen, nnYLen, seqLen, cosTable, sinTable);
-      qh = applyRope(qh, nH, hd, seqLen, ropeNumPairs, cosTable, sinTable, att.learnableRope, nKV, nH, att.name + "/qrope");
-      kh = applyRope(kh, nKV, hd, seqLen, ropeNumPairs, cosTable, sinTable, att.learnableRope, nKV, nH, att.name + "/krope");
+      qh = applyRope(qh, nH, hd, seqLen, ropeNumPairs, cosTable, sinTable, att.learnableRope, nKV, att.name + "/qrope");
+      kh = applyRope(kh, nKV, hd, seqLen, ropeNumPairs, cosTable, sinTable, att.learnableRope, nKV, att.name + "/krope");
     }
 
     // GQA: expand K/V from nKV to nH heads (head axis is 1 of [N,heads,dim,S]) before the matmuls.
@@ -956,8 +954,8 @@ struct Builder {
       void* bp = blocks[i].second.get();
       if(kind == TRANSFORMER_ATTENTION_BLOCK_KIND) {
         const TransformerAttentionDesc& att = *static_cast<const TransformerAttentionDesc*>(bp);
-        cur = useNHWC ? buildTransformerAttentionBlockNhwc(cur, att, nnXLen, nnYLen, maskBiasName)
-                      : buildTransformerAttentionBlock(cur, att, nnXLen, nnYLen, "InputMask", maskBiasName);
+        cur = useNHWC ? buildTransformerAttentionBlockNhwc(cur, att)
+                      : buildTransformerAttentionBlock(cur, att, "InputMask");
       }
       else if(kind == TRANSFORMER_FFN_BLOCK_KIND) {
         const TransformerFFNDesc& ffn = *static_cast<const TransformerFFNDesc*>(bp);

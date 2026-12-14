@@ -65,7 +65,8 @@ def model_kernel_shapes(model):
             entry = (m.c_main, m.ffn_dim)
             if entry not in ffn:
                 ffn.append(entry)
-    board = bool(attn) and all(a["q_head_dim"] == a["v_head_dim"] and a["q_head_dim"] in (16, 32, 64, 128) for a in attn)
+    # Same shapes as katago.train.board_attention.is_supported, which the model's attention dispatch also checks.
+    board = bool(attn) and all(a["q_head_dim"] == a["v_head_dim"] and a["q_head_dim"] in (16, 32, 64) for a in attn)
     return dict(attention=attn, swiglu=ffn, flex=bool(getattr(model, "use_flex_attention", False)), board_attention=board,
                 packed_tokens=bool(model.supports_packed_tokens()))
 

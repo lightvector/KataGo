@@ -11,7 +11,7 @@ import math
 
 from requests.auth import HTTPBasicAuth
 
-from katago.game.startposrules import validate_startpos_rules, read_allowed_rules_from_config
+from katago.game.startposrules import validate_startpos_rules, validate_startpos_structure, read_allowed_rules_from_config
 
 #Command and args-------------------------------------------------------------------
 
@@ -31,6 +31,7 @@ parser.add_argument('-separate-summaries-separate-files', help='not merging file
 parser.add_argument('-extra-stats', help='show some extra stats', action="store_true", required=False)
 parser.add_argument('-notes', help='notes or description label for poses', required=False)
 parser.add_argument('-rules-config', help='also check that rules in poses are allowed by this selfplay config', required=False)
+parser.add_argument('-max-board-len', help='largest board edge the run allows, its data board length (default 19)', type=int, default=19, required=False)
 args = vars(parser.parse_args())
 
 run_name = args["run_name"]
@@ -102,6 +103,7 @@ def print_extra_stats(poses):
 log("Loading positions")
 poses_by_key = {}
 poses_by_key_by_separate_files = {}
+structure_errors = []
 rules_errors = []
 weight_errors = []
 
@@ -133,6 +135,11 @@ def handle_file(poses_by_key, poses_file):
             if len(line) <= 0:
                 continue
             pos = json.loads(line)
+            # A contribute client rejects the whole task if any start position in it fails these checks.
+            error = validate_startpos_structure(pos, args["max_board_len"])
+            if error is not None:
+                structure_errors.append("%s:%d: %s" % (poses_file, lineno+1, error))
+                continue
             error = validate_startpos_rules(pos, allowed_rules)
             if error is not None:
                 rules_errors.append("%s:%d: %s" % (poses_file, lineno+1, error))
@@ -188,6 +195,12 @@ for poses_file_or_dir in poses_files_or_dirs:
     else:
         handle_file(poses_by_key, poses_file_or_dir)
 
+if len(structure_errors) > 0:
+    for error in structure_errors[:20]:
+        log("Invalid position: " + error)
+    log("Found %d invalid positions, not uploading anything" % len(structure_errors))
+    write_log()
+    sys.exit(1)
 if len(rules_errors) > 0:
     for error in rules_errors[:20]:
         log("Invalid rules, encorePhase, or exactStart: " + error)

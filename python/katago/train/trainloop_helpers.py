@@ -278,13 +278,13 @@ def configure_model_for_compile(raw_model, per_block=None):
     per_block None means KATAGO_COMPILE_PER_BLOCK decides. True/False forces it (when supported).
 
     With per-block compilation the trunk blocks are compiled without the input-embedding and head
-    convolutions in their graphs. That matters for the fused RoPE custom ops (KATAGO_FUSED_ROPE_BACKWARD):
-    in a graph that also contains convolutions, inductor's convolution layout optimization copies the
-    ops' 4D outputs into channels-last order for flex attention, and the flex attention backward
-    template then produces garbage gradients for some head counts (observed with PyTorch 2.10 on a
-    6-head model: every gradient nonfinite at batch sizes of 128 or more). Disabling that inductor
-    optimization instead costs several percent of throughput on these models. So when the model is
-    compiled as a single graph, the fused Q/K/V projection and RoPE path is turned off here.
+    convolutions in their graphs. That matters for flex attention: in a graph that also contains
+    convolutions, inductor's convolution layout optimization reorders tensors feeding the flex
+    attention kernels into channels-last order, and the compiled model then computes wrong outputs
+    and gradients for many models, with or without the fused RoPE custom ops
+    (KATAGO_FUSED_ROPE_BACKWARD). This is an inductor bug, seen with PyTorch 2.10. Disabling that
+    optimization costs several percent of throughput, so it is only done when a flex-attention model
+    is compiled as a single graph, where the fused Q/K/V projection and RoPE path is also turned off.
     """
     if per_block is None:
         per_block = env_flag("KATAGO_COMPILE_PER_BLOCK", default=True)
@@ -320,8 +320,15 @@ def configure_model_for_compile(raw_model, per_block=None):
         logging.info("Compiling the trunk as one graph per block (KATAGO_COMPILE_PER_BLOCK=1)")
     else:
         # The fused SwiGLU kernel stays on. Its custom op's output is 2D and feeds an ordinary
-        # matmul, so the layout re-ordering that breaks the RoPE op's outputs does not apply to it.
+        # matmul, so the layout re-ordering that breaks flex attention does not apply to it.
         logging.info("Compiling the model as a single graph")
+        if getattr(raw_model, "use_flex_attention", False):
+            import torch._inductor.config as inductor_config
+            inductor_config.layout_optimization = False
+            logging.info(
+                "Disabled inductor's convolution layout optimization: it makes flex attention compute wrong "
+                "results in a single-graph compile (see configure_model_for_compile)"
+            )
         if raw_model.disable_fused_attention_kernels():
             logging.info(
                 "Disabled the fused Q/K/V projection and RoPE kernels: they are only safe under "

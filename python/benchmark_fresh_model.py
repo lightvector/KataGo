@@ -130,9 +130,9 @@ def main():
     else:
         print("torch.compile: enabled (mode=default)")
         if not args["forward_only"]:
-            # This mode compiles the model as a single graph, where the fused attention kernels are
-            # unsafe in backward (see configure_model_for_compile), so turn them off. Forward-only
-            # benchmarks keep them, since the hazard is in the backward pass only.
+            # This mode compiles the model as a single graph, which needs the adjustments in
+            # configure_model_for_compile for correct flex attention results. Forward-only benchmarks
+            # skip them, since they only time the forward pass and do not use its outputs.
             trainloop_helpers.configure_model_for_compile(raw_model, per_block=False)
         model = torch.compile(raw_model, mode="default")
     print()

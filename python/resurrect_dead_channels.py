@@ -189,6 +189,8 @@ def main():
     if "config" not in state_dict:
         raise Exception("Checkpoint has no embedded model config, cannot determine the attention head layout")
     config = state_dict["config"]
+    if config.get("attention_qk_norm", False):
+        raise NotImplementedError("Models with attention_qk_norm are not supported: the q/k norm would rescale the other channels of each head that a resurrected pair is in")
     num_heads = config["transformer_heads"]
     num_kv_heads = config.get("transformer_kv_heads", num_heads)
     # Prefix-stripped view of the model tensors. The values are the same tensor objects as in

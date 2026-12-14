@@ -22,13 +22,12 @@ The rotation is computed in fp32 and rounded once on store, whichever dtype the 
 The plain PyTorch path instead rounds cos/sin to the input dtype first when
 KATAGO_LEARNED_ROPE_CAST_TO_INPUT_DTYPE is set, so the two differ at fp16 rounding level.
 
-Inductor caveat: when this op's outputs feed flex attention in a compiled graph that also
-contains convolutions, inductor's convolution layout optimization copies the (4D) outputs into
-channels-last order for the flex kernels, and the flex attention backward template then produces
-garbage gradients (observed on PyTorch 2.10 with 6 heads of dim 32). The plain PyTorch rotation
-is not affected because its rotation intermediates are 5D, which the layout optimization leaves
-alone. trainloop_helpers.configure_model_for_compile therefore uses this op only with the
-per-block compiled trunk, whose graphs contain no convolutions.
+Inductor caveat: when flex attention runs in a compiled graph that also contains convolutions,
+inductor's convolution layout optimization copies tensors feeding the flex kernels into
+channels-last order, and the results are then wrong for many models, with this op or with the
+plain PyTorch rotation (observed on PyTorch 2.10). trainloop_helpers.configure_model_for_compile
+therefore uses this op only with the per-block compiled trunk, whose graphs contain no
+convolutions, and turns the layout optimization off when compiling a single graph.
 
 Only the n_rep == 1 (no grouped-query) case without register tokens is handled. Callers fall back
 to the plain path otherwise. The math matches apply_learnable_rotary_emb (interleaved pairs,

@@ -925,7 +925,7 @@ bool Connection::getNextTask(
     }
     //The server may still send a selfplay task when it has no rating game to give.
     if(kind == "selfplay" && !allowSelfplayTask) {
-      std::this_thread::sleep_for(std::chrono::duration<double>(1.0));
+      std::this_thread::sleep_for(std::chrono::duration<double>(30.0));
       noAcceptableTask = true;
       return;
     }

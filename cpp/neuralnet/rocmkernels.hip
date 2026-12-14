@@ -5,11 +5,15 @@
 #include <stdexcept>
 #include <string>
 
-// v_dot2_f32_f16 (__builtin_amdgcn_fdot2) does not exist on these archs. Their device passes
-// compile the kernels below to empty bodies, and rocmArchHasDot2 keeps the host from launching
-// them there. Keep the two lists in sync.
-#if defined(__gfx900__) || defined(__gfx902__) || defined(__gfx909__) || defined(__gfx90c__) \
-  || defined(__gfx1010__) || defined(__gfx1013__) || defined(__gfx9_generic__) || defined(__gfx10_1_generic__)
+// v_dot2_f32_f16 (__builtin_amdgcn_fdot2) does not exist on these archs: all of gfx6, gfx7 and gfx8, and the
+// gfx9, gfx10.1, gfx12.5 and gfx13 archs listed. These are all the targets of the ROCm 7.2 and TheRock 7.14
+// compilers for which __has_builtin(__builtin_amdgcn_fdot2) is false. Their device passes compile the
+// kernels below to bodies that trap, and rocmArchHasDot2 keeps the host from launching them there. Keep
+// the two lists in sync.
+#if defined(__GFX6__) || defined(__GFX7__) || defined(__GFX8__) \
+  || defined(__gfx900__) || defined(__gfx902__) || defined(__gfx904__) || defined(__gfx909__) || defined(__gfx90c__) \
+  || defined(__gfx1010__) || defined(__gfx1013__) || defined(__gfx1250__) || defined(__gfx1251__) || defined(__gfx1310__) \
+  || defined(__gfx9_generic__) || defined(__gfx10_1_generic__) || defined(__gfx12_5_generic__)
   #define KATAGO_ROCM_DEVICE_HAS_DOT2 0
 #else
   #define KATAGO_ROCM_DEVICE_HAS_DOT2 1
@@ -25,9 +29,12 @@ static std::string rkArchBaseName(const char* gcnArchName) {
 
 bool rocmArchHasDot2(const char* gcnArchName) {
   const std::string arch = rkArchBaseName(gcnArchName);
+  const bool isGfx6To8 = arch.compare(0, 4, "gfx6") == 0 || arch.compare(0, 4, "gfx7") == 0 || arch.compare(0, 4, "gfx8") == 0;
   return !(
-    arch == "gfx900" || arch == "gfx902" || arch == "gfx909" || arch == "gfx90c" ||
-    arch == "gfx1010" || arch == "gfx1013" || arch == "gfx9-generic" || arch == "gfx10-1-generic"
+    isGfx6To8 ||
+    arch == "gfx900" || arch == "gfx902" || arch == "gfx904" || arch == "gfx909" || arch == "gfx90c" ||
+    arch == "gfx1010" || arch == "gfx1013" || arch == "gfx1250" || arch == "gfx1251" || arch == "gfx1310" ||
+    arch == "gfx9-generic" || arch == "gfx10-1-generic" || arch == "gfx12-5-generic"
   );
 }
 
@@ -242,6 +249,9 @@ void rkAttnPrepKernel(
     dst[0] = lo;
     dst[1] = hi;
   }
+#else
+  // Only reachable if rocmArchHasDot2 disagrees with KATAGO_ROCM_DEVICE_HAS_DOT2. Fail loudly rather than write nothing.
+  __builtin_trap();
 #endif
 }
 
@@ -465,6 +475,8 @@ void rkDot2AttnKernel(
       o[j] = v;
     }
   }
+#else
+  __builtin_trap();
 #endif
 }
 

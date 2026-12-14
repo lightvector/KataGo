@@ -19,6 +19,13 @@
 #error "KATAGO_ROCM_CK_GEMM_ARCHS must list the archs this file is compiled for, separated by ';'"
 #endif
 
+// The kernels below compile to empty bodies without __gfx103__, which rocmCkGemmSupportsArch would
+// still report as supported, so compiling this file for any arch where ck.hpp does not define it is
+// an error. CMakeLists.txt's configure probe then disables CK GEMM for the build.
+#if defined(__HIP_DEVICE_COMPILE__) && !defined(__gfx103__)
+#error "rocmckgemm.hip compiled for an arch that the installed CK headers do not define __gfx103__ for"
+#endif
+
 namespace {
 
 using F16 = ck::half_t;
@@ -236,6 +243,7 @@ __global__ void __launch_bounds__(T::BS) kernelGemmDppEpilogue(const EpilogueArg
   EpilogueGemm<T, Epilogue>::template Run<HasMainKBlockLoop>(args, p_shared, rowScale, rowSumSqSlots);
 #else
   (void)args;
+  __builtin_trap();
 #endif
 }
 

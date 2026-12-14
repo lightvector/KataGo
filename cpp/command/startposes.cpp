@@ -915,7 +915,7 @@ int MainCmds::dataminesgfs(const vector<string>& args) {
     TCLAP::ValueArg<double> utilityThresholdArg("","utility-threshold","Utility threshold for expensive pass",false,0.01,"UTILS");
     TCLAP::ValueArg<double> utilitySoftThresholdArg(
       "","utility-soft-threshold",
-      "If positive, scale each hint weight by min(1, utility gain / this), drop hint if resulting weight is too small."
+      "If positive, scale each hint weight by min(1, utility gain / this), drop hint if resulting weight is too small. "
       "Not applied to hints marked manually in the sgf, or in -surprise-mode.",
       false,0.0,"UTILS"
     );

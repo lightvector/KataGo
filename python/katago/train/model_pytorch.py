@@ -1440,7 +1440,7 @@ FLEX_KERNEL_OPTIONS = env_flag("KATAGO_FLEX_KERNEL_OPTIONS", default=True)
 # Which kernel computes attention where flex attention with the board key mask would be used: "flex" (default),
 # or "board" for the Triton kernels in katago/train/board_attention.py, which take the key mask directly and are
 # faster on some GPUs (selected per setup by tune_training_perf.py). "board" needs equal query and value head
-# dims, a power of two from 16 to 128, and fp16 or bf16 (under autocast); other blocks keep flex attention.
+# dims of 16, 32 or 64, and fp16 or bf16 (under autocast); other blocks keep flex attention.
 ATTENTION_KERNEL = perf_config.get_setting("KATAGO_ATTENTION_KERNEL") or "flex"
 if ATTENTION_KERNEL not in ("flex", "board"):
     raise ValueError(f"KATAGO_ATTENTION_KERNEL must be flex or board, got {ATTENTION_KERNEL!r}")

@@ -1,7 +1,7 @@
 """
-Validation of the optional "rules", "encorePhase", and "exactStart" fields of start position json lines,
-mirroring what KataGo's C++ does with them (Rules::parseRules, Sgf::PositionSample::tryGetRulesAndEncorePhase, and
-GameInitializer::isAllowedRules).
+Validation of start position json lines, mirroring what KataGo's C++ does with them: the optional "rules",
+"encorePhase", and "exactStart" fields (Rules::parseRules, Sgf::PositionSample::tryGetRulesAndEncorePhase, and
+GameInitializer::isAllowedRules), and the board and moves (Sgf::PositionSample::ofJsonLine).
 
 The parser accepts the same three formats as Rules::parseRules: named rulesets like "japanese", rules json,
 and the compact format like "koSIMPLEscoreTERRITORYtaxSEKIsui0". It is meant never to accept anything the C++
@@ -106,8 +106,11 @@ def _parse_compact_rules(s_orig: str) -> Dict[str, Any]:
             end = 0
             while end < len(s) and not _is_ascii_alpha(s[end]) and s[end] not in _WHITESPACE:
                 end += 1
-            if not _KOMI_RE.match(s[:end]) or abs(float(s[:end])) > 1e5:
+            if not _KOMI_RE.match(s[:end]):
                 raise ValueError("could not parse komi in rules: " + s_orig)
+            komi = float(s[:end])
+            if abs(komi) > 400 or (komi * 2) != int(komi * 2):
+                raise ValueError("komi is not a half-integer or is too extreme in rules: " + s_orig)
             s = s[end:].strip(_WHITESPACE)
             continue
         for prefix, field, values in _COMPACT_FIELDS:
@@ -200,4 +203,154 @@ def validate_startpos_rules(pos: Dict[str, Any], allowed: Optional[Dict[str, Lis
     exact_start = pos.get("exactStart")
     if exact_start is not None and not isinstance(exact_start, bool):
         return "exactStart must be true or false, got %r" % (exact_start,)
+    return None
+
+_INT_RE = re.compile(r"^[+-]?[0-9]+$")
+_PLAYERS = ("b", "w", "black", "white")
+
+def _is_json_int(value):
+    return isinstance(value, int) and not isinstance(value, bool)
+
+def _split_like_cpp(s, delim):
+    """Global::split in the C++, which splits with getline: no token after a trailing delimiter, none for ""."""
+    parts = s.split(delim)
+    if s == "" or s.endswith(delim):
+        parts = parts[:-1]
+    return parts
+
+def _parse_letter_coordinate(c):
+    if "A" <= c <= "H":
+        return ord(c) - ord("A")
+    if "a" <= c <= "h":
+        return ord(c) - ord("a")
+    if "J" <= c <= "Z":
+        return ord(c) - ord("A") - 1
+    if "j" <= c <= "z":
+        return ord(c) - ord("a") - 1
+    return None
+
+def _is_valid_loc(loc, x_size, y_size):
+    """Whether Location::tryOfString in the C++ accepts loc on a board of this size."""
+    s = loc.strip(_WHITESPACE)
+    if len(s) < 2:
+        return False
+    if s.lower() in ("pass", "pss"):
+        return True
+    if s[0] == "(":
+        if s[-1] != ")":
+            return False
+        pieces = _split_like_cpp(s[1:-1], ",")
+        if len(pieces) != 2 or not all(_INT_RE.match(p.strip(_WHITESPACE)) for p in pieces):
+            return False
+        x, y = int(pieces[0]), int(pieces[1])
+        return 0 <= x < x_size and 0 <= y < y_size
+    x = _parse_letter_coordinate(s[0])
+    if x is None:
+        return False
+    if _is_ascii_alpha(s[1]):
+        x1 = _parse_letter_coordinate(s[1])
+        if x1 is None:
+            return False
+        x = (x + 1) * 25 + x1
+        s = s[2:]
+    else:
+        s = s[1:]
+    s = s.strip(_WHITESPACE)
+    if not _INT_RE.match(s):
+        return False
+    y = y_size - int(s)
+    return 0 <= x < x_size and 0 <= y < y_size
+
+def _board_error(board, x_size, y_size):
+    """Mirrors Board::parseBoard with '/' between rows. Returns None if fine, otherwise an error message."""
+    lines = _split_like_cpp(board.strip(_WHITESPACE), "/")
+    if len(lines) == y_size + 1 and lines[0].startswith("A"):
+        lines = lines[1:]
+    if len(lines) != y_size:
+        return "board has %d rows, expected %d" % (len(lines), y_size)
+    colors = []
+    for line in lines:
+        line = line.strip(_WHITESPACE).lstrip("0123456789").strip(_WHITESPACE)
+        if len(line) == x_size:
+            chars = line
+        elif len(line) == 2 * x_size - 1:
+            chars = line[::2]
+        else:
+            return "board row %r does not have %d points" % (line, x_size)
+        row = []
+        for c in chars:
+            if c in ".*,` ":
+                row.append(0)
+            elif c in "xX":
+                row.append(1)
+            elif c in "oO":
+                row.append(2)
+            else:
+                return "could not parse board character %r" % (c,)
+        colors.append(row)
+    # The C++ places the stones one by one and fails on a group without liberties. Checking only the final
+    # position is equivalent, since a group without liberties can never gain one from later stones.
+    seen = [[False] * x_size for _ in range(y_size)]
+    for y0 in range(y_size):
+        for x0 in range(x_size):
+            if colors[y0][x0] == 0 or seen[y0][x0]:
+                continue
+            color = colors[y0][x0]
+            stack = [(x0, y0)]
+            seen[y0][x0] = True
+            has_liberty = False
+            while stack:
+                x, y = stack.pop()
+                for nx, ny in ((x - 1, y), (x + 1, y), (x, y - 1), (x, y + 1)):
+                    if 0 <= nx < x_size and 0 <= ny < y_size:
+                        if colors[ny][nx] == 0:
+                            has_liberty = True
+                        elif colors[ny][nx] == color and not seen[ny][nx]:
+                            seen[ny][nx] = True
+                            stack.append((nx, ny))
+            if not has_liberty:
+                return "board has a group without liberties at row %d column %d" % (y0 + 1, x0 + 1)
+    return None
+
+def validate_startpos_structure(pos: Dict[str, Any], max_board_len: int) -> Optional[str]:
+    """
+    Check the fields of a parsed start position line that Sgf::PositionSample::ofJsonLine needs, and that the board
+    fits in max_board_len, which a contribute client requires of every start position in a task.
+    Returns None if fine, otherwise an error message.
+    """
+    x_size = pos.get("xSize")
+    y_size = pos.get("ySize")
+    if not _is_json_int(x_size) or not _is_json_int(y_size) or not (1 <= x_size <= max_board_len and 1 <= y_size <= max_board_len):
+        return "xSize and ySize must be integers from 1 to %d, got %r and %r" % (max_board_len, x_size, y_size)
+    board = pos.get("board")
+    if not isinstance(board, str):
+        return "board must be a string"
+    # The C++ reads the board as bytes, so any non-ASCII character puts a byte on a point it cannot parse.
+    if not board.isascii():
+        return "board must contain only ASCII characters"
+    error = _board_error(board, x_size, y_size)
+    if error is not None:
+        return error
+    next_pla = pos.get("nextPla")
+    if not isinstance(next_pla, str) or next_pla.lower() not in _PLAYERS:
+        return "nextPla must be B or W, got %r" % (next_pla,)
+    move_locs = pos.get("moveLocs")
+    move_plas = pos.get("movePlas")
+    if not isinstance(move_locs, list) or not isinstance(move_plas, list) or len(move_locs) != len(move_plas):
+        return "moveLocs and movePlas must be lists of the same length"
+    for loc in move_locs:
+        if not isinstance(loc, str) or not _is_valid_loc(loc, x_size, y_size):
+            return "invalid move location %r for a %dx%d board" % (loc, x_size, y_size)
+    for pla in move_plas:
+        if not isinstance(pla, str) or pla.lower() not in _PLAYERS:
+            return "invalid move player %r" % (pla,)
+    if not _is_json_int(pos.get("initialTurnNumber")):
+        return "initialTurnNumber must be an integer, got %r" % (pos.get("initialTurnNumber"),)
+    hint_loc = pos.get("hintLoc")
+    if not isinstance(hint_loc, str):
+        return "hintLoc must be a string, got %r" % (hint_loc,)
+    if hint_loc.strip(_WHITESPACE).lower() not in ("", "''", '""', "null", "'null'", '"null"') and not _is_valid_loc(hint_loc, x_size, y_size):
+        return "invalid hintLoc %r for a %dx%d board" % (hint_loc, x_size, y_size)
+    if "metadata" in pos and not isinstance(pos["metadata"], str):
+        return "metadata must be a string"
     return None
