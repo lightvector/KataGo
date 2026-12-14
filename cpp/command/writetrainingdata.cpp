@@ -660,6 +660,10 @@ int MainCmds::writetrainingdata(const vector<string>& args) {
     cerr << "Error: " << e.error() << " for argument " << e.argId() << endl;
     return 1;
   }
+  if(maxVisits < 1) {
+    cerr << "Error: -max-visits must be at least 1" << endl;
+    return 1;
+  }
 
   const bool logToStdout = true;
   const bool logToStderr = false;
@@ -2063,7 +2067,9 @@ int MainCmds::writetrainingdata(const vector<string>& args) {
 
           moves.push_back(moveLoc);
           policyTargets.emplace_back();
-          Play::extractPolicyTarget(policyTargets[policyTargets.size()-1],search,search->rootNode,locsBuf,playSelectionValuesBuf);
+          // With -max-visits 1 the root has no children and the move above came from the raw policy, so use that as the target too.
+          const bool allowDirectPolicyMoves = true;
+          Play::extractPolicyTarget(policyTargets.back(),search,search->rootNode,locsBuf,playSelectionValuesBuf,allowDirectPolicyMoves);
 
           // KataGo cleanup moves get weighted a tiny bit, so we can preserve the instinct to cleanup
           // in the right way for strict rules as according to KataGo's cleanup instincts.

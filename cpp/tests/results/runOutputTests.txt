@@ -20468,6 +20468,55 @@ getPlaySelectionValues success: 1
 E6 1
 getAnalysisJson success: 1
 {"moveInfos":[{"edgeVisits":1,"edgeWeight":1.0,"lcb":1.50462144,"move":"E6","order":0,"playSelectionValue":1.0,"prior":0.063643001,"pv":["E6"],"pvEdgeVisits":[1],"pvVisits":[1],"scoreLead":2.13045025,"scoreMean":2.13045025,"scoreSelfplay":2.13045025,"scoreStdev":10.2940983,"utility":0.0308925899,"utilityLcb":2.63089261,"visits":1,"weight":1.0,"winrate":0.504621431}],"policy":[0.0216850992,0.00131747604,0.054918807,0.0163928792,0.0060328301,0.00790850911,0.0180063695,0.0571290292,0.00585115235,0.00777901569,0.00611783238,0.063643001,0.0238685589,0.0115574878,0.0155159375,0.0413465425,-1.0,0.0345346481,0.0162519552,0.0110006845,0.0257190932,0.0039978493,0.00659428164,0.0370690487,0.00399938412,-1.0,0.0609905049,0.0364588052,0.0350945517,0.0225160271,-1.0,0.0044113351,-1.0,0.0102369003,0.0114618596,0.0436570644,0.0248770565,0.0192234851,0.0134420553,0.0493044816,0.0414443463,0.0213039797,0.033188697,0.00947031658,0.00378411845,0.00896690879,0.0289190914,0.00537764886,0.0134101016,0.00422327919],"rootInfo":{"currentPlayer":"B","rawLead":-0.250611842,"rawNoResultProb":0.0,"rawScoreSelfplay":-0.250611842,"rawScoreSelfplayStdev":11.3319693,"rawStScoreError":3.79652357,"rawStWrError":0.173286796,"rawVarTimeLeft":980.0,"rawWinrate":0.5584777,"scoreLead":0.939919204,"scoreSelfplay":0.939919204,"scoreStdev":10.8907464,"symHash":"11524EB2FC5292743FA046F3599C3BAD","thisHash":"F82C9E3283DBB3DC4D81B261EDEA86C6","utility":0.0726937976,"visits":2,"weight":2.0,"winrate":0.531549565}}
+Testing 1 visits extractPolicyTarget allowDirectPolicyMoves true...
+A7 3
+B7 0
+C7 9
+D7 3
+E7 1
+F7 1
+G7 3
+A6 9
+B6 1
+C6 1
+D6 1
+E6 10
+F6 4
+G6 2
+A5 2
+B5 6
+D5 5
+E5 3
+F5 2
+G5 4
+A4 1
+B4 1
+C4 6
+D4 1
+F4 10
+G4 6
+A3 6
+B3 4
+D3 1
+F3 2
+G3 2
+A2 7
+B2 4
+C2 3
+D2 2
+E2 8
+F2 7
+G2 3
+A1 5
+B1 1
+C1 1
+D1 1
+E1 5
+F1 1
+G1 2
+pass 1
+Testing 2 visits extractPolicyTarget, same with and without allowDirectPolicyMoves...
+E6 10
 Testing 2 visits terminal position allowDirectPolicyMoves false...
 getRootVisits 2
 getRootValues success: 1

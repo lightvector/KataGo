@@ -307,12 +307,15 @@ namespace Play {
     const OtherGameProperties& otherGameProps
   );
 
+  //If allowDirectPolicyMoves and node is the root with no children, the target is the raw policy instead of
+  //failing an assert. Only appropriate where a target with no search improvement over the raw policy is acceptable.
   void extractPolicyTarget(
     std::vector<PolicyTargetMove>& buf,
     const Search* toMoveBot,
     const SearchNode* node,
     std::vector<Loc>& locsBuf,
-    std::vector<double>& playSelectionValuesBuf
+    std::vector<double>& playSelectionValuesBuf,
+    bool allowDirectPolicyMoves
   );
 
 }

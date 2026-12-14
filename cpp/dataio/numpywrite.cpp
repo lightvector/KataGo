@@ -4,6 +4,7 @@
 #include "../core/test.h"
 
 #ifndef NO_LIBZIP
+#include <mutex>
 #include <zip.h>
 #endif
 
@@ -281,7 +282,14 @@ ZipFile::ZipFile(const string& fName)
   zip_source_t* zipFileSource = zip_source_file_create(fileName.c_str(),0,-1,&(zipError.value));
   if(zipFileSource == NULL)
     throw StringError("Could not open zip file " + fileName + " due to error " + zip_error_strerror(&(zipError.value)));
-  zip_t* fileHandle = zip_open_from_source(zipFileSource, ZIP_CREATE | ZIP_TRUNCATE, &(zipError.value));
+  zip_t* fileHandle;
+  {
+    //libzip before 1.9.0 lazily initializes static state on the first open without synchronization, so concurrent
+    //first opens can wrongly fail with a read-only error (https://github.com/nih-at/libzip/issues/289).
+    static std::mutex openMutex;
+    std::lock_guard<std::mutex> lock(openMutex);
+    fileHandle = zip_open_from_source(zipFileSource, ZIP_CREATE | ZIP_TRUNCATE, &(zipError.value));
+  }
   file = fileHandle;
   if(file == NULL) {
     zip_source_free(zipFileSource);

@@ -10,6 +10,7 @@
 #include "../search/asyncbot.h"
 #include "../search/evalcache.h"
 #include "../search/searchnode.h"
+#include "../program/play.h"
 #include "../program/playutils.h"
 #include "../program/setup.h"
 #include "../tests/testsearchcommon.h"
@@ -1559,6 +1560,49 @@ xxxxxxxxx
       cout << "Testing 2 visits allowDirectPolicyMoves true..." << endl;
       bool allowDirectPolicyMoves = true;
       printResults(search,allowDirectPolicyMoves);
+      delete search;
+    }
+
+    auto getPolicyTarget = [](const Search* search, bool allowDirectPolicyMoves) {
+      vector<PolicyTargetMove> target;
+      vector<Loc> locsBuf;
+      vector<double> playSelectionValuesBuf;
+      Play::extractPolicyTarget(target,search,search->rootNode,locsBuf,playSelectionValuesBuf,allowDirectPolicyMoves);
+      return target;
+    };
+    auto printPolicyTarget = [](const Search* search, const vector<PolicyTargetMove>& target) {
+      for(const PolicyTargetMove& move: target)
+        cout << Location::toString(move.loc,search->getRootBoard()) << " " << move.policyTarget << endl;
+    };
+    {
+      SearchParams params;
+      params.maxVisits = 1;
+      Search* search = new Search(params, nnEval, &logger, "autoSearchRandSeed");
+      search->setPosition(nextPla,board,hist);
+      search->runWholeSearch(nextPla);
+
+      cout << "Testing 1 visits extractPolicyTarget allowDirectPolicyMoves true..." << endl;
+      vector<PolicyTargetMove> target = getPolicyTarget(search,true);
+      testAssert(target.size() > 0);
+      printPolicyTarget(search,target);
+      delete search;
+    }
+    {
+      SearchParams params;
+      params.maxVisits = 2;
+      Search* search = new Search(params, nnEval, &logger, "autoSearchRandSeed");
+      search->setPosition(nextPla,board,hist);
+      search->runWholeSearch(nextPla);
+
+      cout << "Testing 2 visits extractPolicyTarget, same with and without allowDirectPolicyMoves..." << endl;
+      vector<PolicyTargetMove> targetDirect = getPolicyTarget(search,true);
+      vector<PolicyTargetMove> targetNoDirect = getPolicyTarget(search,false);
+      testAssert(targetDirect.size() == targetNoDirect.size());
+      for(size_t i = 0; i<targetDirect.size(); i++) {
+        testAssert(targetDirect[i].loc == targetNoDirect[i].loc);
+        testAssert(targetDirect[i].policyTarget == targetNoDirect[i].policyTarget);
+      }
+      printPolicyTarget(search,targetDirect);
       delete search;
     }
     {
