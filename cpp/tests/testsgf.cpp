@@ -1966,6 +1966,12 @@ xo.o.
     testAssert(foxKomi("700") == 7.0f);
     testAssert(foxKomi("750") == 7.5f);
     testAssert(foxKomi("7.5") == 7.5f);
+    //They may also write an ordinary komi, which is used as is.
+    testAssert(foxKomi("5.5") == 5.5f);
+    testAssert(foxKomi("0.5") == 0.5f);
+    testAssert(foxKomi("6") == 6.0f);
+    testAssert(foxKomi("0") == 0.0f);
+    testAssert(foxKomi("-5.5") == -5.5f);
     cout << "Sgf komi range tests passed" << endl;
   }
 
