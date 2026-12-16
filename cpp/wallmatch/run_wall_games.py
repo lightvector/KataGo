@@ -231,6 +231,10 @@ def play_task(task):
         gtp.send("boardsize %d" % args.boardsize)
         gtp.send("komi %g" % komi)
         for g in todo:
+            # 另一個行程（例如換卡補跑）可能已經下完這盤，就跳過，避免重複覆蓋
+            if os.path.exists(os.path.join(wall_dir, "game_%02d.sgf" % g)):
+                print("[%s] 第 %d 盤已經有了，跳過" % (tag, g), flush=True)
+                continue
             t0 = time.time()
             gtp.send("clear_board")
             color = "b"
