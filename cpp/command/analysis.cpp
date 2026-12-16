@@ -1387,8 +1387,9 @@ int MainCmds::analysis(const vector<string>& args) {
       }
 
       Board board(boardXSize,boardYSize);
-      for(int i = 0; i<placements.size(); i++) {
-        board.setStone(placements[i].loc,placements[i].pla);
+      if(!board.setStonesFailIfNoLibs(placements)) {
+        reportErrorForId(rbase.id, "initialStones", "Must not repeat a location or contain stones with no liberties");
+        continue;
       }
 
       if(initialPlayer == C_EMPTY) {
