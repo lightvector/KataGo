@@ -1959,6 +1959,9 @@ xo.o.
       std::unique_ptr<CompactSgf> sgf = CompactSgf::parse("(;FF[4]GM[1]SZ[9]AP[foxwq]KM[" + km + "])");
       return sgf->getRulesOrFailAllowUnspecified(Rules()).komi;
     };
+    testAssert(foxKomi("175") == 3.5f);
+    testAssert(foxKomi("225") == 4.5f);
+    testAssert(foxKomi("450") == 4.5f);
     testAssert(foxKomi("275") == 5.5f);
     testAssert(foxKomi("375") == 7.5f);
     testAssert(foxKomi("550") == 5.5f);

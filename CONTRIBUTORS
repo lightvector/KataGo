@@ -72,6 +72,7 @@ Carton He ("Carton") - For fixing resuming of interrupted model downloads in con
 David Tran ("dtran24") - For fixing an off-by-one in the number of positions per output file when generating start positions.
 Dohoon Kim ("dhkim92-dev") - For fixing a minor typo in the OpenCL backend.
 Natsuhiro Suzuki ("natsu0529") - For fixing a hang in KataGo due to a race when analyzing with zero interval.
+"themrb" - For fixing more ordinary komi values to load from Fox and SGFC sgf files.
 
 Separately from the authors of the content in this repo, additional special thanks to:
 Junyan Xu ("alreadydone") - for much testing and troubleshooting for Windows support
