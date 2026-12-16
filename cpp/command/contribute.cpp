@@ -471,6 +471,14 @@ int MainCmds::contribute(const vector<string>& args) {
     vector<pair<set<string>,set<string>>> mutexKeySets = Setup::getMutexKeySets();
     userCfg->overrideKeys(newkvs,mutexKeySets);
   }
+  // CUDA and ROCm graphs are always off for contribute, whatever the user config says. On CUDA,
+  // graph replays can crash the process on compute capability 8.6 GPUs when the GPU is shared
+  // (see cudaGraphsOnByDefault in the CUDA backend). ROCm has not been tested for similar bugs
+  // or instability. Marked as used so backends that never read these keys don't warn about them.
+  userCfg->overrideKey("cudaUseCudaGraphs","false");
+  userCfg->overrideKey("rocmUseGraphs","false");
+  userCfg->markAllKeysUsedWithPrefix("cudaUseCudaGraphs");
+  userCfg->markAllKeysUsedWithPrefix("rocmUseGraphs");
 
   if(caCertsFile == "") {
     vector<string> defaultFilesDirs = HomeData::getDefaultFilesDirs();

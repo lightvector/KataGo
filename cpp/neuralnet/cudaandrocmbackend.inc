@@ -5776,9 +5776,9 @@ struct ComputeContext {
   // described in cudaflashmma.cuh.
   bool mmaAttentionFP16Accum;
   // Whether FP16 forward passes are replayed as captured CUDA graphs (see ForwardGraphCache).
-  // On by default. Turn it off to save the GPU memory that the graphs hold, or for debugging and
-  // benchmarking.
-  bool useCudaGraphs;
+  // Auto = on, except on compute capability 8.6 GPUs (see cudaGraphsOnByDefault). Turn it off to
+  // save the GPU memory that the graphs hold, or for debugging and benchmarking.
+  enabled_t useCudaGraphsMode;
 };
 #else  // KATAGO_GPU_HIP
 struct ComputeContext {
@@ -5799,8 +5799,8 @@ struct ComputeContext {
   enabled_t useCkGemmMode;
   // See CudaHandles::mmaGemmEnabled. Auto = on where the GPU has matrix cores the kernels support.
   enabled_t useMmaGemmMode;
-  // Whether FP16 forward passes are replayed as captured HIP graphs (see ForwardGraphCache), as
-  // with useCudaGraphs on CUDA.
+  // Whether FP16 forward passes are replayed as captured HIP graphs (see ForwardGraphCache). On by
+  // default.
   bool useGraphs;
 };
 #endif
@@ -5843,8 +5843,8 @@ ComputeContext* NeuralNet::createComputeContext(
     cfg.contains("cudaCombineQKV") ? cfg.getBool("cudaCombineQKV") : true;
   context->useFusedFFNMode =
     cfg.contains("cudaUseFusedFFN") ? cfg.getEnabled("cudaUseFusedFFN") : enabled_t::Auto;
-  context->useCudaGraphs =
-    cfg.contains("cudaUseCudaGraphs") ? cfg.getBool("cudaUseCudaGraphs") : true;
+  context->useCudaGraphsMode =
+    cfg.contains("cudaUseCudaGraphs") ? cfg.getEnabled("cudaUseCudaGraphs") : enabled_t::Auto;
   context->mmaAttentionFP16Accum =
     cfg.contains("cudaMmaAttentionFP16Accum") ? cfg.getBool("cudaMmaAttentionFP16Accum") : true;
   return context;
@@ -5975,6 +5975,16 @@ static std::shared_mutex& cudaGraphCaptureMutex(int gpuIdx) {
   static std::shared_mutex mutexes[64];
   return mutexes[(unsigned int)gpuIdx % 64];
 }
+
+// Whether CUDA graphs are used when cudaUseCudaGraphs is auto. Off on compute capability 8.6 (RTX
+// 30xx, RTX A2000-A6000, A10, A40). There, graph replays can fail with an illegal memory access
+// (Xid 31, an instruction or constant fetch from an unmapped address) when a process has two or
+// more server threads on a GPU, their graph work overlaps on the GPU, and another process also
+// uses that GPU. During testing, not seen on compute capability 7.5, 8.0 or 8.9 GPUs.
+// Other compute capabilities, or rocm, are not well tested.
+static bool cudaGraphsOnByDefault(int majorComputeCapability, int minorComputeCapability) {
+  return !(majorComputeCapability == 8 && minorComputeCapability == 6);
+}
 #endif
 
 struct ComputeHandle {
@@ -6039,7 +6049,10 @@ struct ComputeHandle {
     cudaHandles->shareModelWeights = context->shareModelWeights;
     cudaHandles->fuseResidualNorm = context->fuseResidualNorm;
     cudaHandles->combineQKV = context->combineQKV;
-    graphCache.enabled = context->useCudaGraphs && useFP16;
+    graphCache.enabled =
+      useFP16 &&
+      (context->useCudaGraphsMode == enabled_t::True ||
+       (context->useCudaGraphsMode == enabled_t::Auto && cudaGraphsOnByDefault(majorComputeCapability, minorComputeCapability)));
 #ifdef DEBUG_INTERMEDIATE_VALUES
     // The debug prints synchronize the device, which must not happen while a graph is being captured.
     graphCache.enabled = false;
@@ -6346,6 +6359,10 @@ ComputeHandle* NeuralNet::createComputeHandle(
     logger->write(
       "Cuda backend thread " + Global::intToString(serverThreadIdx) + ": using CUDA graphs for forward passes at batch sizes up to " +
       Global::intToString(ForwardGraphCache::MAX_CAPTURED_BATCH_SIZE));
+  else if(logger != NULL && gpuHandle->usingFP16 && context->useCudaGraphsMode == enabled_t::Auto && !cudaGraphsOnByDefault(prop.major, prop.minor))
+    logger->write(
+      "Cuda backend thread " + Global::intToString(serverThreadIdx) +
+      ": not using CUDA graphs, off by default on RTX 30xx or other compute capability 8.6 GPUs due to rare crashes when running concurrently with other GPU use (set cudaUseCudaGraphs = true to use)");
   return gpuHandle;
 }
 #else  // KATAGO_GPU_HIP
