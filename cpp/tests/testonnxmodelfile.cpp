@@ -4,7 +4,22 @@
 // in builds with a backend that consumes ONNX graphs. See docs/ONNX_Model_Files.md for the file
 // format these tests exercise.
 
-#if defined(USE_TENSORRT_BACKEND) || defined(USE_ONNX_BACKEND)
+#if defined(USE_TENSORRT_BACKEND) || defined(USE_ONNX_BACKEND) || defined(USE_PJRT_BACKEND)
+
+#ifdef USE_PJRT_BACKEND
+#include <cmath>
+#include <cstdint>
+#include <cstring>
+#include <iostream>
+#include <limits>
+#include <string>
+#include "onnx.pb.h"
+#include "../core/test.h"
+#include "../neuralnet/desc.h"
+#include "../neuralnet/onnxmodelbuilder.h"
+#include "../neuralnet/onnx2stablehlo_text.h"
+#include "../neuralnet/pjrt_mosaic_tf3.h"
+#endif
 
 #include <fstream>
 #include <functional>
@@ -189,6 +204,125 @@ void expectLoadError(const onnx::ModelProto& model, const string& path, const st
 }
 
 }  // namespace
+
+#ifdef USE_PJRT_BACKEND
+static void runPjrtStableHloConverterTests(const std::string& modelFile) {
+  std::cout << "Running PJRT ONNX -> StableHLO converter tests" << std::endl;
+
+  // Verify float32 -> bfloat16 round-to-nearest-even and IEEE-754 special values.
+  testAssert(NeuralNet::float32ToBf16RNE(0.0f) == 0x0000u);
+  testAssert(NeuralNet::float32ToBf16RNE(-0.0f) == 0x8000u);
+  testAssert(NeuralNet::float32ToBf16RNE(1.0f) == 0x3F80u);
+  testAssert(NeuralNet::float32ToBf16RNE(-2.0f) == 0xC000u);
+  testAssert(NeuralNet::float32ToBf16RNE(std::numeric_limits<float>::infinity()) == 0x7F80u);
+  testAssert(NeuralNet::float32ToBf16RNE(-std::numeric_limits<float>::infinity()) == 0xFF80u);
+  {
+    const uint16_t qnan = NeuralNet::float32ToBf16RNE(std::numeric_limits<float>::quiet_NaN());
+    testAssert((qnan & 0x7F80u) == 0x7F80u && (qnan & 0x007Fu) != 0u);
+  }
+  {
+    float tieEven = 0.0f, tieOdd = 0.0f;
+    const uint32_t uEven = 0x3F808000u, uOdd = 0x3F818000u;
+    std::memcpy(&tieEven, &uEven, sizeof(float));
+    std::memcpy(&tieOdd, &uOdd, sizeof(float));
+    testAssert(NeuralNet::float32ToBf16RNE(tieEven) == 0x3F80u);
+    testAssert(NeuralNet::float32ToBf16RNE(tieOdd) == 0x3F82u);
+  }
+
+  if(!modelFile.empty()) {
+    // Exercise OnnxModelBuilder -> convertOnnxToStableHloText without TPU hardware.
+    ModelDesc desc;
+    ModelDesc::loadFromFileMaybeGZipped(modelFile, desc, "");
+    const bool scale8Applied = desc.applyScale8ToReduceActivations();
+    const bool hasAttn = desc.hasAnyTransformerBlocks();
+    for(bool exact : {true, false}) {
+      OnnxModelBuilder::BuildParams bp;
+      bp.nnXLen = 19;
+      bp.nnYLen = 19;
+      bp.requireExactNNLen = exact;
+      bp.transformerNHWC = true;
+      bp.scale8Applied = scale8Applied;
+      OnnxModelBuilder::Result built = OnnxModelBuilder::build(desc, bp, nullptr);
+      onnx::ModelProto proto;
+      testAssert(proto.ParseFromString(built.serializedModel));
+
+      for(bool useFP16 : {false, true}) {
+        for(bool isTpuV6 : {false, true}) {
+          NeuralNet::StableHloConvertOptions opts;
+          opts.batchSize = 8;
+          opts.useFP16 = useFP16;
+          opts.collapseMatMul2D = true;
+          opts.isTpuV6 = isTpuV6;
+          NeuralNet::StableHloConvertResult conv = NeuralNet::convertOnnxToStableHloText(proto, opts);
+          testAssert(conv.mlirText.find("module @katago_pjrt") != std::string::npos);
+          testAssert(conv.mlirText.find("func.func public @main(") != std::string::npos);
+          testAssert(!conv.weightParams.empty());
+          testAssert(conv.usesInputMask == !exact);
+          int foundReqOuts = 0;
+          for(const auto& od : conv.graphOutputs) {
+            if(od.name == "OutputPolicy" || od.name == "OutputPolicyPass" ||
+               od.name == "OutputValue" || od.name == "OutputScoreValue" ||
+               od.name == "OutputOwnership") {
+              foundReqOuts++;
+            }
+          }
+          testAssert(foundReqOuts == 5);
+          if(!useFP16) {
+            testAssert(conv.matchedAttnBlocks == 0);
+            testAssert(conv.mlirText.find("bf16") == std::string::npos);
+            testAssert(conv.mlirText.find("HIGHEST") != std::string::npos);
+          } else if(hasAttn) {
+            testAssert(conv.matchedAttnBlocks > 0);
+            testAssert(conv.mlirText.find("bf16") != std::string::npos);
+            if(!exact) {
+              testAssert(
+                conv.mlirText.find("att_pm_") != std::string::npos ||
+                conv.mlirText.find("att_m_") != std::string::npos
+              );
+            }
+          }
+        }
+      }
+      if(hasAttn) {
+        // Verify TPU v6e transformer optimizations: gamma weight folding, unshifted
+        // attention softmax toggling, and optional BF16 outer expansion residuals.
+        NeuralNet::StableHloConvertOptions v5Opts;
+        v5Opts.batchSize = 8;
+        v5Opts.useFP16 = true;
+        v5Opts.collapseMatMul2D = true;
+        v5Opts.isTpuV6 = false;
+        NeuralNet::StableHloConvertResult v5Conv = NeuralNet::convertOnnxToStableHloText(proto, v5Opts);
+        testAssert(!v5Conv.usedStaticAnchorSoftmax);
+
+        NeuralNet::StableHloConvertOptions v6SafeOpts = v5Opts;
+        v6SafeOpts.isTpuV6 = true;
+        v6SafeOpts.fastSoftmax = false;
+        NeuralNet::StableHloConvertResult v6SafeConv = NeuralNet::convertOnnxToStableHloText(proto, v6SafeOpts);
+        testAssert(!v6SafeConv.usedStaticAnchorSoftmax);
+        testAssert(v6SafeConv.mlirText.find("att_sub_") != std::string::npos);
+        testAssert(v6SafeConv.weightParams.size() < v5Conv.weightParams.size());
+
+        NeuralNet::StableHloConvertOptions v6FastOpts = v6SafeOpts;
+        v6FastOpts.fastSoftmax = true;
+        NeuralNet::StableHloConvertResult v6FastConv = NeuralNet::convertOnnxToStableHloText(proto, v6FastOpts);
+        testAssert(v6FastConv.usedStaticAnchorSoftmax);
+        testAssert(v6FastConv.mlirText.find("att_sub_") == std::string::npos);
+        if(!exact) {
+          testAssert(v6FastConv.mlirText.find("att_pm_") != std::string::npos);
+        }
+
+        NeuralNet::StableHloConvertOptions v6OuterOpts = v6FastOpts;
+        v6OuterOpts.outerResidualBF16 = true;
+        NeuralNet::StableHloConvertResult v6OuterConv = NeuralNet::convertOnnxToStableHloText(proto, v6OuterOpts);
+        testAssert(v6OuterConv.usedStaticAnchorSoftmax);
+        testAssert(v6OuterConv.mlirText.find("module @katago_pjrt") != std::string::npos);
+        testAssert(v6OuterConv.graphOutputs.size() == 5);
+      }
+    }
+  }
+  std::cout << "PJRT ONNX -> StableHLO converter tests OK" << std::endl;
+}
+#endif
 
 void Tests::runOnnxModelFileTests(const string& scratchDir, const string& modelFile) {
   cout << "Running onnx model file tests" << endl;
@@ -570,6 +704,13 @@ void Tests::runOnnxModelFileTests(const string& scratchDir, const string& modelF
   }
 
   cout << "Onnx model file tests passed" << endl;
+
+#ifdef USE_PJRT_BACKEND
+  runPjrtStableHloConverterTests(modelFile);
+  cout << "Running PJRT TPU v6 Mosaic CPU unit tests" << endl;
+  NeuralNet::runPjrtMosaicCpuUnitTests(scratchDir);
+  cout << "PJRT TPU v6 Mosaic CPU unit tests OK" << endl;
+#endif
 }
 
 #else  // no TensorRT or ONNX backend
