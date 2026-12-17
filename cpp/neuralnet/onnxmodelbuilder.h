@@ -33,6 +33,13 @@ namespace OnnxModelBuilder {
     // Run the trunk block stack channel-last. Only meaningful for models with transformer blocks;
     // build() normalizes it to false for any other model, including in the recorded metadata.
     bool transformerNHWC;
+    // Enable transformer-specific graph optimizations: fuse the SwiGLU up/gate projections into one
+    // MatMul, drop per-transformer-block mask multiplies that are redundant with the attention mask
+    // and per-position normalizations, and avoid a K transpose in the NHWC attention path. The graph
+    // computes the same on-board values either way; the optimized form mainly cuts redundant memory
+    // traffic and layout ops.
+    // The ONNX backend enables this by default; TensorRT keeps the unoptimized form.
+    bool transformerOptimize;
     // Whether ModelDesc::applyScale8ToReduceActivations() was applied to the weights before emitting.
     // The compensation for it lives in postProcessParams.outputScaleMultiplier, which is recorded
     // already transformed, so this is only reported, never re-applied.

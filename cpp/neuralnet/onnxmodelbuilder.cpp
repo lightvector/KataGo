@@ -176,6 +176,7 @@ struct Builder {
   int nnYLen;
   bool requireExactNNLen;
   bool transformerNHWC;  // run the trunk block stack channel-last (NHWC) vs NCHW
+  bool transformerOptimize;  // fuse transformer projections and drop redundant mask multiplies
 
   // Mask-derived feature tensor names (computed once, reused by every gpool). Empty if exact.
   string maskSumName;    // [N,1,1,1] sum of mask over H,W  (only when !exact)
@@ -253,6 +254,22 @@ struct Builder {
       node->add_input(in);
     node->add_output(outName);
     return outName;
+  }
+
+  // Generic multi-output node. Returns the output tensor names.
+  vector<string> addNodeMulti(
+    const string& opType,
+    const vector<string>& inputs,
+    const vector<string>& outNames,
+    const string& nodeName) {
+    onnx::NodeProto* node = graph->add_node();
+    node->set_op_type(opType);
+    node->set_name(nodeName);
+    for(const string& in : inputs)
+      node->add_input(in);
+    for(const string& out : outNames)
+      node->add_output(out);
+    return outNames;
   }
 
   onnx::AttributeProto* addAttr(onnx::NodeProto* node, const string& name) {
@@ -354,6 +371,39 @@ struct Builder {
     testAssert((int)desc.weights.size() == inC * outC);
     string wName = addInitializer(desc.name + ".Wnhwc", {inC, outC}, desc.weights.data(), desc.weights.size());
     return addNode("MatMul", {input, wName}, uniq(desc.name + "/nhwc"), desc.name + "/nhwc");
+  }
+
+  // Fused channel projections on NHWC: concatenate the weight columns of several projections into
+  // one [inC, sum(outC)] matrix, emit one MatMul, then Split. The SwiGLU up/gate projections read
+  // the same activation, so this saves a GEMM launch and reduces the number of times that
+  // activation is read from memory. The last projection's output is the concatenation on the last
+  // axis, so a plain Split recovers the individual results.
+  vector<string> projMatMulNhwcFused(
+    const string& input, const vector<const MatMulLayerDesc*>& descs, const string& nameBase) {
+    testAssert(!descs.empty());
+    int inC = descs[0]->inChannels;
+    int totalOut = 0;
+    vector<int64_t> splitSizes;
+    for(const MatMulLayerDesc* desc : descs) {
+      testAssert(desc->inChannels == inC);
+      testAssert((int)desc->weights.size() == inC * desc->outChannels);
+      totalOut += desc->outChannels;
+      splitSizes.push_back(desc->outChannels);
+    }
+    vector<float> w((size_t)inC * totalOut);
+    int off = 0;
+    for(const MatMulLayerDesc* desc : descs) {
+      int outC = desc->outChannels;
+      for(int ic = 0; ic < inC; ic++)
+        std::copy(
+          desc->weights.begin() + (size_t)ic * outC,
+          desc->weights.begin() + (size_t)(ic + 1) * outC,
+          w.begin() + (size_t)ic * totalOut + off);
+      off += outC;
+    }
+    string wName = addInitializer(nameBase + ".Wnhwc_fused", {inC, totalOut}, w.data(), w.size());
+    string projected = addNode("MatMul", {input, wName}, uniq(nameBase + "/fused"), nameBase + "/fused");
+    return split(projected, splitSizes, nameBase, -1);
   }
 
   // Per-channel bias add: input + bias broadcast over [1,C,1,1].
@@ -566,9 +616,29 @@ struct Builder {
     return out;
   }
 
+  // Split along one axis with explicit sizes. Passing the split sizes as an input makes the ONNX
+  // frontend emit OpenVINO's VariadicSplit, which its GLU fusion matches (a Split with
+  // num_outputs and equal sizes becomes its plain Split instead).
+  vector<string> split(
+    const string& input, const vector<int64_t>& splitSizes, const string& nameBase, int axis) {
+    vector<string> outs;
+    for(size_t i = 0; i < splitSizes.size(); i++)
+      outs.push_back(uniq(nameBase + "/split" + Global::intToString((int)i)));
+    string sizesName = addInt64Initializer(uniq(nameBase + "/split_sizes"), splitSizes);
+    // addNode only handles one output, so emit this one directly.
+    vector<string> inputs{input, sizesName};
+    addNodeMulti("Split", inputs, outs, nameBase + "/split");
+    onnx::NodeProto* node = lastNode();
+    onnx::AttributeProto* a = addAttr(node, "axis");
+    a->set_type(onnx::AttributeProto::INT);
+    a->set_i(axis);
+    return outs;
+  }
+
   // Transformer-internal RMSNorm: per spatial position, normalize across channels (axis=1),
   // scale by per-channel weight, then mask. Input/output NCHW [N,C,H,W].
-  string transformerRMSNorm(const string& input, const TransformerRMSNormDesc& desc, const string& maskName) {
+  string transformerRMSNorm(
+    const string& input, const TransformerRMSNormDesc& desc, const string& maskName, bool applyMaskHere = true) {
     int C = desc.numChannels;
     testAssert((int)desc.weight.size() == C);
     int rmsStart = graph->node_size();
@@ -591,7 +661,7 @@ struct Builder {
     string normed = addNode("Div", {input, rms}, uniq(desc.name + "/normed"), desc.name + "/normed");  // broadcast [N,C,H,W]/[N,1,H,W]
     string wName = addInitializer(desc.name + ".weight", {1, C, 1, 1}, desc.weight.data(), C);
     string scaled = addNode("Mul", {normed, wName}, uniq(desc.name + "/scaled"), desc.name + "/scaled");
-    return applyMask(scaled, maskName, desc.name);
+    return applyMaskHere ? applyMask(scaled, maskName, desc.name) : scaled;
   }
 
   // NHWC mask [N,H,W,1], built lazily from InputMask [N,1,H,W]. Empty if requireExactNNLen.
@@ -608,7 +678,8 @@ struct Builder {
   }
 
   // Transformer RMSNorm in NHWC [N,H,W,C]: normalize over channels (last axis), scale, mask.
-  string transformerRMSNormNhwc(const string& input, const TransformerRMSNormDesc& desc) {
+  string transformerRMSNormNhwc(
+    const string& input, const TransformerRMSNormDesc& desc, bool applyMaskHere = true) {
     int C = desc.numChannels;
     testAssert((int)desc.weight.size() == C);
     int rmsStart = graph->node_size();
@@ -625,7 +696,7 @@ struct Builder {
     string normed = addNode("Div", {input, rms}, uniq(desc.name + "/normed"), desc.name + "/normed");  // [N,H,W,C]/[N,H,W,1]
     string wName = addInitializer(desc.name + ".weightnhwc", {1, 1, 1, C}, desc.weight.data(), C);
     string scaled = addNode("Mul", {normed, wName}, uniq(desc.name + "/scaled"), desc.name + "/scaled");
-    return applyMaskNhwc(scaled, desc.name);
+    return applyMaskHere ? applyMaskNhwc(scaled, desc.name) : scaled;
   }
 
   // Channel-projection matmul implemented as 1x1 conv (same as the convnet matmul, CK->KC).
@@ -708,14 +779,24 @@ struct Builder {
   string buildTransformerFFNBlockNhwc(const string& inNhwc, const TransformerFFNDesc& ffn) {
     if(!ffn.useSwiGLU)
       throw StringError("OnnxModelBuilder: non-SwiGLU transformer FFN not supported");
-    string xn = transformerRMSNormNhwc(inNhwc, ffn.preLN);        // [N,H,W,C]
-    string a = projMatMulNhwc(xn, ffn.linear1);     // [N,H,W,ffnC]
-    string g = projMatMulNhwc(xn, ffn.linearGate);  // [N,H,W,ffnC]
+    string xn = transformerRMSNormNhwc(inNhwc, ffn.preLN, !transformerOptimize);        // [N,H,W,C]
+    string a, g;
+    if(transformerOptimize) {
+      // One MatMul for the up and gate projections. The split feeds OpenVINO's GLU fusion.
+      vector<string> outs = projMatMulNhwcFused(xn, {&ffn.linear1, &ffn.linearGate}, ffn.name + "/upgate");
+      testAssert(outs.size() == 2);
+      a = outs[0];
+      g = outs[1];
+    }
+    else {
+      a = projMatMulNhwc(xn, ffn.linear1);     // [N,H,W,ffnC]
+      g = projMatMulNhwc(xn, ffn.linearGate);  // [N,H,W,ffnC]
+    }
     string sig = addNode("Sigmoid", {a}, uniq(ffn.name + "/silu/sig"), ffn.name + "/silu/sig");
     string silu = addNode("Mul", {a, sig}, uniq(ffn.name + "/silu"), ffn.name + "/silu");
     string gated = addNode("Mul", {silu, g}, uniq(ffn.name + "/swiglu"), ffn.name + "/swiglu");
     string outNhwc = projMatMulNhwc(gated, ffn.linear2);  // [N,H,W,C]
-    string maskedNhwc = applyMaskNhwc(outNhwc, ffn.name + "/out");
+    string maskedNhwc = transformerOptimize ? outNhwc : applyMaskNhwc(outNhwc, ffn.name + "/out");
     return addNode("Add", {inNhwc, maskedNhwc}, uniq(ffn.name), ffn.name);  // residual, NHWC
   }
 
@@ -723,7 +804,9 @@ struct Builder {
   string buildTransformerFFNBlock(const string& input, const TransformerFFNDesc& ffn, const string& maskName) {
     if(!ffn.useSwiGLU)
       throw StringError("OnnxModelBuilder: non-SwiGLU transformer FFN not supported");
-    string xn = transformerRMSNorm(input, ffn.preLN, maskName);
+    string xn = transformerRMSNorm(input, ffn.preLN, maskName, !transformerOptimize);
+    // NCHW projections stay as separate 1x1 Convs: the GPU plugin runs these efficiently on
+    // NCHW activations, and fusing them into one Conv plus a channel Split measured slower.
     string a = projConv(xn, ffn.linear1);     // [N, ffnC, H, W]
     string g = projConv(xn, ffn.linearGate);  // [N, ffnC, H, W]
     // SwiGLU: SiLU(a) * g
@@ -731,7 +814,7 @@ struct Builder {
     string silu = addNode("Mul", {a, sig}, uniq(ffn.name + "/silu"), ffn.name + "/silu");
     string gated = addNode("Mul", {silu, g}, uniq(ffn.name + "/swiglu"), ffn.name + "/swiglu");
     string out = projConv(gated, ffn.linear2); // [N, C, H, W]
-    string masked = applyMask(out, maskName, ffn.name + "/out");
+    string masked = transformerOptimize ? out : applyMask(out, maskName, ffn.name + "/out");
     return addNode("Add", {input, masked}, uniq(ffn.name), ffn.name);
   }
 
@@ -789,6 +872,40 @@ struct Builder {
     return addNode("Add", {term1, term2}, uniq(nameBase + "/rope_out"), nameBase + "/rope_out");
   }
 
+  // RoPE on [N, S, heads, hd] (hd last), the same math as applyRopeHeadLast but with the
+  // sequence and head axes swapped. Applying it before the head transpose lets K go straight to
+  // [N, heads, hd, S] (the layout the QK MatMul wants for K^T), so no separate K transpose is
+  // needed. The tables are built as [1, S, heads, hd], matching the input's broadcast layout.
+  string applyRopeSeqHeads(
+    const string& input, int heads, int hd, int seqLen, int ropeNumPairs,
+    const vector<float>& cosTable, const vector<float>& sinTable,
+    bool learnableRope, int numKVHeads, const string& nameBase) {
+    vector<float> cosFull((size_t)seqLen * heads * hd);
+    vector<float> sinSigned((size_t)seqLen * heads * hd);
+    for(int s = 0; s < seqLen; s++)
+      for(int h = 0; h < heads; h++)
+        for(int p = 0; p < ropeNumPairs; p++) {
+          int tableIdx = learnableRope ? ((h * numKVHeads / heads) * ropeNumPairs + p) * seqLen + s
+                                       : p * seqLen + s;
+          float c = cosTable[tableIdx], sn = sinTable[tableIdx];
+          size_t i0 = ((size_t)s * heads + h) * hd + (2 * p + 0);
+          size_t i1 = ((size_t)s * heads + h) * hd + (2 * p + 1);
+          cosFull[i0] = c;      cosFull[i1] = c;
+          sinSigned[i0] = -sn;  sinSigned[i1] = sn;
+        }
+    string cosName = addInitializer(nameBase + "/ropecos", {1, seqLen, heads, hd}, cosFull.data(), cosFull.size());
+    string sinName = addInitializer(nameBase + "/ropesinsigned", {1, seqLen, heads, hd}, sinSigned.data(), sinSigned.size());
+    vector<int64_t> swapIdx(hd);
+    for(int p = 0; p < ropeNumPairs; p++) { swapIdx[2 * p] = 2 * p + 1; swapIdx[2 * p + 1] = 2 * p; }
+    string idxName = addInt64Initializer(nameBase + "/ropeswapidx", swapIdx);
+    string xSwap = uniq(nameBase + "/rope_swap");
+    addNode("Gather", {input, idxName}, xSwap, nameBase + "/rope_swap");
+    { onnx::NodeProto* n = lastNode(); onnx::AttributeProto* a = addAttr(n, "axis"); a->set_type(onnx::AttributeProto::INT); a->set_i(3); }
+    string term1 = addNode("Mul", {input, cosName}, uniq(nameBase + "/rope_t1"), nameBase + "/rope_t1");
+    string term2 = addNode("Mul", {xSwap, sinName}, uniq(nameBase + "/rope_t2"), nameBase + "/rope_t2");
+    return addNode("Add", {term1, term2}, uniq(nameBase + "/rope_out"), nameBase + "/rope_out");
+  }
+
   // Grouped-query attention: repeat each of the nKV key/value heads nRep=nH/nKV times along the head
   // axis so K/V go from [N,nKV,...] to [N,nH,...], matching every query head to its kv head
   // (kvh = h / nRep). Implemented as a Gather on the head axis with index vector [0,0,..,1,1,..]. The
@@ -814,30 +931,55 @@ struct Builder {
     int seqLen = nnXLen * nnYLen;
     int nH = att.numHeads, nKV = att.numKVHeads, hd = att.qHeadDim, vhd = att.vHeadDim;
 
-    string xnNhwc = transformerRMSNormNhwc(inNhwc, att.preLN);            // [N,H,W,C]
+    string xnNhwc = transformerRMSNormNhwc(inNhwc, att.preLN, !transformerOptimize);  // [N,H,W,C]
+    // Keep Q/K/V as separate MatMuls. Fusing them into one MatMul plus a three-way channel Split
+    // measured slower on OpenVINO GPU: the Split/Crop copies of the whole projection output cost
+    // more than the two GEMM launches that fusion removes.
     string qNhwc = projMatMulNhwc(xnNhwc, att.qProj);  // [N,H,W,nH*hd]
     string kNhwc = projMatMulNhwc(xnNhwc, att.kProj);  // [N,H,W,nKV*hd]
     string vNhwc = projMatMulNhwc(xnNhwc, att.vProj);  // [N,H,W,nKV*vhd]
 
-    // [N,H,W,heads*dim] -> [N,S,heads,dim] (free reshape, dim last) -> [N,heads,S,dim]
-    string qh = transpose(reshape(qNhwc, {-1, seqLen, nH, hd}, att.name + "/q"), {0, 2, 1, 3}, att.name + "/qh");
-    string kh = transpose(reshape(kNhwc, {-1, seqLen, nKV, hd}, att.name + "/k"), {0, 2, 1, 3}, att.name + "/kh");
-    string vh = transpose(reshape(vNhwc, {-1, seqLen, nKV, vhd}, att.name + "/v"), {0, 2, 1, 3}, att.name + "/vh");
+    // [N,H,W,heads*dim] -> [N,S,heads,dim], keeping hd last for RoPE.
+    string qSeq = reshape(qNhwc, {-1, seqLen, nH, hd}, att.name + "/q");
+    string kSeq = reshape(kNhwc, {-1, seqLen, nKV, hd}, att.name + "/k");
+    string vSeq = reshape(vNhwc, {-1, seqLen, nKV, vhd}, att.name + "/v");
 
-    if(att.useRope) {
-      int ropeNumPairs = hd / 2;
-      vector<float> cosTable, sinTable;
-      att.computeRopeCosSin(nnXLen, nnYLen, seqLen, cosTable, sinTable);
-      qh = applyRopeHeadLast(qh, nH, hd, seqLen, ropeNumPairs, cosTable, sinTable, att.learnableRope, nKV, nH, att.name + "/qrope");
-      kh = applyRopeHeadLast(kh, nKV, hd, seqLen, ropeNumPairs, cosTable, sinTable, att.learnableRope, nKV, nH, att.name + "/krope");
+    string qh, khT, vh;
+    if(transformerOptimize) {
+      if(att.useRope) {
+        int ropeNumPairs = hd / 2;
+        vector<float> cosTable, sinTable;
+        att.computeRopeCosSin(nnXLen, nnYLen, seqLen, cosTable, sinTable);
+        qSeq = applyRopeSeqHeads(qSeq, nH, hd, seqLen, ropeNumPairs, cosTable, sinTable, att.learnableRope, nKV, att.name + "/qrope");
+        kSeq = applyRopeSeqHeads(kSeq, nKV, hd, seqLen, ropeNumPairs, cosTable, sinTable, att.learnableRope, nKV, att.name + "/krope");
+      }
+      qh = transpose(qSeq, {0, 2, 1, 3}, att.name + "/qh");  // [N,heads,S,hd]
+      // K goes straight to [N,heads,hd,S], which is exactly K^T for the QK MatMul. Building it
+      // directly avoids the extra transpose that transposing the already-head-last K would need.
+      khT = transpose(kSeq, {0, 2, 3, 1}, att.name + "/khT");
+      vh = transpose(vSeq, {0, 2, 1, 3}, att.name + "/vh");
+      // GQA: expand K/V from nKV to nH heads (head axis is 1 of [N,heads,...]).
+      khT = expandKVHeads(khT, nKV, nH, 1, att.name + "/k");
+      vh = expandKVHeads(vh, nKV, nH, 1, att.name + "/v");
+    }
+    else {
+      qh = transpose(qSeq, {0, 2, 1, 3}, att.name + "/qh");
+      string kh = transpose(kSeq, {0, 2, 1, 3}, att.name + "/kh");
+      vh = transpose(vSeq, {0, 2, 1, 3}, att.name + "/vh");
+      if(att.useRope) {
+        int ropeNumPairs = hd / 2;
+        vector<float> cosTable, sinTable;
+        att.computeRopeCosSin(nnXLen, nnYLen, seqLen, cosTable, sinTable);
+        qh = applyRopeHeadLast(qh, nH, hd, seqLen, ropeNumPairs, cosTable, sinTable, att.learnableRope, nKV, nH, att.name + "/qrope");
+        kh = applyRopeHeadLast(kh, nKV, hd, seqLen, ropeNumPairs, cosTable, sinTable, att.learnableRope, nKV, nH, att.name + "/krope");
+      }
+      // GQA: expand K/V from nKV to nH heads (head axis is 1 of [N,heads,S,dim]) before the matmuls.
+      kh = expandKVHeads(kh, nKV, nH, 1, att.name + "/k");
+      vh = expandKVHeads(vh, nKV, nH, 1, att.name + "/v");
+      khT = transpose(kh, {0, 1, 3, 2}, att.name + "/khT");  // [N,heads,hd,S]
     }
 
-    // GQA: expand K/V from nKV to nH heads (head axis is 1 of [N,heads,S,dim]) before the matmuls.
-    kh = expandKVHeads(kh, nKV, nH, 1, att.name + "/k");
-    vh = expandKVHeads(vh, nKV, nH, 1, att.name + "/v");
-
     // scores[N,heads,S,S] = qh[N,heads,S,hd] @ kh^T[N,heads,hd,S]
-    string khT = transpose(kh, {0, 1, 3, 2}, att.name + "/khT");  // [N,heads,hd,S]
     string scores = addNode("MatMul", {qh, khT}, uniq(att.name + "/scores"), att.name + "/scores");
     string scaleName = addScalarInitializer(uniq(att.name + "/scale"), 1.0f / sqrtf((float)hd));
     string scoresScaled = addNode("Mul", {scores, scaleName}, uniq(att.name + "/scoresscaled"), att.name + "/scoresscaled");
@@ -855,7 +997,7 @@ struct Builder {
     string attnNhwc = reshape(attnSeqHeads, {-1, nnYLen, nnXLen, nH * vhd}, att.name + "/attnnhwc");  // [N,H,W,nH*vhd]
 
     string outNhwc = projMatMulNhwc(attnNhwc, att.outProj);  // [N,H,W,C]
-    string maskedNhwc = applyMaskNhwc(outNhwc, att.name + "/out");
+    string maskedNhwc = transformerOptimize ? outNhwc : applyMaskNhwc(outNhwc, att.name + "/out");
     return addNode("Add", {inNhwc, maskedNhwc}, uniq(att.name), att.name);  // residual, NHWC
   }
 
@@ -867,7 +1009,8 @@ struct Builder {
     int seqLen = nnXLen * nnYLen;
     int nH = att.numHeads, nKV = att.numKVHeads, hd = att.qHeadDim, vhd = att.vHeadDim;
 
-    string xn = transformerRMSNorm(input, att.preLN, maskName);
+    string xn = transformerRMSNorm(input, att.preLN, maskName, !transformerOptimize);
+    // As in the FFN block, keep the NCHW 1x1 Convs separate.
     string q = projConv(xn, att.qProj);  // [N, nH*hd, H, W]
     string k = projConv(xn, att.kProj);  // [N, nKV*hd, H, W]
     string v = projConv(xn, att.vProj);  // [N, nKV*vhd, H, W]
@@ -908,7 +1051,7 @@ struct Builder {
     string attnNCHW = reshape(attnT, {0, nH * vhd, nnYLen, nnXLen}, att.name + "/attnnchw");
 
     string out = projConv(attnNCHW, att.outProj);  // [N, C, H, W]
-    string masked = applyMask(out, maskName, att.name + "/out");
+    string masked = transformerOptimize ? out : applyMask(out, maskName, att.name + "/out");
     return addNode("Add", {input, masked}, uniq(att.name), att.name);
   }
 
@@ -988,6 +1131,7 @@ BuildParams::BuildParams()
     nnYLen(0),
     requireExactNNLen(false),
     transformerNHWC(false),
+    transformerOptimize(false),
     scale8Applied(false)
 {}
 
@@ -1013,9 +1157,13 @@ Result build(
   // NHWC region, so the flag means nothing there. Doing it here rather than ignoring it downstream
   // keeps the recorded value accurate, which matters because TensorRT keys its caches on it.
   const bool transformerNHWC = buildParams.transformerNHWC && desc.hasAnyTransformerBlocks();
+  const bool transformerOptimize = buildParams.transformerOptimize && desc.hasAnyTransformerBlocks();
 
   if(logger != NULL)
-    logger->write("Building internal onnx model, requireExactNNLen=" + Global::boolToString(requireExactNNLen) + " transformerNHWC=" + Global::boolToString(transformerNHWC));
+    logger->write(
+      "Building internal onnx model, requireExactNNLen=" + Global::boolToString(requireExactNNLen) +
+      " transformerNHWC=" + Global::boolToString(transformerNHWC) +
+      " transformerOptimize=" + Global::boolToString(transformerOptimize));
 
   int numInputChannels = desc.numInputChannels;
   int numInputGlobalChannels = desc.numInputGlobalChannels;
@@ -1078,6 +1226,7 @@ Result build(
   b.nnYLen = nnYLen;
   b.requireExactNNLen = requireExactNNLen;
   b.transformerNHWC = transformerNHWC;
+  b.transformerOptimize = transformerOptimize;
 
   // ---- Inputs (NCHW, dynamic batch) ----
   auto addInput = [&](const string& name, int channels) {
