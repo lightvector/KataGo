@@ -30,7 +30,7 @@ struct InputBuffers;
 struct LoadedModel;
 
 // Generic interface to neural net inference, implemented once by each backend (CUDA, ROCm, OpenCL,
-// Eigen, TensorRT, ONNX, Metal, and a dummy backend for builds without one).
+// Eigen, TensorRT, ONNX, PJRT, Metal, and a dummy backend for builds without one).
 namespace NeuralNet {
   // Call globalInitialize() once upon program startup to construct the net.
   void globalInitialize();
@@ -86,7 +86,7 @@ namespace NeuralNet {
 
   // Context -------------------------------------------------------------------
 
-  // createComputeContext may modify the loaded model description: the ONNX backend applies its scale8
+  // createComputeContext may modify the loaded model description: the ONNX and PJRT backends apply their scale8
   // rescaling here, which changes the post-processing output scale. So callers must read the model's
   // post-processing parameters only after this returns.
   ComputeContext* createComputeContext(
