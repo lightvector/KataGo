@@ -13,6 +13,7 @@
 #include "../neuralnet/nninputs.h"
 #include "../neuralnet/sgfmetadata.h"
 #include "../neuralnet/nninterface.h"
+#include "../neuralnet/nnremote.h"
 #include "../search/mutexpool.h"
 
 class NNEvaluator;
@@ -134,7 +135,8 @@ class NNEvaluator {
     bool doRandomize,
     int defaultSymmetry,
     // Consulted by the compute backend for its own custom options; not stored.
-    ConfigParser& cfg
+    ConfigParser& cfg,
+    const RemoteNNConfig& remoteConfig = RemoteNNConfig()
   );
   ~NNEvaluator();
 
@@ -147,6 +149,11 @@ class NNEvaluator {
   std::string getAbbrevInternalModelName() const;
   Logger* getLogger();
   bool isNeuralNetLess() const;
+  bool isRemoteOnly() const;
+  bool hasRemoteServers() const;
+  bool getInputsUseNHWC() const;
+  const ModelPostProcessParams& getPostProcessParams() const;
+  const ModelDesc* getModelDesc() const;
   // The build-time max batch size: backend buffers are allocated for this many rows, and
   // fixed-shape backends (NeuralNet::BatchPolicy::FixedShape) pad every inference up to exactly
   // this many rows, so it is also the one input shape their sessions get compiled for.
@@ -229,6 +236,10 @@ class NNEvaluator {
     Rand& rand,
     int numSymmetriesToSample
   );
+
+  // Evaluate a pre-featurized batch of raw NNResultBufs through this evaluator's server threads
+  // without cache lookup or postprocessing. Used by RemoteNNServer to share the local GPU pool.
+  void evaluateRawBatch(std::vector<NNResultBuf*>& bufs);
 
   // If there is at least one evaluate ongoing, wait until at least one finishes.
   // Returns immediately if there isn't one ongoing right now.
@@ -319,8 +330,8 @@ class NNEvaluator {
   std::vector<std::thread*> serverThreads;
 
   const int maxBatchSize;
-  // NeuralNet::getNumEffectiveDevices at construction, see getNumGpus()
-  const int numEffectiveDevices;
+  // Local effective devices plus remote server GPU counts, see getNumGpus()
+  int numEffectiveDevices;
 
   // Counters for statistics
   std::atomic<uint64_t> m_numRowsProcessed;
@@ -332,6 +343,7 @@ class NNEvaluator {
   // Everything in this section is protected under bufferMutex--------------------------------------------
 
   bool isKilled; // Flag used for killing server threads
+  std::atomic<bool> isKilledAtomic; // Lock-free mirror of isKilled for cancelling remote socket waits
   int numServerThreadsStartingUp; // Counter for waiting until server threads are spawned
   std::condition_variable mainThreadWaitingForSpawn; // Condvar for waiting until server threads are spawned
 
@@ -357,6 +369,37 @@ class NNEvaluator {
   // Recreated on each spawnServerThreads. See ComputeHandleStartupLatch in nneval.cpp.
   std::unique_ptr<ComputeHandleStartupLatch> handleStartupLatch;
 
+  // Remote inference state (empty when running purely locally).
+  bool remoteOnly;
+  double remoteTimeoutSeconds;
+  std::unique_ptr<ModelDesc> remoteModelDesc;
+  struct RemoteServerState {
+    std::string address;
+    int maxBatchSize = 0;
+    int numGpus = 1;
+    int numServerThreads = 1;
+    bool usingFP16 = false;
+    int numClientThreads = 0;
+    std::unique_ptr<RemoteNNClient> initialClient;
+  };
+  std::vector<RemoteServerState> remoteServers;
+  std::mutex remoteClientsMutex;
+  std::condition_variable killCV;
+
+  std::unique_ptr<RemoteNNClient> acquireRemoteClient(int remoteServerIdx, int* serverMaxBatchOut = NULL);
+  void prepareBatchOutputs(
+    const std::vector<NNResultBuf*>& resultBufs,
+    std::vector<NNOutput*>& outputBuf,
+    Rand& rand
+  ) const;
+  void completeBatchAndNotify(
+    std::vector<NNResultBuf*>& resultBufs,
+    const std::vector<NNOutput*>& outputBuf,
+    int64_t& numRowsHandledThisThread,
+    int64_t& numBatchesHandledThisThread
+  );
+  void finishOngoingEvals(int numRows);
+
   // Fill buf.row{Spatial,Global,Meta}Buf from a position. Shared by evaluate() and warmup.
   void fillRowBufs(
     const Board& board,
@@ -376,6 +419,7 @@ class NNEvaluator {
  public:
   // Helper, for internal use only
   void serve(Rand& rand, int gpuIdxForThisThread, int serverThreadIdx);
+  void serveRemote(Rand& rand, int remoteServerIdx, int serverThreadIdx);
 };
 
 #endif  // NEURALNET_NNEVAL_H_

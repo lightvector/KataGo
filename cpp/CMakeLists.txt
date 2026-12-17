@@ -1048,6 +1048,7 @@ add_executable(katago
   neuralnet/sgfmetadata.cpp
   neuralnet/modelversion.cpp
   neuralnet/nneval.cpp
+  neuralnet/nnremote.cpp
   neuralnet/desc.cpp
   neuralnet/debugprint.cpp
   ${NEURALNET_BACKEND_SOURCES}
@@ -1126,6 +1127,7 @@ add_executable(katago
   command/gtp.cpp
   command/match.cpp
   command/misc.cpp
+  command/nnserver.cpp
   command/runtests.cpp
   command/sandbox.cpp
   command/selfplay.cpp

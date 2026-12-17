@@ -5,6 +5,7 @@
 #include "../core/makedir.h"
 #include "../core/fileutils.h"
 #include "../neuralnet/nninterface.h"
+#include "../neuralnet/nnremote.h"
 #include "../search/patternbonustable.h"
 
 using namespace std;
@@ -216,11 +217,26 @@ Setup::LoadedNNEvaluators Setup::initializeNNEvaluators(
 
   string backendPrefix = getCurrentBackendPrefix();
 
+  bool allRemoteOnly = !idxsByDistinct.empty();
+  for(size_t d = 0; d<idxsByDistinct.size(); d++) {
+    if(!RemoteNN::isRemoteModelUrl(nnModelFiles[idxsByDistinct[d][0]])) {
+      allRemoteOnly = false;
+      break;
+    }
+  }
+
   //Automatically flag keys that are for other backends as used so that we don't warn about unused keys
-  //for those options
+  //for those options. When all models are remote-only, no local backend is initialized, so also mark
+  //the active backend's keys and local device/thread keys as used so existing configs work cleanly.
   for(const string& prefix: getBackendPrefixes()) {
-    if(prefix != backendPrefix)
+    if(prefix != backendPrefix || allRemoteOnly)
       cfg.markAllKeysUsedWithPrefix(prefix);
+  }
+  if(allRemoteOnly) {
+    cfg.markAllKeysUsedWithPrefix("numNNServerThreadsPerModel");
+    cfg.markAllKeysUsedWithPrefix("numEigenThreadsPerModel");
+    cfg.markAllKeysUsedWithPrefix("deviceToUse");
+    cfg.markAllKeysUsedWithPrefix("gpuToUse");
   }
 
   LoadedNNEvaluators result;
@@ -244,6 +260,28 @@ Setup::LoadedNNEvaluators Setup::initializeNNEvaluators(
       setupFor == SETUP_FOR_DISTRIBUTED ? debugSkipNeuralNetDefault :
       cfg.contains("debugSkipNeuralNet") ? cfg.getBool("debugSkipNeuralNet") :
       debugSkipNeuralNetDefault;
+
+    RemoteNNConfig remoteConfig;
+    const bool isRemoteOnly = !debugSkipNeuralNet && RemoteNN::isRemoteModelUrl(nnModelFile);
+    if(setupFor != SETUP_FOR_DISTRIBUTED) {
+      const string remoteServersKey = firstSetKey({modelKey("remoteNNServers"), "remoteNNServers"});
+      const string remoteThreadsKey = firstSetKey({modelKey("remoteNNThreadsPerServer"), "remoteNNThreadsPerServer"});
+      const string remoteTimeoutKey = firstSetKey({modelKey("remoteNNTimeoutSec"), "remoteNNTimeoutSec"});
+      if(isRemoteOnly) {
+        if(!remoteServersKey.empty())
+          throw StringError("Cannot specify both a remote:// model URL and " + remoteServersKey + " in config");
+        remoteConfig.serverAddresses = RemoteNN::parseServerList(nnModelFile);
+        remoteConfig.remoteOnly = true;
+      }
+      else if(!remoteServersKey.empty()) {
+        remoteConfig.serverAddresses = RemoteNN::parseServerList(cfg.getString(remoteServersKey));
+        remoteConfig.remoteOnly = false;
+      }
+      if(!remoteThreadsKey.empty())
+        remoteConfig.threadsPerServer = cfg.getInt(remoteThreadsKey, 1, 256);
+      if(!remoteTimeoutKey.empty())
+        remoteConfig.timeoutSeconds = cfg.getDouble(remoteTimeoutKey, 0.1, 3600.0);
+    }
 
     int nnXLen = std::max(defaultNNXLen,2);
     int nnYLen = std::max(defaultNNYLen,2);
@@ -286,29 +324,31 @@ Setup::LoadedNNEvaluators Setup::initializeNNEvaluators(
     const string nnRandSeed = nnRandSeedKey.size() > 0 ? cfg.getString(nnRandSeedKey) : Global::uint64ToString(seedRand.nextUInt64());
     logger.write("nnRandSeed" + idxsStr + " = " + nnRandSeed);
 
-#ifndef USE_EIGEN_BACKEND
-    cfg.markAllKeysUsedWithPrefix("numEigenThreadsPerModel");
-    int numNNServerThreadsPerModel =
-      cfg.contains("numNNServerThreadsPerModel") ? cfg.getInt("numNNServerThreadsPerModel",1,1024) : 1;
-#else
-    cfg.markAllKeysUsedWithPrefix("numNNServerThreadsPerModel");
-    int numNNServerThreadsPerModel =
-      cfg.contains("numEigenThreadsPerModel") ? cfg.getInt("numEigenThreadsPerModel",1,1024) :
-      computeDefaultEigenBackendThreads(expectedConcurrentEvals,logger);
-#endif
-
+    int numNNServerThreadsPerModel = 0;
     vector<int> gpuIdxByServerThread;
-    for(int j = 0; j<numNNServerThreadsPerModel; j++) {
-      const string threadStr = "Thread" + Global::intToString(j);
-      const string gpuKey = firstSetKey({
-        modelKey(backendPrefix+"DeviceToUseModel", threadStr), modelKey(backendPrefix+"GpuToUseModel", threadStr),
-        modelKey("deviceToUseModel", threadStr), modelKey("gpuToUseModel", threadStr),
-        modelKey(backendPrefix+"DeviceToUseModel"), modelKey(backendPrefix+"GpuToUseModel"),
-        modelKey("deviceToUseModel"), modelKey("gpuToUseModel"),
-        backendPrefix+"DeviceToUse"+threadStr, backendPrefix+"GpuToUse"+threadStr, "deviceToUse"+threadStr, "gpuToUse"+threadStr,
-        backendPrefix+"DeviceToUse", backendPrefix+"GpuToUse", "deviceToUse", "gpuToUse"
-      });
-      gpuIdxByServerThread.push_back(gpuKey.size() > 0 ? cfg.getInt(gpuKey,0,1023) : -1);
+    if(!isRemoteOnly) {
+#ifndef USE_EIGEN_BACKEND
+      cfg.markAllKeysUsedWithPrefix("numEigenThreadsPerModel");
+      numNNServerThreadsPerModel =
+        cfg.contains("numNNServerThreadsPerModel") ? cfg.getInt("numNNServerThreadsPerModel",1,1024) : 1;
+#else
+      cfg.markAllKeysUsedWithPrefix("numNNServerThreadsPerModel");
+      numNNServerThreadsPerModel =
+        cfg.contains("numEigenThreadsPerModel") ? cfg.getInt("numEigenThreadsPerModel",1,1024) :
+        computeDefaultEigenBackendThreads(expectedConcurrentEvals,logger);
+#endif
+      for(int j = 0; j<numNNServerThreadsPerModel; j++) {
+        const string threadStr = "Thread" + Global::intToString(j);
+        const string gpuKey = firstSetKey({
+          modelKey(backendPrefix+"DeviceToUseModel", threadStr), modelKey(backendPrefix+"GpuToUseModel", threadStr),
+          modelKey("deviceToUseModel", threadStr), modelKey("gpuToUseModel", threadStr),
+          modelKey(backendPrefix+"DeviceToUseModel"), modelKey(backendPrefix+"GpuToUseModel"),
+          modelKey("deviceToUseModel"), modelKey("gpuToUseModel"),
+          backendPrefix+"DeviceToUse"+threadStr, backendPrefix+"GpuToUse"+threadStr, "deviceToUse"+threadStr, "gpuToUse"+threadStr,
+          backendPrefix+"DeviceToUse", backendPrefix+"GpuToUse", "deviceToUse", "gpuToUse"
+        });
+        gpuIdxByServerThread.push_back(gpuKey.size() > 0 ? cfg.getInt(gpuKey,0,1023) : -1);
+      }
     }
 
     string homeDataDirOverride = loadHomeDataDirOverride(cfg);
@@ -355,7 +395,8 @@ Setup::LoadedNNEvaluators Setup::initializeNNEvaluators(
     // Turn what the caller knows (maxBatchSizeRequest) into a batch size the way this backend wants
     // it (NeuralNet::getBatchPolicy), rather than having every call site bake in a formula that is
     // only right for GPU backends.
-    const NeuralNet::BatchPolicy batchPolicy = NeuralNet::getBatchPolicy(cfg);
+    const NeuralNet::BatchPolicy batchPolicy =
+      isRemoteOnly ? NeuralNet::BatchPolicy::Dynamic : NeuralNet::getBatchPolicy(cfg);
 
     int nnMaxBatchSize;
     if(maxBatchSizeRequest.kind == MaxBatchSizeRequest::EXPLICIT_SIZE) {
@@ -429,7 +470,8 @@ Setup::LoadedNNEvaluators Setup::initializeNNEvaluators(
       nnRandSeed,
       (forcedSymmetry >= 0 ? false : nnRandomize),
       defaultSymmetry,
-      cfg
+      cfg,
+      remoteConfig
     );
 
     nnEval->setWarmupForTiming(warmupForTiming);
