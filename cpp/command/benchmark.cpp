@@ -88,6 +88,11 @@ static int computeHalfBatchSize(NeuralNet::BatchPolicy backendPolicy, int numThr
   return (numThreads+1)/2;
 }
 
+static int computeThreadsPerDevice(const NNEvaluator* nnEval) {
+  const int numDevices = std::max(1, nnEval->getNumGpus());
+  return std::max(1, (nnEval->getNumServerThreads() + numDevices - 1) / numDevices);
+}
+
 static int computeDesiredBatchSize(
   BatchSizeScheme scheme,
   int fixedBatchSize,
@@ -104,7 +109,7 @@ static int computeDesiredBatchSize(
   // prepareNNEvalForNumThreads), so that low thread counts are not measured paying for
   // full-size padded batches that a normal run would never allocate.
   if(backendPolicy == NeuralNet::BatchPolicy::FixedShape)
-    return Setup::computeFixedShapeMaxBatchSize(numThreads, nnEval->getNumGpus());
+    return Setup::computeFixedShapeMaxBatchSize(numThreads, nnEval->getNumGpus(), computeThreadsPerDevice(nnEval));
   // Dynamic and CpuLocal backends just run with the allocated max as a cap and actual batch
   // sizes float below it, so there is nothing to vary per thread count.
   return nnEval->getMaxBatchSize();
@@ -149,12 +154,13 @@ static void printBatchSizeAdvice(
     return;
   }
 
-  // -half-batch-size coincides with the fixed-shape default when there is one device (the floor
-  // is shared), so treat it as the default rather than as an override.
+  // -half-batch-size coincides with the fixed-shape default when there is one device and one
+  // server thread per device (the floor is shared), so treat it as the default rather than as
+  // an override.
   const bool matchesBackendDefault =
     usesBackendDefaultSizing(scheme) ||
     (scheme == BatchSizeScheme::HALF_THREADS && backendPolicy == NeuralNet::BatchPolicy::FixedShape &&
-     computeHalfBatchSize(backendPolicy, exampleNumThreads) == Setup::computeFixedShapeMaxBatchSize(exampleNumThreads, nnEval->getNumGpus()));
+     computeHalfBatchSize(backendPolicy, exampleNumThreads) == Setup::computeFixedShapeMaxBatchSize(exampleNumThreads, nnEval->getNumGpus(), computeThreadsPerDevice(nnEval)));
 
   if(!matchesBackendDefault) {
     if(scheme == BatchSizeScheme::EXACT)
@@ -172,9 +178,13 @@ static void printBatchSizeAdvice(
   else if(configHasBatchSize) {
     cout << "WARNING: Your config hardcodes nnMaxBatchSize = " << configBatchSizeStr
          << ", but this benchmark used the batch size this backend derives from the number of threads." << endl;
-    if(backendPolicy == NeuralNet::BatchPolicy::FixedShape)
-      cout << "To make normal runs match what was measured, delete nnMaxBatchSize from your config (recommended), or set it to half the numSearchThreads each device serves, rounding up (e.g. "
-           << Setup::computeFixedShapeMaxBatchSize(exampleNumThreads, nnEval->getNumGpus()) << " if you use " << exampleNumThreads << " threads)." << endl;
+    if(backendPolicy == NeuralNet::BatchPolicy::FixedShape) {
+      const int tpd = computeThreadsPerDevice(nnEval);
+      cout << "To make normal runs match what was measured, delete nnMaxBatchSize from your config (recommended), or set it to "
+           << (tpd <= 1 ? string("half") : ("1/" + Global::intToString(tpd + 1) + " of"))
+           << " the numSearchThreads each device serves, rounding up (e.g. "
+           << Setup::computeFixedShapeMaxBatchSize(exampleNumThreads, nnEval->getNumGpus(), tpd) << " if you use " << exampleNumThreads << " threads)." << endl;
+    }
     else
       cout << "To make normal runs match what was measured, delete nnMaxBatchSize from your config (recommended), or set it to at least the numSearchThreads you choose." << endl;
     printMetalPadBatchNote(cfg, backendPolicy);

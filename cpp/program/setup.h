@@ -65,10 +65,11 @@ namespace Setup {
     static MaxBatchSizeRequest explicitSize(int size) { return {EXPLICIT_SIZE,size}; }
   };
 
-  // The default nnMaxBatchSize for backends whose BatchPolicy is FixedShape: half of the evals one
-  // device sees at a time, rounded up, so that two batches can be in flight per device. Exposed so
-  // that the benchmark can compute the same per-thread-count batch sizes this policy would pick.
-  int computeFixedShapeMaxBatchSize(int expectedConcurrentEvals, int numDevices);
+  // The default nnMaxBatchSize for backends whose BatchPolicy is FixedShape: per-device evals
+  // divided by (threadsPerDevice + 1), rounded up, so each server thread on a device can keep
+  // a full batch in flight while one extra batch queues on the host. Exposed so that the
+  // benchmark can compute the same per-thread-count batch sizes this policy would pick.
+  int computeFixedShapeMaxBatchSize(int expectedConcurrentEvals, int numDevices, int threadsPerDevice = 1);
 
   NNEvaluator* initializeNNEvaluator(
     const std::string& nnModelNames,
