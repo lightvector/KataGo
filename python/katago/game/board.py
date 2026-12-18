@@ -354,6 +354,86 @@ class Board:
         self.simple_ko_point = None
 
 
+    #SGF setup (AB/AW/AE) must be applied with one of the two methods below, never with a sequence of set_stone
+    #calls. Setup is simultaneous and does not capture, but set_stone captures as each stone goes down, so a node
+    #whose stones are added in an unlucky order can wrongly capture a group. These mirror Board::setStonesFailIfNoLibs
+    #and Board::setStonesTolerant in cpp/game/board.cpp, which KataGo's SGF reader (cpp/dataio/sgf.cpp) uses.
+    #katago/game/sgfsetup.py turns an SGF node into the placements list in the same order as the C++ reader.
+
+    def set_stones_fail_if_no_libs(self,placements):
+        """Applies placements, a list of (loc, color) with color EMPTY, BLACK or WHITE, all at once. Returns False
+        and leaves the board unchanged if a location repeats or if any group would be left without liberties."""
+        locs = [loc for loc, _ in placements]
+        if len(set(locs)) != len(locs):
+            return False
+        colors = np.copy(self.board)
+        for loc, color in placements:
+            if color not in (Board.EMPTY, Board.BLACK, Board.WHITE) or not self.is_on_board(loc):
+                return False
+            colors[loc] = color
+        if self._zero_liberty_stones(colors):
+            return False
+        self._rebuild_from_colors(colors)
+        return True
+
+    def set_stones_tolerant(self,placements):
+        """Overlays placements, a list of (loc, color), in order (a later entry for the same location wins), then
+        removes every stone of every group left without liberties, all at once (so two touching opposing groups that
+        both have none are both removed). Off-board locations are ignored. Returns the number of stones removed."""
+        colors = np.copy(self.board)
+        for loc, color in placements:
+            if color in (Board.EMPTY, Board.BLACK, Board.WHITE) and self.is_on_board(loc):
+                colors[loc] = color
+        dead = self._zero_liberty_stones(colors)
+        for loc in dead:
+            colors[loc] = Board.EMPTY
+        self._rebuild_from_colors(colors)
+        return len(dead)
+
+    def _zero_liberty_stones(self,colors):
+        dead = []
+        seen = set()
+        for y in range(self.y_size):
+            for x in range(self.x_size):
+                start = self.loc(x,y)
+                if colors[start] not in (Board.BLACK, Board.WHITE) or start in seen:
+                    continue
+                stack = [start]
+                chain = [start]
+                seen.add(start)
+                has_liberty = False
+                while stack:
+                    loc = stack.pop()
+                    for dloc in self.adj:
+                        adj = loc + dloc
+                        if colors[adj] == Board.EMPTY:
+                            has_liberty = True
+                        elif colors[adj] == colors[start] and adj not in seen:
+                            seen.add(adj)
+                            stack.append(adj)
+                            chain.append(adj)
+                if not has_liberty:
+                    dead.extend(chain)
+        return dead
+
+    def _rebuild_from_colors(self,colors):
+        #colors must have no zero-liberty group, so adding the stones one at a time to an empty board never captures.
+        fresh = Board((self.x_size,self.y_size))
+        for y in range(self.y_size):
+            for x in range(self.x_size):
+                loc = self.loc(x,y)
+                if colors[loc] in (Board.BLACK, Board.WHITE):
+                    fresh.add_unsafe(colors[loc],loc)
+        assert np.array_equal(fresh.board,colors)
+        self.board = fresh.board
+        self.group_head = fresh.group_head
+        self.group_stone_count = fresh.group_stone_count
+        self.group_liberty_count = fresh.group_liberty_count
+        self.group_next = fresh.group_next
+        self.group_prev = fresh.group_prev
+        self.zobrist = fresh.zobrist
+        self.simple_ko_point = None
+
     #Play a stone at the given location, with non-superko legality checking and updating the pla and simple ko point
     #Single stone suicide is disallowed but suicide is allowed, to support rule sets and sgfs that have suicide
     def play(self,pla,loc):

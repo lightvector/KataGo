@@ -1937,6 +1937,42 @@ xo.o.
   }
 
   {
+    //Unique position sampling: a node that changes nothing still gets a sample (normally dropped as a duplicate),
+    //and a position seen only in %NOSAMPLE% nodes does not count as seen for later nodes.
+    auto sampledComments = [](const string& sgfStr, bool hashComments) {
+      std::unique_ptr<Sgf> sgf = Sgf::parse(sgfStr);
+      std::set<Hash128> uniqueHashes;
+      vector<string> comments;
+      sgf->iterAllUniquePositions(
+        uniqueHashes, hashComments, false, false, false, NULL,
+        [&comments](Sgf::PositionSample&, const BoardHistory&, const string& c) { comments.push_back(c); }
+      );
+      return comments;
+    };
+    //Setup marked %NOSAMPLE%, then a node that only repeats PL[B] with a marker: the marked node is sampled.
+    string pastNoSample = "(;GM[1]FF[4]SZ[9]AB[cc]C[%NOSAMPLE%];C[%SAMPLELIGHT%]PL[B])";
+    testAssert((sampledComments(pastNoSample,false) == vector<string>{"%NOSAMPLE%","%SAMPLELIGHT%"}));
+    testAssert((sampledComments(pastNoSample,true) == vector<string>{"%NOSAMPLE%","%SAMPLELIGHT%"}));
+    //Without %NOSAMPLE%, the node that changes nothing duplicates the setup's sample unless comments are hashed.
+    string plainSetup = "(;GM[1]FF[4]SZ[9]AB[cc];C[%SAMPLE%]PL[B])";
+    testAssert((sampledComments(plainSetup,false) == vector<string>{""}));
+    testAssert((sampledComments(plainSetup,true) == vector<string>{"","%SAMPLE%"}));
+    //The same position reached in two branches, first in a %NOSAMPLE% node: the second branch is still sampled.
+    string twoBranches = "(;GM[1]FF[4]SZ[9](;B[cc]C[%NOSAMPLE%])(;B[cc]))";
+    testAssert((sampledComments(twoBranches,false) == vector<string>{"","%NOSAMPLE%",""}));
+    //A node that changes nothing and has neither PL nor a %MARKER% (here a result comment after a resignation) is
+    //not sampled, even with comments hashed.
+    string trailingComment = "(;GM[1]FF[4]SZ[9];B[cc]C[0.6 v=100];C[0.6 v=100 result=B+R])";
+    testAssert((sampledComments(trailingComment,true) == vector<string>{"","0.6 v=100"}));
+    string markerOnly = "(;GM[1]FF[4]SZ[9];B[cc]C[0.6 v=100];C[50% chance %SAMPLE%])";
+    testAssert((sampledComments(markerOnly,true) == vector<string>{"","0.6 v=100","50% chance %SAMPLE%"}));
+    //A %NOSAMPLE% position is itself still delivered only once.
+    string noSampleTwice = "(;GM[1]FF[4]SZ[9](;B[cc]C[%NOSAMPLE%])(;B[cc]C[%NOSAMPLE%]))";
+    testAssert((sampledComments(noSampleTwice,false) == vector<string>{"","%NOSAMPLE%"}));
+    cout << "Sgf unique sampling of unchanged nodes and %NOSAMPLE% positions tests passed" << endl;
+  }
+
+  {
     //Komi outside the range accepted elsewhere is a parse error rather than undefined behavior.
     auto komiFails = [](const string& km) {
       std::unique_ptr<CompactSgf> sgf = CompactSgf::parse("(;FF[4]GM[1]SZ[9]KM[" + km + "])");

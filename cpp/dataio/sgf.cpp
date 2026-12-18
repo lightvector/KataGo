@@ -228,6 +228,20 @@ void SgfNode::accumPlacements(vector<Move>& moves, int xSize, int ySize) const {
 
 //SGF has no notation for a pass for ko in the cleanup phases, so KataGo writes one as a pass, marks the ko location
 //with a single triangle (TR), and puts "Pass for ko" in the comment. Returns the marked location if the node has both.
+//Whether a comment contains a marker such as %SAMPLE% or %HINT%: a run of uppercase letters between two '%'.
+static bool hasPercentMarker(const string& comments) {
+  size_t start = comments.find('%');
+  while(start != string::npos) {
+    size_t end = start + 1;
+    while(end < comments.size() && comments[end] >= 'A' && comments[end] <= 'Z')
+      end++;
+    if(end > start + 1 && end < comments.size() && comments[end] == '%')
+      return true;
+    start = comments.find('%', end);
+  }
+  return false;
+}
+
 static bool tryGetPassForKoLoc(const std::map<string,vector<string>>* props, int xSize, int ySize, Loc& loc) {
   if(props == nullptr || !contains(*props,"TR") || !contains(*props,"C"))
     return false;
@@ -981,6 +995,15 @@ void Sgf::iterAllPositionsHelper(
       }
       samplePositionHelper(board,hist,nextPla,sampleBuf,uniqueHashes,requireUnique,hashComments,hashParent,flipIfPassOrWFirst,allowGameOver,comments,f);
     }
+    //A node that changes nothing but has a PL (naming the side already to move) or a %MARKER% in its comment is
+    //sampled too, so that the marker is seen. Usually this is a duplicate of the previous sample and gets dropped,
+    //but not if that sample was %NOSAMPLE% or if hashComments makes this node's comment count. Plain comments, such
+    //as the result comment on the last node of a resigned game, do not count. Only when requiring uniqueness:
+    //otherwise it would simply repeat the previous sample.
+    else if(requireUnique && !(isRoot && i == 0) && nodes[i]->move.pla == C_EMPTY &&
+            (nodes[i]->hasProperty("PL") || hasPercentMarker(comments))) {
+      samplePositionHelper(board,hist,nextPla,sampleBuf,uniqueHashes,requireUnique,hashComments,hashParent,flipIfPassOrWFirst,allowGameOver,comments,f);
+    }
 
     //Handle actual moves
     buf.clear();
@@ -1161,6 +1184,11 @@ void Sgf::samplePositionHelper(
     Hash128 mixed = Hash128(Hash::murmurMix(parentHash.hash1),Hash::splitMix64(parentHash.hash0));
     situationHash ^= mixed;
   }
+
+  //Track %NOSAMPLE% positions apart from the rest: each is still delivered only once, but does not count as an
+  //occurrence of its position for a later node that is not %NOSAMPLE%.
+  if(comments.find("%NOSAMPLE%") != string::npos)
+    situationHash.hash1 ^= 0x5bd1e9955bd1e995ULL;
 
   if(requireUnique && contains(uniqueHashes,situationHash))
     return;
