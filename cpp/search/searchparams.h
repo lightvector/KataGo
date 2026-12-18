@@ -132,6 +132,8 @@ struct SearchParams {
   int32_t subtreeValueBiasTableNumShards; //Number of shards for subtreeValueBiasFactor for initial hash lookup and mutexing
   double subtreeValueBiasFreeProp; //When a node is no longer part of the relevant search tree, only decay this proportion of the weight.
   double subtreeValueBiasWeightExponent; //When computing empiricial bias, weight subtree results by childvisits to this power.
+  double subtreeValueBiasPriorWeight; //Weight of zero bias when estimating a value correction.
+  double subtreePolicyBiasFactor; //Transfer local reply preferences between matching subtrees.
 
   bool useEvalCache;
   int64_t evalCacheMinVisits;
