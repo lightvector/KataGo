@@ -322,7 +322,7 @@ def main():
     ap.add_argument("--config", default="walls.cfg")
     ap.add_argument("--out", default="wall_games")
     ap.add_argument("--games", type=int, default=10, help="每組牆（每個貼目）下幾盤")
-    ap.add_argument("--sets", default="", help="用逗號分開的牆名稱；不給就跑 config 裡全部的 wallSet_")
+    ap.add_argument("--sets", default="", help="用逗號分開的牆名稱；不給就跑 config 裡全部的 wallSet_；none 表示空白棋盤（無牆）")
     ap.add_argument("--boardsize", type=int, default=19)
     ap.add_argument("--komi", type=float, default=7.5)
     ap.add_argument("--komis", default="",
@@ -348,7 +348,7 @@ def main():
         names = [s.strip() for s in args.sets.split(",") if s.strip()] if args.sets else all_names
         komis = [float(k) for k in args.komis.split(",") if k.strip()] if args.komis else [args.komi]
         plan = [(n, k, args.games) for n in names for k in komis]
-    bad = sorted({n for n, _, _ in plan if n not in set(all_names)})
+    bad = sorted({n for n, _, _ in plan if n != "none" and n not in set(all_names)})  # none = 空白棋盤（無牆）
     if bad:
         sys.exit("config 裡找不到這些牆：%s" % ", ".join(bad))
     print("要跑 %d 組 (牆, 貼目)，共 %d 盤" % (len(plan), sum(g for _, _, g in plan)), flush=True)
