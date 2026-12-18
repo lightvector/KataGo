@@ -678,6 +678,7 @@ void SymmetryHelpers::markDuplicateMoveLocs(
   const BoardHistory& hist,
   const std::vector<int>* onlySymmetries,
   const std::vector<int>& avoidMoves,
+  const std::vector<int>& oppAvoidMoves,
   bool* isSymDupLoc,
   std::vector<int>& validSymmetries
 ) {
@@ -708,6 +709,14 @@ void SymmetryHelpers::markDuplicateMoveLocs(
       for(int x = 0; x < board.x_size; x++) {
         Loc loc = Location::getLoc(x, y, board.x_size);
         Loc symLoc = getSymLoc(x, y, board,symmetry);
+        //Compare the number of future turns for which each move is banned. The opponent plays
+        //at odd depths starting at 1, the root player at even depths starting at 2.
+        //Depth 0 is handled below when choosing representatives.
+        if((!oppAvoidMoves.empty() && oppAvoidMoves[loc] / 2 != oppAvoidMoves[symLoc] / 2) ||
+           (!avoidMoves.empty() && (avoidMoves[loc] - 1) / 2 != (avoidMoves[symLoc] - 1) / 2)) {
+          isBoardSym = false;
+          break;
+        }
         bool isStoneSym = (board.colors[loc] == board.colors[symLoc]);
         bool isKoRecapBlockedSym = hist.encorePhase > 0 ? hist.koRecapBlocked[loc] == hist.koRecapBlocked[symLoc] : true;
         bool isSecondEncoreStartColorsSym = hist.encorePhase == 2 ? hist.scoringState.secondEncoreStartColors[loc] == hist.scoringState.secondEncoreStartColors[symLoc] : true;
