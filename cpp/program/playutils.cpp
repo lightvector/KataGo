@@ -1067,6 +1067,14 @@ void PlayUtils::printGenmoveLog(
   out << "NN rows: " << nnEval->numRowsProcessed() << endl;
   out << "NN batches: " << nnEval->numBatchesProcessed() << endl;
   out << "NN avg batch size: " << nnEval->averageProcessedBatchSize() << endl;
+  if(search->searchParams.subtreePolicyBiasFactor > 0) {
+    int64_t reads = search->policyBiasNumReads.load(std::memory_order_relaxed);
+    out << "Policy bias reads: " << reads
+        << " writes: " << search->policyBiasNumWrites.load(std::memory_order_relaxed)
+        << " avg shift: " << (reads > 0 ? search->policyBiasShiftMicros.load(std::memory_order_relaxed) * 1e-6 / reads : 0.0)
+        << " avg inflate: " << (reads > 0 ? search->policyBiasInflateMicros.load(std::memory_order_relaxed) * 1e-6 / reads : 0.0)
+        << endl;
+  }
   if(search->searchParams.playoutDoublingAdvantage != 0)
     out << "PlayoutDoublingAdvantage: " << (
       search->getRootPla() == getOpp(search->getPlayoutDoublingAdvantagePla()) ?

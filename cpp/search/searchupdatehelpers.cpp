@@ -32,7 +32,7 @@ void Search::addLeafValue(
     //This is the amount of the direct evaluation of this node that we are going to bias towards the table entry
     const double biasFactor = searchParams.subtreeValueBiasFactor;
     if(newEntryWeightSum > 0.001)
-      utility += biasFactor * newEntryDeltaUtilitySum / newEntryWeightSum;
+      utility += biasFactor * newEntryDeltaUtilitySum / (newEntryWeightSum + searchParams.subtreeValueBiasPriorWeight);
   }
 
   utility += getPatternBonus(node.patternBonusHash,getOpp(node.nextPla));
@@ -317,12 +317,15 @@ void Search::recomputeNodeStats(SearchNode& node, SearchThread& thread, int numV
       //This is the amount of the direct evaluation of this node that we are going to bias towards the table entry
       const double biasFactor = searchParams.subtreeValueBiasFactor;
       if(newEntryWeightSum > 0.001)
-        utility += biasFactor * newEntryDeltaUtilitySum / newEntryWeightSum;
+        utility += biasFactor * newEntryDeltaUtilitySum / (newEntryWeightSum + searchParams.subtreeValueBiasPriorWeight);
       //This is the amount by which we need to scale desiredSelfWeight such that if the table entry were actually equal to
       //the current difference between the direct eval and the children, we would perform a no-op... unless a noop is actually impossible
       //Then we just take what we can get.
       //desiredSelfWeight *= weightSum / (1.0-biasFactor) / std::max(0.001, (weightSum + desiredSelfWeight - desiredSelfWeight / (1.0-biasFactor)));
     }
+
+    if(searchParams.subtreePolicyBiasFactor > 0 && node.policyBias)
+      node.policyBias->update(*this, nnOutput->getPolicyProbsMaybeNoised(), statsBuf, numGoodChildren);
 
     double weight = computeWeightFromNNOutput(nnOutput);
     winLossValueSum += (winProb - lossProb) * weight;
