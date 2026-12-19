@@ -464,6 +464,11 @@ enum class SharedWeightsKind : int {
   QKV_COMBINED_OUT_MAJOR = 9,
   // Out-major linear1 and gate weights interleaved by row, for RocmGemmOp::SWIGLU.
   FFN_SWIGLU_OUT_MAJOR = 10,
+  // Rotated and quantized INT8 weights (see cudaint8.h): the combined q|k|v projection, linear1
+  // then gate, and linear2.
+  INT8_QKV_COMBINED = 11,
+  INT8_FFN_UPGATE = 12,
+  INT8_FFN_DOWN = 13,
 };
 
 //Upload a weight buffer to the device, taking ownership of the allocation even if the upload
@@ -537,6 +542,25 @@ static SharedDeviceBuf mallocAndCopyToDeviceMaybeShared(
   return out;
 }
 
+#if defined(KATAGO_GPU_CUDA) && defined(USE_CUTLASS_FUSED_FFN)
+//Rotate, quantize and upload out-major weights [N][K] for the INT8 GEMMs, see CudaInt8::packWeightsHost.
+static SharedDeviceBuf uploadInt8WeightsMaybeShared(
+  const string& name, const vector<float>& wOutMajor, int N, int K,
+  const void* shareKey, SharedWeightsKind kind, bool shareEnabled
+) {
+  testAssert(wOutMajor.size() == (size_t)N * K);
+  return mallocAndCopyToDeviceMaybeShared(
+    name,
+    [&](void*& b) {
+      vector<uint8_t> packed(CudaInt8::packedWeightBytes(N, K));
+      CudaInt8::packWeightsHost(wOutMajor.data(), N, K, packed.data());
+      CUDA_ERR(name.c_str(), cudaMalloc(&b, packed.size()));
+      CUDA_ERR(name.c_str(), cudaMemcpy(b, packed.data(), packed.size(), cudaMemcpyHostToDevice));
+    },
+    shareKey, kind, true, shareEnabled);
+}
+#endif
+
 #ifdef KATAGO_GPU_CUDA
 struct CudaHandles {
   // All kernels, library calls, and inference-time transfers for this handle are issued on this
@@ -584,6 +608,13 @@ struct CudaHandles {
   bool fusedFFNEnabled;
   bool loggedUsingFusedFFN;
   bool loggedFusedFFNRejected;
+  // INT8 QKV and FFN projections (cudaUseInt8, see cudaint8.h). Requires a build with
+  // USE_CUTLASS_FUSED_FFN, FP16, and sm_80+. Must be set before Model construction: the transformer
+  // blocks commit to INT8 or FP16 weights based on it. Takes precedence over the fused FFN.
+  bool int8Enabled;
+  bool loggedUsingInt8QKV;
+  bool loggedUsingInt8FFN;
+  bool loggedInt8Rejected;
   bool loggedMmaAttentionRejectedShape;
   // Set once the first successful mma attention launch has been logged.
   bool loggedUsingMmaAttention;
@@ -616,6 +647,10 @@ struct CudaHandles {
       fusedFFNEnabled(false),
       loggedUsingFusedFFN(false),
       loggedFusedFFNRejected(false),
+      int8Enabled(false),
+      loggedUsingInt8QKV(false),
+      loggedUsingInt8FFN(false),
+      loggedInt8Rejected(false),
       loggedMmaAttentionRejectedShape(false),
       loggedUsingMmaAttention(false),
       loggedUsingGraphSDPA(false),
@@ -1235,6 +1270,9 @@ struct ScratchBuffers {
   }
   size_t getBufSizeXYFloat(int channels) const {
     return channels * batchXYFloatBytes;
+  }
+  size_t getBufSizeXYInt8(int channels) const {
+    return channels * (batchXYFloatBytes / sizeof(float));
   }
   size_t getBufSizeFloat(int channels) const {
     return channels * batchFloatBytes;
@@ -3151,6 +3189,13 @@ struct TransformerAttentionBlock {
   // instead of the strided-batched slices.
   const bool useCombinedQKV;
   SharedDeviceBuf qkvPackedWeights;
+#if defined(KATAGO_GPU_CUDA) && defined(USE_CUTLASS_FUSED_FFN)
+  // CUDA with cudaUseInt8 and the combined layout: the combined projection runs as an INT8 GEMM
+  // on qkvInt8Weights (out-major), fused with preLN into one quantize kernel, and
+  // qkvPackedWeights is not uploaded.
+  bool usingInt8QKV = false;
+  SharedDeviceBuf qkvInt8Weights;
+#endif
   // ROCm only, with useCombinedQKV and the fused GEMM kernels enabled: the combined weights
   // out-major ([q|k|v][inC]) for the fused GEMM kernels, see rocmTokenGemmFusedOrHipblas.
   SharedDeviceBuf qkvCombinedOutMajorWeights;
@@ -3346,10 +3391,39 @@ struct TransformerAttentionBlock {
           for(size_t o = 0; o < combinedN; o++)
             packed[(size_t)i * combinedN + o] *= desc->preLN.weight[i];
       }
-      qkvPackedWeights = mallocAndCopyToDeviceMaybeShared(
-        name + ":qkvCombined",
-        [&](void*& b){ CudaUtils::mallocAndCopyToDevice(name + ":qkvCombined", packed, b, useFP16); },
-        desc, SharedWeightsKind::QKV_COMBINED, useFP16, cudaHandles->shareModelWeights);
+#if defined(KATAGO_GPU_CUDA) && defined(USE_CUTLASS_FUSED_FFN)
+      if(cudaHandles->int8Enabled) {
+        usingInt8QKV = CudaInt8::supportsShape((int)combinedN, inChannels);
+        if(!usingInt8QKV && !cudaHandles->loggedInt8Rejected) {
+          cudaHandles->loggedInt8Rejected = true;
+          if(cudaHandles->logger != NULL)
+            cudaHandles->logger->write(
+              "Cuda backend: INT8 does not support this attention shape (channels " + Global::intToString(inChannels) +
+              " -> " + Global::intToString((int)combinedN) + "), using FP16 for it");
+        }
+      }
+      if(usingInt8QKV) {
+        if(!cudaHandles->loggedUsingInt8QKV) {
+          cudaHandles->loggedUsingInt8QKV = true;
+          if(cudaHandles->logger != NULL)
+            cudaHandles->logger->write("Cuda backend: using INT8 for attention QKV projections");
+        }
+        vector<float> outMajor(combinedN * (size_t)inChannels);
+        for(size_t o = 0; o < combinedN; o++)
+          for(int i = 0; i < inChannels; i++)
+            outMajor[o * inChannels + i] = packed[(size_t)i * combinedN + o];
+        qkvInt8Weights = uploadInt8WeightsMaybeShared(
+          name + ":qkvInt8", outMajor, (int)combinedN, inChannels,
+          desc, SharedWeightsKind::INT8_QKV_COMBINED, cudaHandles->shareModelWeights);
+      }
+      else
+#endif
+      {
+        qkvPackedWeights = mallocAndCopyToDeviceMaybeShared(
+          name + ":qkvCombined",
+          [&](void*& b){ CudaUtils::mallocAndCopyToDevice(name + ":qkvCombined", packed, b, useFP16); },
+          desc, SharedWeightsKind::QKV_COMBINED, useFP16, cudaHandles->shareModelWeights);
+      }
 #ifdef KATAGO_GPU_HIP
       if(cudaHandles->fusedGemmEnabled)
         qkvCombinedOutMajorWeights = mallocAndCopyToDeviceMaybeShared(
@@ -3466,10 +3540,16 @@ struct TransformerAttentionBlock {
     const bool preLNInQKVGemm = false;
     (void)trunkRowSumSq;
 #endif
+#if defined(KATAGO_GPU_CUDA) && defined(USE_CUTLASS_FUSED_FFN)
+    // INT8: preLN runs fused into the quantization of the QKV GEMM's input instead, see below.
+    const bool preLNInInt8Quantize = usingInt8QKV;
+#else
+    const bool preLNInInt8Quantize = false;
+#endif
     auto runPreLN = [&]() {
       preLN.apply(cudaHandles, batchSize, seqLen, trunkBuf, trunkScratchBuf, maskBuf, pendingDeltaIn);
     };
-    if(!preLNInQKVGemm)
+    if(!preLNInQKVGemm && !preLNInInt8Quantize)
       runPreLN();
     if(pendingTrunkDelta != NULL)
       *pendingTrunkDelta = NULL;
@@ -3610,6 +3690,22 @@ struct TransformerAttentionBlock {
         runBlas();
       }
 #else
+#ifdef USE_CUTLASS_FUSED_FFN
+      if(usingInt8QKV) {
+        SizedBuf<void*> actInt8Buf(scratch->allocator, scratch->getBufSizeXYInt8(inChannels));
+        SizedBuf<void*> rowScaleBuf(scratch->allocator, scratch->getBufSizeXYFloat(1));
+        CudaInt8::rmsNormToInt8(
+          (half*)trunkBuf, (const half*)pendingDeltaIn, (const half*)preLN.weightBuf.buf, (const half*)maskBuf,
+          (int8_t*)actInt8Buf.buf, (float*)rowScaleBuf.buf,
+          matBatchSize, inChannels, preLN.epsilon, cudaHandles->stream);
+        CUDA_ERR(name.c_str(), cudaPeekAtLastError());
+        CudaInt8::runGemm(
+          (const int8_t*)actInt8Buf.buf, (const float*)rowScaleBuf.buf, qkvInt8Weights.buf,
+          nullptr, (half*)qkvBuf.buf, matBatchSize, combinedN, inChannels, cudaHandles->stream);
+        CUDA_ERR(name.c_str(), cudaPeekAtLastError());
+      }
+      else
+#endif
       runBlas();
 #endif
     }
@@ -4050,7 +4146,8 @@ struct TransformerFFNBlock {
   const bool usingNHWC;
 
   const TransformerRMSNormLayer preLN;
-  const MatMulLayer linear2;
+  // Null when the block runs in INT8 (usingInt8FFN).
+  std::unique_ptr<MatMulLayer> linear2;
 
   // linear1 and the gate share the same shape and input, so their weights are packed
   // contiguously: in-major for the unfused strided-batched GEMM path, or out-major
@@ -4061,6 +4158,12 @@ struct TransformerFFNBlock {
   SharedDeviceBuf ffnPackedWeights;
 #if defined(KATAGO_GPU_CUDA) && defined(USE_CUTLASS_FUSED_FFN)
   bool usingFusedFFN = false;
+  // CUDA with cudaUseInt8: linear1 and gate run as one INT8 GEMM on ffnInt8UpGateWeights
+  // (out-major, linear1's rows then the gate's) and linear2 as an INT8 GEMM on ffnInt8DownWeights
+  // (out-major), see applyInt8. No FP16 weights are uploaded then.
+  bool usingInt8FFN = false;
+  SharedDeviceBuf ffnInt8UpGateWeights;
+  SharedDeviceBuf ffnInt8DownWeights;
 #endif
   // ROCm only: additionally, when the fused GEMM kernels are enabled for FP16, the out-major linear1
   // and gate weights interleaved by row for RocmGemmOp::SWIGLU, whose GEMM computes the SwiGLU
@@ -4112,8 +4215,7 @@ struct TransformerFFNBlock {
     nnYLen(nnY),
     usingFP16(useFP16),
     usingNHWC(useNHWC),
-    preLN(cudaHandles, &desc->preLN, useFP16, foldsPreLNGain(cudaHandles, desc, useFP16)),
-    linear2(cudaHandles, &desc->linear2, useFP16, true)
+    preLN(cudaHandles, &desc->preLN, useFP16, foldsPreLNGain(cudaHandles, desc, useFP16))
   {
     if(!useSwiGLU) {
       throw StringError("Non-SwiGLU transformer FFN is not yet supported in " KATAGO_GPU_BACKEND_NAME " backend");
@@ -4125,6 +4227,48 @@ struct TransformerFFNBlock {
     testAssert(desc->linearGate.outChannels == desc->linear1.outChannels);
     testAssert(desc->linear1.inChannels == numChannels);
     testAssert(desc->linear1.outChannels == ffnChannels);
+#if defined(KATAGO_GPU_CUDA) && defined(USE_CUTLASS_FUSED_FFN)
+    if(cudaHandles->int8Enabled) {
+      usingInt8FFN =
+        CudaInt8::supportsShape(2 * ffnChannels, numChannels) && CudaInt8::supportsShape(numChannels, ffnChannels);
+      if(!usingInt8FFN && !cudaHandles->loggedInt8Rejected) {
+        cudaHandles->loggedInt8Rejected = true;
+        if(cudaHandles->logger != NULL)
+          cudaHandles->logger->write(
+            "Cuda backend: INT8 does not support this FFN shape (channels " + Global::intToString(numChannels) +
+            " -> " + Global::intToString(ffnChannels) + "), using FP16 for it");
+      }
+    }
+    if(usingInt8FFN) {
+      if(!cudaHandles->loggedUsingInt8FFN) {
+        cudaHandles->loggedUsingInt8FFN = true;
+        if(cudaHandles->logger != NULL)
+          cudaHandles->logger->write("Cuda backend: using INT8 for transformer FFN projections");
+      }
+      // Desc weights are in-major ([inC][outC] flat), so transpose each to out-major.
+      vector<float> upGate((size_t)2 * ffnChannels * numChannels);
+      for(int o = 0; o < ffnChannels; o++) {
+        for(int i = 0; i < numChannels; i++) {
+          upGate[(size_t)o * numChannels + i] = desc->linear1.weights[(size_t)i * ffnChannels + o];
+          upGate[(size_t)(ffnChannels + o) * numChannels + i] = desc->linearGate.weights[(size_t)i * ffnChannels + o];
+        }
+      }
+      ffnInt8UpGateWeights = uploadInt8WeightsMaybeShared(
+        name + ":ffnInt8UpGate", upGate, 2 * ffnChannels, numChannels,
+        desc, SharedWeightsKind::INT8_FFN_UPGATE, cudaHandles->shareModelWeights);
+      testAssert(desc->linear2.inChannels == ffnChannels);
+      testAssert(desc->linear2.outChannels == numChannels);
+      vector<float> down((size_t)numChannels * ffnChannels);
+      for(int o = 0; o < numChannels; o++)
+        for(int i = 0; i < ffnChannels; i++)
+          down[(size_t)o * ffnChannels + i] = desc->linear2.weights[(size_t)i * numChannels + o];
+      ffnInt8DownWeights = uploadInt8WeightsMaybeShared(
+        name + ":ffnInt8Down", down, numChannels, ffnChannels,
+        desc, SharedWeightsKind::INT8_FFN_DOWN, cudaHandles->shareModelWeights);
+      return;
+    }
+#endif
+    linear2 = std::make_unique<MatMulLayer>(cudaHandles, &desc->linear2, useFP16, true);
 #if defined(KATAGO_GPU_CUDA) && defined(USE_CUTLASS_FUSED_FFN)
     if(cudaHandles->fusedFFNEnabled && useFP16) {
       usingFusedFFN = CudaFusedFFN::supportsShape(ffnChannels, numChannels);
@@ -4208,6 +4352,71 @@ struct TransformerFFNBlock {
     return 0;
   }
 
+#if defined(KATAGO_GPU_CUDA) && defined(USE_CUTLASS_FUSED_FFN)
+  // The INT8 path of apply, same contract: preLN (with any deferred residual add) fused with the
+  // quantization of its output, linear1 and gate as one INT8 GEMM, SwiGLU fused with the
+  // quantization of its output, then linear2 as an INT8 GEMM.
+  void applyInt8(
+    CudaHandles* cudaHandles,
+    ScratchBuffers* scratch,
+    int batchSize,
+    void* trunkBuf,
+    void* trunkScratchBuf,
+    void* maskBuf,
+    const void* pendingDeltaIn,
+    void** pendingTrunkDelta,
+    const BatchNormLayer* outNorm,
+    void* outNormBuf
+  ) const {
+    const int seqLen = nnXLen * nnYLen;
+    const int matBatchSize = batchSize * seqLen;
+    if((size_t)2 * ffnChannels * (size_t)matBatchSize > (size_t)TensorLimits::MAX_ELEMENTS_INT32_INDEXED)
+      throw StringError(KATAGO_GPU_BACKEND_NAME " INT8 FFN element count exceeds the 32-bit limit");
+    if(pendingTrunkDelta != NULL)
+      *pendingTrunkDelta = NULL;
+
+    // Max-batch-sized, see the scratch-sizing note at the attention q/k/v buffers. The INT8 input
+    // of the first GEMM is consumed before the SwiGLU overwrites it with the input of the second.
+    SizedBuf<void*> int8Buf(scratch->allocator, scratch->getBufSizeXYInt8(std::max(numChannels, ffnChannels)));
+    SizedBuf<void*> rowScaleBuf(scratch->allocator, scratch->getBufSizeXYFloat(1));
+    SizedBuf<void*> upGateBuf(scratch->allocator, scratch->getBufSizeXY(2 * ffnChannels));
+    CudaInt8::rmsNormToInt8(
+      (half*)trunkBuf, (const half*)pendingDeltaIn, (const half*)preLN.weightBuf.buf, (const half*)maskBuf,
+      (int8_t*)int8Buf.buf, (float*)rowScaleBuf.buf,
+      matBatchSize, numChannels, preLN.epsilon, cudaHandles->stream);
+    CUDA_ERR(name.c_str(), cudaPeekAtLastError());
+    CudaInt8::runGemm(
+      (const int8_t*)int8Buf.buf, (const float*)rowScaleBuf.buf, ffnInt8UpGateWeights.buf,
+      nullptr, (half*)upGateBuf.buf, matBatchSize, 2 * ffnChannels, numChannels, cudaHandles->stream);
+    CUDA_ERR(name.c_str(), cudaPeekAtLastError());
+    CudaInt8::swiGLUToInt8(
+      (const half*)upGateBuf.buf, (int8_t*)int8Buf.buf, (float*)rowScaleBuf.buf,
+      matBatchSize, ffnChannels, cudaHandles->stream);
+    CUDA_ERR(name.c_str(), cudaPeekAtLastError());
+
+    // As in apply: fuse the residual into the GEMM only when there is no mask.
+    if(maskBuf == NULL) {
+      CudaInt8::runGemm(
+        (const int8_t*)int8Buf.buf, (const float*)rowScaleBuf.buf, ffnInt8DownWeights.buf,
+        (const half*)trunkBuf, (half*)trunkBuf, matBatchSize, numChannels, ffnChannels, cudaHandles->stream);
+      CUDA_ERR(name.c_str(), cudaPeekAtLastError());
+      if(outNorm != NULL)
+        outNorm->apply(cudaHandles,batchSize,trunkBuf,maskBuf,outNormBuf);
+    }
+    else {
+      CudaInt8::runGemm(
+        (const int8_t*)int8Buf.buf, (const float*)rowScaleBuf.buf, ffnInt8DownWeights.buf,
+        nullptr, (half*)trunkScratchBuf, matBatchSize, numChannels, ffnChannels, cudaHandles->stream);
+      CUDA_ERR(name.c_str(), cudaPeekAtLastError());
+      if(pendingTrunkDelta != NULL)
+        *pendingTrunkDelta = trunkScratchBuf;
+      else
+        customCudaMaskedResidualAddNHWC((half*)trunkBuf, (const half*)trunkScratchBuf, (const half*)maskBuf, batchSize, seqLen, numChannels,cudaHandles->stream);
+      CUDA_ERR(name.c_str(), cudaPeekAtLastError());
+    }
+  }
+#endif
+
   // pendingTrunkDelta, trunkRowSumSq: see TransformerAttentionBlock::apply. outNorm (exact boards
   // only, maskBuf null): also applies outNorm to the updated trunk into outNormBuf, fused into the
   // linear2 GEMM where possible (the stack's final norm, see BlockStack::apply).
@@ -4236,6 +4445,12 @@ struct TransformerFFNBlock {
     // GEMM, that GEMM applies it itself from the trunk's row statistics (see foldsPreLNGain and
     // TrunkRowSumSq), unless its hipBLAS candidate runs, which applies preLN first.
     const void* pendingDeltaIn = (pendingTrunkDelta != NULL) ? *pendingTrunkDelta : NULL;
+#if defined(KATAGO_GPU_CUDA) && defined(USE_CUTLASS_FUSED_FFN)
+    if(usingInt8FFN) {
+      applyInt8(cudaHandles, scratch, batchSize, trunkBuf, trunkScratchBuf, maskBuf, pendingDeltaIn, pendingTrunkDelta, outNorm, outNormBuf);
+      return;
+    }
+#endif
 #ifdef KATAGO_GPU_HIP
     const bool preLNInFFNGemm =
       maskBuf == NULL && pendingDeltaIn == NULL && trunkRowSumSq != NULL && usesTrunkRowSumSq(cudaHandles, batchSize);
@@ -4338,8 +4553,8 @@ struct TransformerFFNBlock {
     if(maskBuf == NULL) {
 #if defined(KATAGO_GPU_HIP) && !defined(DEBUG_INTERMEDIATE_VALUES)
       // The stack's final norm in linear2's epilogue; nothing after this block needs row statistics.
-      if(outNorm != NULL && linear2.canApplyAddNormAct() && outNorm->usingFP16 && outNorm->usingNHWC) {
-        linear2.applyAddNormAct(
+      if(outNorm != NULL && linear2->canApplyAddNormAct() && outNorm->usingFP16 && outNorm->usingNHWC) {
+        linear2->applyAddNormAct(
           cudaHandles, batchSize, seqLen, ffnBuf.buf, trunkBuf, NULL,
           outNorm->mergedScaleBuf.buf, outNorm->mergedBiasBuf.buf, outNorm->activation, outNormBuf);
         if(trunkRowSumSq != NULL)
@@ -4350,7 +4565,7 @@ struct TransformerFFNBlock {
 #endif
       // Also leave the updated trunk's row statistics for the next block if it uses them.
       const bool produceRowSumSq = trunkRowSumSq != NULL && trunkRowSumSq->produce;
-      linear2.apply(
+      linear2->apply(
         cudaHandles, scratch, matBatchSize, ffnBuf.buf, trunkBuf, workspaceBuf, workspaceBytes, true,
         produceRowSumSq ? trunkRowSumSq->buf : nullptr);
       if(trunkRowSumSq != NULL)
@@ -4360,7 +4575,7 @@ struct TransformerFFNBlock {
         outNorm->apply(cudaHandles,batchSize,trunkBuf,maskBuf,outNormBuf);
     }
     else {
-      linear2.apply(cudaHandles, scratch, matBatchSize, ffnBuf.buf, trunkScratchBuf, workspaceBuf, workspaceBytes, false);
+      linear2->apply(cudaHandles, scratch, matBatchSize, ffnBuf.buf, trunkScratchBuf, workspaceBuf, workspaceBytes, false);
 
       if(pendingTrunkDelta != NULL) {
         // Defer the add so the next block can fuse it into its pre-norm.
@@ -5779,6 +5994,9 @@ struct ComputeContext {
   // Auto = on, except on compute capability 8.6 GPUs (see cudaGraphsOnByDefault). Turn it off to
   // save the GPU memory that the graphs hold, or for debugging and benchmarking.
   enabled_t useCudaGraphsMode;
+  // Whether FP16 handles run the transformer QKV and FFN projections in INT8 (see cudaint8.h).
+  // Off by default: faster, but slightly less accurate. Ignored by FP32 handles.
+  bool useInt8;
 };
 #else  // KATAGO_GPU_HIP
 struct ComputeContext {
@@ -5847,6 +6065,8 @@ ComputeContext* NeuralNet::createComputeContext(
     cfg.contains("cudaUseCudaGraphs") ? cfg.getEnabled("cudaUseCudaGraphs") : enabled_t::Auto;
   context->mmaAttentionFP16Accum =
     cfg.contains("cudaMmaAttentionFP16Accum") ? cfg.getBool("cudaMmaAttentionFP16Accum") : true;
+  context->useInt8 =
+    cfg.contains("cudaUseInt8") ? cfg.getBool("cudaUseInt8") : false;
   return context;
 }
 #else  // KATAGO_GPU_HIP
@@ -6102,6 +6322,18 @@ struct ComputeHandle {
     if(context->useFusedFFNMode == enabled_t::True)
       throw StringError("Cuda backend: cudaUseFusedFFN=true but this build was compiled without CUTLASS (external/cutlass missing at build time)");
 #endif
+    // Also decided before Model construction, see CudaHandles::int8Enabled. FP32 handles ignore
+    // cudaUseInt8, so that one config can serve both (e.g. testgpuerror's FP32 comparison).
+    if(context->useInt8 && useFP16) {
+#ifdef USE_CUTLASS_FUSED_FFN
+      cudaHandles->int8Enabled = CudaInt8::supportedOnCurrentDevice();
+      if(!cudaHandles->int8Enabled)
+        throw StringError(
+          "Cuda backend: cudaUseInt8=true but the INT8 kernels are not usable here (requires a functional sm_80+ build)");
+#else
+      throw StringError("Cuda backend: cudaUseInt8=true but this build was compiled without CUTLASS (external/cutlass missing at build time)");
+#endif
+    }
     model = std::make_unique<Model>(
       cudaHandles.get(), &(loadedModel->modelDesc), maxBatchSize,
       nnXLen, nnYLen, inputsUseNHWC, useFP16, useNHWC
