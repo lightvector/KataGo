@@ -3548,13 +3548,16 @@ void Tests::runPassAliveSuicideGameTests() {
   testAssert(!rules.multiStoneSuicideLegal);
 
   //Runs a full game with the given per-bot alwaysComputePassAliveUnderSuicideRules settings.
-  //The nnEval is a debugSkipNeuralNet eval, which declares no support, so Auto resolves to false.
+  //The nnEval is a debugSkipNeuralNet eval, which counts as declaring support, so Auto resolves to
+  //true. excludeTerritoryAdjacentToAtari is pinned off so that these games exercise only the
+  //pass-alive mode.
   auto runGameWithModes = [&](const string& seedBase, enabled_t modeB, enabled_t modeW, bool forSelfPlay, const Rules& gameRules) {
     NNEvaluator* nnEval = startNNEval("/dev/null",seedBase+"nneval",logger,0,inputsNHWC,useNHWC,false);
 
     SearchParams paramsB;
     paramsB.maxVisits = 100;
     paramsB.drawEquivalentWinsForWhite = 0.5;
+    paramsB.excludeTerritoryAdjacentToAtari = enabled_t::False;
     paramsB.alwaysComputePassAliveUnderSuicideRules = modeB;
     SearchParams paramsW = paramsB;
     paramsW.alwaysComputePassAliveUnderSuicideRules = modeW;
@@ -3657,23 +3660,24 @@ void Tests::runPassAliveSuicideGameTests() {
     delete gameData;
   }
 
-  //With a net that does not declare support, Auto must be behaviorally identical to explicit False.
+  //With a net that declares support (here the debugSkipNeuralNet eval), Auto must be behaviorally
+  //identical to explicit True.
   {
     FinishedGameData* gameDataAuto = runGameWithModes("passalive-identity", enabled_t::Auto, enabled_t::Auto, true, rules);
-    FinishedGameData* gameDataFalse = runGameWithModes("passalive-identity", enabled_t::False, enabled_t::False, true, rules);
-    testAssert(!gameDataAuto->endHist.modes.alwaysComputePassAliveUnderSuicideRules);
-    testAssert(!gameDataFalse->endHist.modes.alwaysComputePassAliveUnderSuicideRules);
-    testAssert(gameDataAuto->endHist.moveHistory.size() == gameDataFalse->endHist.moveHistory.size());
+    FinishedGameData* gameDataTrue = runGameWithModes("passalive-identity", enabled_t::True, enabled_t::True, true, rules);
+    testAssert(gameDataAuto->endHist.modes.alwaysComputePassAliveUnderSuicideRules);
+    testAssert(gameDataTrue->endHist.modes.alwaysComputePassAliveUnderSuicideRules);
+    testAssert(gameDataAuto->endHist.moveHistory.size() == gameDataTrue->endHist.moveHistory.size());
     for(size_t i = 0; i<gameDataAuto->endHist.moveHistory.size(); i++) {
-      testAssert(gameDataAuto->endHist.moveHistory[i].loc == gameDataFalse->endHist.moveHistory[i].loc);
-      testAssert(gameDataAuto->endHist.moveHistory[i].pla == gameDataFalse->endHist.moveHistory[i].pla);
+      testAssert(gameDataAuto->endHist.moveHistory[i].loc == gameDataTrue->endHist.moveHistory[i].loc);
+      testAssert(gameDataAuto->endHist.moveHistory[i].pla == gameDataTrue->endHist.moveHistory[i].pla);
     }
-    testAssert(gameDataAuto->endHist.getRecentBoard(0).pos_hash == gameDataFalse->endHist.getRecentBoard(0).pos_hash);
-    testAssert(gameDataAuto->endHist.winner == gameDataFalse->endHist.winner);
-    testAssert(gameDataAuto->endHist.finalWhiteMinusBlackScore == gameDataFalse->endHist.finalWhiteMinusBlackScore);
-    cout << "Auto with a non-declaring net produced a game identical to explicit False" << endl;
+    testAssert(gameDataAuto->endHist.getRecentBoard(0).pos_hash == gameDataTrue->endHist.getRecentBoard(0).pos_hash);
+    testAssert(gameDataAuto->endHist.winner == gameDataTrue->endHist.winner);
+    testAssert(gameDataAuto->endHist.finalWhiteMinusBlackScore == gameDataTrue->endHist.finalWhiteMinusBlackScore);
+    cout << "Auto with a declaring net produced a game identical to explicit True" << endl;
     delete gameDataAuto;
-    delete gameDataFalse;
+    delete gameDataTrue;
   }
 
   NeuralNet::globalCleanup();

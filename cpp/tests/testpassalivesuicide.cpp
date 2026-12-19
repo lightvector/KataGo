@@ -141,41 +141,40 @@ oox.
       "",logger,"passAliveSuicideModeTest",NNPos::MAX_BOARD_LEN,NNPos::MAX_BOARD_LEN,
       0,true,false,false,true,false
     );
-    //With no loaded model, auto resolves to false
-    testAssert(!nnEval->modelPreferPassAliveUnderSuicideRules());
+    //With no loaded model, auto resolves to true
+    testAssert(nnEval->modelPreferPassAliveUnderSuicideRules());
 
     SearchParams params = SearchParams::forTestsV2();
     testAssert(params.alwaysComputePassAliveUnderSuicideRules == enabled_t::Auto);
 
     {
       Search search(params,nnEval,&logger,"passAliveStampTestSeed");
-      testAssert(!search.getRootHist().modes.alwaysComputePassAliveUnderSuicideRules);
-      testAssert(!Search::resolveAlwaysComputePassAliveUnderSuicideRules(params,nnEval));
-
-      //Setting a history with the flag on gets re-stamped to the search's own resolution
-      BoardHistory histFlagged(board,P_BLACK,rules,0,BoardHistoryModes(false,false));
-      histFlagged.setModes(BoardHistoryModes(true,false));
-      search.setPosition(P_BLACK,board,histFlagged);
-      testAssert(!search.getRootHist().modes.alwaysComputePassAliveUnderSuicideRules);
-
-      //Forcing the param stamps the flag on, even though the last set position had it off
-      SearchParams paramsOn = params;
-      paramsOn.alwaysComputePassAliveUnderSuicideRules = enabled_t::True;
-      testAssert(Search::resolveAlwaysComputePassAliveUnderSuicideRules(paramsOn,nnEval));
-      search.setParams(paramsOn);
       testAssert(search.getRootHist().modes.alwaysComputePassAliveUnderSuicideRules);
+      testAssert(Search::resolveAlwaysComputePassAliveUnderSuicideRules(params,nnEval));
+
+      //Setting a history with the flag off gets re-stamped to the search's own resolution
+      BoardHistory histUnflagged(board,P_BLACK,rules,0,BoardHistoryModes(false,false));
+      search.setPosition(P_BLACK,board,histUnflagged);
+      testAssert(search.getRootHist().modes.alwaysComputePassAliveUnderSuicideRules);
+
+      //Forcing the param off stamps the flag off, even though auto would resolve it on
+      SearchParams paramsOff = params;
+      paramsOff.alwaysComputePassAliveUnderSuicideRules = enabled_t::False;
+      testAssert(!Search::resolveAlwaysComputePassAliveUnderSuicideRules(paramsOff,nnEval));
+      search.setParams(paramsOff);
+      testAssert(!search.getRootHist().modes.alwaysComputePassAliveUnderSuicideRules);
 
       //And even the no-clearing param setter keeps the invariant
       search.setParamsNoClearing(params);
-      testAssert(!search.getRootHist().modes.alwaysComputePassAliveUnderSuicideRules);
-      search.setParamsNoClearing(paramsOn);
       testAssert(search.getRootHist().modes.alwaysComputePassAliveUnderSuicideRules);
+      search.setParamsNoClearing(paramsOff);
+      testAssert(!search.getRootHist().modes.alwaysComputePassAliveUnderSuicideRules);
 
       //setPlayerAndClearHistory and setKomiIfNew preserve it too
       search.setPlayerAndClearHistory(P_WHITE);
-      testAssert(search.getRootHist().modes.alwaysComputePassAliveUnderSuicideRules);
+      testAssert(!search.getRootHist().modes.alwaysComputePassAliveUnderSuicideRules);
       search.setKomiIfNew(5.5f);
-      testAssert(search.getRootHist().modes.alwaysComputePassAliveUnderSuicideRules);
+      testAssert(!search.getRootHist().modes.alwaysComputePassAliveUnderSuicideRules);
     }
 
     nnEval->killServerThreads();

@@ -180,12 +180,14 @@ class NNEvaluator {
 
   // Whether the loaded model declares that it expects pass-alive area input features to be
   // computed as if multi-stone suicide were always legal, regardless of the actual suicide rule.
-  // False if there is no loaded model (e.g. debugSkipNeuralNet).
+  // True if there is no loaded model (e.g. debugSkipNeuralNet), so that runs without a net, such as
+  // bootstrapping self-play from scratch, use the current rules behavior.
   bool modelPreferPassAliveUnderSuicideRules() const;
 
   // Whether the loaded model declares that it expects territory scoring with TaxRule NONE to
   // exclude empty points adjacent to chains in atari (rules version 3), both for adjudication and
-  // for its territory input features. False if there is no loaded model (e.g. debugSkipNeuralNet).
+  // for its territory input features. True if there is no loaded model (e.g. debugSkipNeuralNet),
+  // for the same reason as above.
   bool modelPreferExcludeTerritoryAdjacentToAtari() const;
 
   // Return the "nearest" supported ruleset to desiredRules by this model.

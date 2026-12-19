@@ -374,13 +374,13 @@ bool NNEvaluator::supportsShorttermError() const {
 
 bool NNEvaluator::modelPreferPassAliveUnderSuicideRules() const {
   if(loadedModel == NULL)
-    return false;
+    return true;
   return NeuralNet::getModelDesc(loadedModel).preferPassAliveUnderSuicideRules;
 }
 
 bool NNEvaluator::modelPreferExcludeTerritoryAdjacentToAtari() const {
   if(loadedModel == NULL)
-    return false;
+    return true;
   return NeuralNet::getModelDesc(loadedModel).preferExcludeTerritoryAdjacentToAtari;
 }
 

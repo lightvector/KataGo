@@ -2075,6 +2075,33 @@ def get_config_or_none(name: str) -> Union[ModelConfig, None]:
             "internal_num_channels": config["trunk_num_channels"],
         }
 
+    # Rules --------------------------------------------------------------
+    # Around the end of Dec 2026 / start of Jan 2027, KataGo's main run switched over to fix two long-standing
+    # rules bugs in how its neural nets had been trained. These could cause rare errors in how positions were
+    # scored, in area-scoring games with unremovable two-step ko sekis, and in territory-scoring games with ko
+    # mouths in a seki in which seki is *not* taxed.
+    # See migrate_rules_flags.py or BoardHistoryModes in cpp/game/boardhistory.h for more info.
+    #
+    # From roughly that point on, KataGo's official training run at katagotraining.org and public data for the run
+    # at katagoarchive.org reflects the new rules. As of the commit adding this comment, generating data from
+    # scratch via random play also uses the new rules by default, and all new neural nets trained from scratch
+    # declare these two rules settings, via the two lines in the else branch below. Exported to .bin.gz format,
+    # such nets then use these rules when generating data and when running analysis.
+    #
+    # If you are training a net *exclusively* on pre-2027 data (whether from KataGo's main run or your own),
+    # delete these two config parameters or set them both to False, which is what the "-v2rules" suffix does,
+    # e.g. "b11c768h12nbt3tflrs-fson-silu-v2rules". Exporting the model will then declare the *old* rules,
+    # and KataGo will then use the *old* rules when running that model.
+    # See also docs/rules.html and docs/rulesv2.html.
+
+    suffix = get_next_suffix_among({"v2rules"})
+    if suffix == "v2rules":
+        config["always_compute_pass_alive_under_suicide_rules"] = False
+        config["exclude_territory_adjacent_to_atari"] = False
+    else:
+        config["always_compute_pass_alive_under_suicide_rules"] = True
+        config["exclude_territory_adjacent_to_atari"] = True
+
     # Leftover suffixes mean we failed to parse.
     if suffixes:
         return None

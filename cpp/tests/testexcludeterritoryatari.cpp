@@ -164,40 +164,40 @@ o.xooxx
       "",logger,"excludeTerritoryAtariModeTest",NNPos::MAX_BOARD_LEN,NNPos::MAX_BOARD_LEN,
       0,true,false,false,true,false
     );
-    //With no loaded model, auto resolves to false
-    testAssert(!nnEval->modelPreferExcludeTerritoryAdjacentToAtari());
+    //With no loaded model, auto resolves to true
+    testAssert(nnEval->modelPreferExcludeTerritoryAdjacentToAtari());
 
     SearchParams params = SearchParams::forTestsV2();
     testAssert(params.excludeTerritoryAdjacentToAtari == enabled_t::Auto);
 
     {
       Search search(params,nnEval,&logger,"excludeTerritoryAtariStampTestSeed");
-      testAssert(!search.getRootHist().modes.excludeTerritoryAdjacentToAtari);
-      testAssert(!Search::resolveExcludeTerritoryAdjacentToAtari(params,nnEval));
-
-      //Setting a history with the flag on gets re-stamped to the search's own resolution
-      BoardHistory histFlagged(board,P_BLACK,terrNoTaxRules,0,BoardHistoryModes(false,true));
-      search.setPosition(P_BLACK,board,histFlagged);
-      testAssert(!search.getRootHist().modes.excludeTerritoryAdjacentToAtari);
-
-      //Forcing the param stamps the flag on, even though the last set position had it off
-      SearchParams paramsOn = params;
-      paramsOn.excludeTerritoryAdjacentToAtari = enabled_t::True;
-      testAssert(Search::resolveExcludeTerritoryAdjacentToAtari(paramsOn,nnEval));
-      search.setParams(paramsOn);
       testAssert(search.getRootHist().modes.excludeTerritoryAdjacentToAtari);
+      testAssert(Search::resolveExcludeTerritoryAdjacentToAtari(params,nnEval));
+
+      //Setting a history with the flag off gets re-stamped to the search's own resolution
+      BoardHistory histUnflagged(board,P_BLACK,terrNoTaxRules,0,BoardHistoryModes(false,false));
+      search.setPosition(P_BLACK,board,histUnflagged);
+      testAssert(search.getRootHist().modes.excludeTerritoryAdjacentToAtari);
+
+      //Forcing the param off stamps the flag off, even though auto would resolve it on
+      SearchParams paramsOff = params;
+      paramsOff.excludeTerritoryAdjacentToAtari = enabled_t::False;
+      testAssert(!Search::resolveExcludeTerritoryAdjacentToAtari(paramsOff,nnEval));
+      search.setParams(paramsOff);
+      testAssert(!search.getRootHist().modes.excludeTerritoryAdjacentToAtari);
 
       //And even the no-clearing param setter keeps the invariant
       search.setParamsNoClearing(params);
-      testAssert(!search.getRootHist().modes.excludeTerritoryAdjacentToAtari);
-      search.setParamsNoClearing(paramsOn);
       testAssert(search.getRootHist().modes.excludeTerritoryAdjacentToAtari);
+      search.setParamsNoClearing(paramsOff);
+      testAssert(!search.getRootHist().modes.excludeTerritoryAdjacentToAtari);
 
       //setPlayerAndClearHistory and setKomiIfNew preserve it too
       search.setPlayerAndClearHistory(P_WHITE);
-      testAssert(search.getRootHist().modes.excludeTerritoryAdjacentToAtari);
+      testAssert(!search.getRootHist().modes.excludeTerritoryAdjacentToAtari);
       search.setKomiIfNew(5.5f);
-      testAssert(search.getRootHist().modes.excludeTerritoryAdjacentToAtari);
+      testAssert(!search.getRootHist().modes.excludeTerritoryAdjacentToAtari);
     }
 
     nnEval->killServerThreads();
