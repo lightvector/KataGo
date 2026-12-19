@@ -1,22 +1,31 @@
 #!/usr/bin/python3
 """
-This file contains a bunch of configs for models of different sizes.
-See the bottom of this file "base_config_of_name" for a dictionary of all the different
-base model architectures, and which ones are recommended of each different model size.
+This file contains configs for models of different sizes.
+See "base_config_of_name" near the bottom of this file for a dictionary of all the different
+base model architectures, and which ones are recommended for each model size.
 
 For each base model, additional configs are available by adding suffixes to the name, in the order
-given by get_config_or_none near the bottom of this file. get_config(name) returns the config for a
+given by get_config_or_none at the bottom of this file. get_config(name) returns the config for a
 name, and get_config_or_none(name) does the same but returns None for an invalid name.
 
-For example, for b10c384nbt, we also have models like:
+For example, for b10c384nbt, there are also configs like:
 b10c384nbt-mish  (use mish instead of relu)
 b10c384nbt-bn-mish-rvgl (use batchnorm, mish, and repvgg-linear-style convolutions).
 
-KataGo's main models for the distributed training run currently find the following to work
-well or best: "-fson-mish-rvgl-bnh"
-* Use fixed activation scale initialization + one batch norm for the whole net
+KataGo's top official models at katagotraining.org are transformers that use "-fson-silu".
+For example: "b11c768h12nbt3tflrs-fson-silu" (tf3-b11c768):
+* -fson = Fixed activation scale initialization + one batch norm for the whole net
+* -silu = SiLU activation
+
+This is also the recommended choice for other transformer sizes. Some smaller official transformer
+nets were trained with an additional "-rsnh" (spatial RMSNorm instead of batch norm before the
+heads), for example "b10c512h8nbt3tflrs-fson-silu-rsnh" (tf3-b10c512), but the batch norm version
+without "-rsnh" is expected to be better.
+
+The earlier convnet models, such as "b28c512nbt-fson-mish-rvglr-bnh", used:
+* Fixed activation scale initialization + one batch norm for the whole net
 * Mish activation
-* Repvgg-linear-style convolutions
+* RepVGG-style initialization and learning rate for the convolutions
 * Batch norm output head + non-batch-norm output head, where the former drives optimization
   but the latter is used for inference.
 """
@@ -1526,50 +1535,6 @@ b2b13c192h6tfrs = {
     "v2_size":96,
 }
 
-b16c256h8tfrs = {
-    "version":17,
-    "norm_kind":"fixup",
-    "bnorm_epsilon": 1e-4,
-    "bnorm_running_avg_momentum": 0.001,
-    "initial_conv_1x1": False,
-    "gamma_weight_decay_center_1":True,
-    "trunk_num_channels":256,
-    "mid_num_channels":256,
-    "gpool_num_channels":48,
-    "transformer_ffn_channels":768,
-    "transformer_heads":8,
-    "transformer_kv_heads":8,
-    "block_kind": [item for i in range(1,17) for item in [[f"attn{i}","attnrope"],[f"ffn{i}","ffnsg"]]],
-    "p1_num_channels":48,
-    "g1_num_channels":48,
-    "v1_num_channels":96,
-    "sbv2_num_channels":96,
-    "num_scorebeliefs":8,
-    "v2_size":96,
-}
-
-b21c384h12tfrs = {
-    "version":17,
-    "norm_kind":"fixup",
-    "bnorm_epsilon": 1e-4,
-    "bnorm_running_avg_momentum": 0.001,
-    "initial_conv_1x1": False,
-    "gamma_weight_decay_center_1":True,
-    "trunk_num_channels":384,
-    "mid_num_channels":384,
-    "gpool_num_channels":64,
-    "transformer_ffn_channels":1024,
-    "transformer_heads":12,
-    "transformer_kv_heads":12,
-    "block_kind": [item for i in range(1,22) for item in [[f"attn{i}","attnrope"],[f"ffn{i}","ffnsg"]]],
-    "p1_num_channels":64,
-    "g1_num_channels":64,
-    "v1_num_channels":128,
-    "sbv2_num_channels":128,
-    "num_scorebeliefs":8,
-    "v2_size":128,
-}
-
 b21c384h12tflrs = {
     "version":17,
     "norm_kind":"fixup",
@@ -1616,27 +1581,6 @@ b30c512h16tflrs = {
     "v2_size":192,
 }
 
-b22c192h6tfrs = {
-    "version":17,
-    "norm_kind":"fixup",
-    "bnorm_epsilon": 1e-4,
-    "bnorm_running_avg_momentum": 0.001,
-    "initial_conv_1x1": False,
-    "gamma_weight_decay_center_1":True,
-    "trunk_num_channels":192,
-    "mid_num_channels":192,
-    "gpool_num_channels":48,
-    "transformer_ffn_channels":512,
-    "transformer_heads":6,
-    "transformer_kv_heads":6,
-    "block_kind": [item for i in range(1,23) for item in [[f"attn{i}","attnrope"],[f"ffn{i}","ffnsg"]]],
-    "p1_num_channels":48,
-    "g1_num_channels":48,
-    "v1_num_channels":96,
-    "sbv2_num_channels":96,
-    "num_scorebeliefs":8,
-    "v2_size":96,
-}
 b10c384h6nbttflrs = {
     "version":17,
     "norm_kind":"fixup",
@@ -1886,71 +1830,36 @@ base_config_of_name = {
     # "tf" = transformer, "r" or "lr" = rope or learnable rope, "s" = swiglu
 
     # Tiny transformer models
-    "b5c48h3tfr": b5c48h3tfr,  # no swiglu
-    "b7c96h3tfrs": b7c96h3tfrs,
-    "b7c96h6kv3qk32v16tflrs": b7c96h6kv3qk32v16tflrs, # testing wacky gqa and channel differences
-    "b8c96h3tfrs": b8c96h3tfrs,
     "b5c192h3nbttfrs": b5c192h3nbttfrs,
-    "b4c256h4nbttflrs": b4c256h4nbttflrs,
+    "b4c256h4nbttflrs": b4c256h4nbttflrs,  # Recommended base model of this size
 
     # Small transformer models
     "b14c192h6tfrs": b14c192h6tfrs,
     "b14c192h6tflrs": {**b14c192h6tfrs, "learnable_rope": True},
     "b5c384h6nbttflrs": b5c384h6nbttflrs,
-    "b6c384h6nbttflrs": b6c384h6nbttflrs,
+    "b6c384h6nbttflrs": b6c384h6nbttflrs,  # Recommended base model of this size
     "b7c384h6nbttflrs": b7c384h6nbttflrs,
-    "b6c384h6nbttflrs-qkn-ireg16": {
-        **b6c384h6nbttflrs,
-        "attention_qk_norm": True,
-        "inline_registers": True,
-        "attention_num_rw_registers": 16
-    },
 
     # b18c384nbt-comparable transformers (Comparable to AlphaGoZero's convnet in inference cost)
-    "b16c256h8tfrs": b16c256h8tfrs,
-    "b22c192h6tfrs": b22c192h6tfrs,
-    "b10c384h6nbttflrs": b10c384h6nbttflrs,
+    "b10c384h6nbttflrs": b10c384h6nbttflrs,  # Recommended base model of this size
 
     # b28c512nbt-comparable transformers
-    "b21c384h12tfrs": b21c384h12tfrs,
     "b21c384h12tflrs": b21c384h12tflrs,
     "b9c768h12nbttflrs": b9c768h12nbttflrs,
-    "b9c768h12nbttflrs-ireg16": {**b9c768h12nbttflrs, "inline_registers": True, "attention_num_rw_registers": 16},
     "b15c512h8nbttflrs": b15c512h8nbttflrs,
-    "b10c512h8nbt3tflrs": b10c512h8nbt3tflrs,
-    "b14c512h8nbttflrs": {**b15c512h8nbttflrs, "block_kind": [[f"block{i}","bottlenest2transformerropesg"] for i in range(1,15)]},
-    "b14c512h8nbttflrs-ireg16": {
-        **b15c512h8nbttflrs,
-        "inline_registers": True,
-        "attention_num_rw_registers": 16,
-        "block_kind": [[f"block{i}","bottlenest2transformerropesg"] for i in range(1,15)]
-    },
-    "b14c512h8nbttflrs-qkn-ireg16": {
-        **b15c512h8nbttflrs,
-        "attention_qk_norm": True,
-        "inline_registers": True,
-        "attention_num_rw_registers": 16,
-        "block_kind": [[f"block{i}","bottlenest2transformerropesg"] for i in range(1,15)]
-    },
-    "b8c768h12nbttflrs-qkn-ireg16": {
-        **b9c768h12nbttflrs,
-        "attention_qk_norm": True,
-        "inline_registers": True,
-        "attention_num_rw_registers": 16,
-        "block_kind": [[f"block{i}","bottlenest2transformerropesg"] for i in range(1,9)]
-    },
+    "b10c512h8nbt3tflrs": b10c512h8nbt3tflrs,  # Recommended base model of this size
 
     # More expensive than b28c512nbt but cheaper than b40c768nbt
     "b30c512h16tflrs": b30c512h16tflrs,
     "b45c384h12tflrs": b45c384h12tflrs,
-    "b11c768h12nbt3tflrs": b11c768h12nbt3tflrs,
+    "b11c768h12nbt3tflrs": b11c768h12nbt3tflrs,  # Recommended base model of this size
     "b14c768h12nbt3tflrs": b14c768h12nbt3tflrs,
     "b13c1024h16nbttflrs": b13c1024h16nbttflrs,
 
     # Large transformers, about as heavy or heavier than b40c768nbt
     "b15c1024h16nbt3tflrs": b15c1024h16nbt3tflrs,
 
-    # EXPERIMENTAL STUFF =============================================================
+    # EXPERIMENTAL OR MISC STUFF =============================================================
 
     # Mixed conv and transformer
     "b2b10c96h3tfrs": b2b10c96h3tfrs,
@@ -1967,6 +1876,28 @@ base_config_of_name = {
     "b5c384h6nbttflrtabcheaps": b5c384h6nbttflrtabcheaps, # Learnable RoPE+TAB cheap
     "b5c384h6nbttflrtab2cheaps": b5c384h6nbttflrtab2cheaps, # Learnable RoPE+TAB cheap, frequency mixing
 
+    # Inline registers
+    "b6c384h6nbttflrs-qkn-ireg16": {
+        **b6c384h6nbttflrs,
+        "attention_qk_norm": True,
+        "inline_registers": True,
+        "attention_num_rw_registers": 16
+    },
+    "b8c768h12nbttflrs-qkn-ireg16": {
+        **b9c768h12nbttflrs,
+        "attention_qk_norm": True,
+        "inline_registers": True,
+        "attention_num_rw_registers": 16,
+        "block_kind": [[f"block{i}","bottlenest2transformerropesg"] for i in range(1,9)]
+    },
+    "b9c768h12nbttflrs-ireg16": {**b9c768h12nbttflrs, "inline_registers": True, "attention_num_rw_registers": 16},
+
+    # Other stuff
+    "b5c48h3tfr": b5c48h3tfr,  # no swiglu
+    "b7c96h3tfrs": b7c96h3tfrs,
+    "b8c96h3tfrs": b8c96h3tfrs,
+
+    "b7c96h6kv3qk32v16tflrs": b7c96h6kv3qk32v16tflrs, # testing wacky gqa and channel differences
     "b2b5c384h6nbttflrs": {**b6c384h6nbttflrs, "block_kind": [
         ["block1","bottlenest2"],
         ["block2","bottlenest2"],
