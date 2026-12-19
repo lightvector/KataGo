@@ -102,8 +102,7 @@ def main():
     torch.cuda.set_device(device)
 
     # Load model config and create model
-    assert model_kind in modelconfigs.config_of_name, f"Unknown model kind: {model_kind}, available: {list(modelconfigs.config_of_name.keys())}"
-    model_config = modelconfigs.config_of_name[model_kind].copy()
+    model_config = modelconfigs.get_config(model_kind)
 
     # Apply config overrides
     apply_config_overrides(model_config, override_config_str)
@@ -401,8 +400,7 @@ def trainloop_worker(rank, world_size, args):
     warmup_iters = args["warmup_iters"]
     print_every = args["print_every"]
 
-    assert model_kind in modelconfigs.config_of_name, f"Unknown model kind: {model_kind}"
-    model_config = modelconfigs.config_of_name[model_kind].copy()
+    model_config = modelconfigs.get_config(model_kind)
     apply_config_overrides(model_config, args["override_config"])
 
     rank0print(f"Trainloop benchmark: model={model_kind} optimizer={args['optimizer']} "

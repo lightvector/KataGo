@@ -921,7 +921,7 @@ def _main_impl(rank: int, world_size: int, args, multi_gpu_device_ids, readpipes
         if path_to_load_from is None:
             logging.info("Initializing new model!")
             assert model_kind is not None, "Model kind is none or unspecified but the model is being created fresh"
-            model_config = modelconfigs.config_of_name[model_kind]
+            model_config = modelconfigs.get_config(model_kind)
             logging.info(str(model_config))
             raw_model = Model(model_config,pos_len)
             raw_model.initialize()
@@ -972,7 +972,7 @@ def _main_impl(rank: int, world_size: int, args, multi_gpu_device_ids, readpipes
         else:
             state_dict = load_model.load_checkpoint(path_to_load_from, map_location=device)
 
-            model_config = state_dict["config"] if "config" in state_dict else modelconfigs.config_of_name[model_kind]
+            model_config = state_dict["config"] if "config" in state_dict else modelconfigs.get_config(model_kind)
             logging.info(str(model_config))
             raw_model = Model(model_config,pos_len)
             raw_model.initialize()

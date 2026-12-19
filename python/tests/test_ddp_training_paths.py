@@ -45,7 +45,7 @@ def test_per_block_compiled_trunk_matches_whole_model():
     torch._dynamo.config.recompile_limit = max(torch._dynamo.config.recompile_limit, 32)
     dev = torch.device("cuda")
     torch.manual_seed(3)
-    cfg = modelconfigs.config_of_name[MODEL_KIND].copy()
+    cfg = modelconfigs.get_config(MODEL_KIND)
     base = Model(cfg, 19)
     base.initialize()
     base.to(dev)
@@ -82,7 +82,7 @@ def _make_base_model(seed):
 
     torch._dynamo.config.recompile_limit = max(torch._dynamo.config.recompile_limit, 32)
     torch.manual_seed(seed)
-    cfg = modelconfigs.config_of_name[MODEL_KIND].copy()
+    cfg = modelconfigs.get_config(MODEL_KIND)
     base = Model(cfg, 19)
     base.initialize()
     base.cuda()
@@ -366,7 +366,7 @@ def _muon_gather_worker(rank, world, port, result_queue, use_aurora=False):
     dist.init_process_group("nccl", rank=rank, world_size=world)
     try:
         torch.manual_seed(7)
-        cfg = modelconfigs.config_of_name[MODEL_KIND].copy()
+        cfg = modelconfigs.get_config(MODEL_KIND)
         base = Model(cfg, 19)
         base.initialize()
         base.cuda()

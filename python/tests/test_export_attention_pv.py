@@ -12,7 +12,7 @@ from katago.train.model_pytorch import Model, TransformerAttentionBlock
 
 
 def make_model(tile_bound, q_dim=32, v_dim=32):
-    config = dict(modelconfigs.config_of_name["b7c96h3tfrs"], trunk_num_channels=64,
+    config = dict(modelconfigs.get_config("b7c96h3tfrs"), trunk_num_channels=64,
                   transformer_heads=4, transformer_kv_heads=2,
                   attention_query_head_dim=q_dim, attention_value_head_dim=v_dim)
     config["block_kind"] = config["block_kind"][:1]

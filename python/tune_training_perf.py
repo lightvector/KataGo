@@ -150,7 +150,7 @@ def kernel_worker(args):
     first_gpu = int(args["multi_gpus"].split(",")[0]) if args["multi_gpus"] else args["gpu"]
     torch.cuda.set_device(first_gpu)
     dev = torch.device("cuda", first_gpu)
-    cfg = modelconfigs.config_of_name[args["model_kind"]].copy()
+    cfg = modelconfigs.get_config(args["model_kind"])
     apply_config_overrides(cfg, args["override_config"])
     model = Model(cfg, args["pos_len"])
     shapes = perf_tuning.model_kernel_shapes(model)

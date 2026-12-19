@@ -4,7 +4,9 @@ This file contains a bunch of configs for models of different sizes.
 See the bottom of this file "base_config_of_name" for a dictionary of all the different
 base model architectures, and which ones are recommended of each different model size.
 
-For each base model, additional configs are also pregenerated with different suffixes.
+For each base model, additional configs are available by adding suffixes to the name, in the order
+given by get_config_or_none near the bottom of this file. get_config(name) returns the config for a
+name, and get_config_or_none(name) does the same but returns None for an invalid name.
 
 For example, for b10c384nbt, we also have models like:
 b10c384nbt-mish  (use mish instead of relu)
@@ -19,6 +21,7 @@ well or best: "-fson-mish-rvgl-bnh"
   but the latter is used for inference.
 """
 
+import copy
 from typing import Dict, Any, Union
 
 ModelConfig = Dict[str,Any]
@@ -1989,149 +1992,167 @@ base_config_of_name = {
 }
 
 
-config_of_name = {}
-for name, base_config in base_config_of_name.items():
-    config = base_config.copy()
-    config_of_name[name] = config
 
+# A model config name is a base config name followed by suffixes, at most one from each of the stages
+# in get_config_or_none and in that order. Each suffix is a single dash-separated token, and no suffix is
+# used by more than one stage. For example "b10c384nbt-bn-mish-rvgl" is base "b10c384nbt" with suffixes
+# "bn", "mish" and "rvgl".
 
-for name, base_config in list(config_of_name.items()):
-    # Fixup initialization
-    config = base_config.copy()
-    config["norm_kind"] = "fixup"
-    config_of_name[name+""] = config
+# Longest first, so that a name uses the longest base name it starts with: e.g. "b6c384h6nbttflrs-qkn-fson"
+# is base "b6c384h6nbttflrs-qkn", not "b6c384h6nbttflrs". This relies on no base name being another base name
+# plus a dash and a suffix.
+_BASE_NAMES_LONGEST_FIRST = sorted(base_config_of_name.keys(), key=len, reverse=True)
 
-    # Fixed scaling normalization
-    config = base_config.copy()
-    config["norm_kind"] = "fixscale"
-    config_of_name[name+"-fs"] = config
+def get_config_or_none(name: str) -> Union[ModelConfig, None]:
+    """Get the model config for a config name such as "b11c768h12nbt3tflrs-fson-silu".
+    Returns a new dict each call, so callers may modify the dict safely.
+    Returns None if the name is not a valid config name."""
 
-    # Batchnorm without gamma terms
-    config = base_config.copy()
-    config["norm_kind"] = "bnorm"
-    config_of_name[name+"-bn"] = config
+    found_model_with_suffixes = None
+    for base_name in _BASE_NAMES_LONGEST_FIRST:
+        if name == base_name:
+            found_model_with_suffixes = (base_name, [])
+            break
+        elif name.startswith(base_name + "-"):
+            remaining = name[len(base_name) + 1:]
+            found_model_with_suffixes = (base_name, remaining.split("-"))
+            break
+    if found_model_with_suffixes is None:
+        return None
 
-    # Batchrenorm without gamma terms
-    config = base_config.copy()
-    config["norm_kind"] = "brenorm"
-    config_of_name[name+"-brn"] = config
+    base_name, suffixes = found_model_with_suffixes
+    config = copy.deepcopy(base_config_of_name[base_name])
 
-    # Fixed scaling normalization + Batchrenorm without gamma terms
-    config = base_config.copy()
-    config["norm_kind"] = "fixbrenorm"
-    config_of_name[name+"-fbrn"] = config
+    def get_next_suffix_among(allowed):
+        # The next suffix if it belongs to this stage, else None (this stage has no suffix).
+        if suffixes and suffixes[0] in allowed:
+            return suffixes.pop(0)
+        return None
 
-    # Batchnorm with gamma terms
-    config = base_config.copy()
-    config["norm_kind"] = "bnorm"
-    config["bnorm_use_gamma"] = True
-    config_of_name[name+"-bng"] = config
+    # Next, modify config according to the suffixes for the successive stages.
+    # Returns None if the suffixes are not a valid sequence for the stages.
 
-    # Batchrenorm with gamma terms
-    config = base_config.copy()
-    config["norm_kind"] = "brenorm"
-    config["bnorm_use_gamma"] = True
-    config_of_name[name+"-brng"] = config
+    # Normalization ------------------------------------------------------
+    suffix = get_next_suffix_among({"fs", "bn", "brn", "fbrn", "bng", "brng", "fbrng", "fson"})
+    if suffix is None:
+        # Fixup initialization
+        config["norm_kind"] = "fixup"
+    elif suffix == "fs":
+        # Fixed scaling normalization
+        config["norm_kind"] = "fixscale"
+    elif suffix == "bn":
+        # Batchnorm without gamma terms
+        config["norm_kind"] = "bnorm"
+    elif suffix == "brn":
+        # Batchrenorm without gamma terms
+        config["norm_kind"] = "brenorm"
+    elif suffix == "fbrn":
+        # Fixed scaling normalization + Batchrenorm without gamma terms
+        config["norm_kind"] = "fixbrenorm"
+    elif suffix == "bng":
+        # Batchnorm with gamma terms
+        config["norm_kind"] = "bnorm"
+        config["bnorm_use_gamma"] = True
+    elif suffix == "brng":
+        # Batchrenorm with gamma terms
+        config["norm_kind"] = "brenorm"
+        config["bnorm_use_gamma"] = True
+    elif suffix == "fbrng":
+        # Fixed scaling normalization + Batchrenorm with gamma terms
+        config["norm_kind"] = "fixbrenorm"
+        config["bnorm_use_gamma"] = True
+    elif suffix == "fson":
+        # Fixed scaling normalization + ONE batch norm layer in the entire net.
+        config["norm_kind"] = "fixscaleonenorm"
+        config["bnorm_use_gamma"] = True
+    else:
+        assert False
 
-    # Fixed scaling normalization + Batchrenorm with gamma terms
-    config = base_config.copy()
-    config["norm_kind"] = "fixbrenorm"
-    config["bnorm_use_gamma"] = True
-    config_of_name[name+"-fbrng"] = config
+    # Activation ---------------------------------------------------------
+    # The suffix is the activation's name.
+    suffix = get_next_suffix_among({"elu", "gelu", "mish", "silu"})
+    if suffix is not None:
+        config["activation"] = suffix
 
-    # Fixed scaling normalization + ONE batch norm layer in the entire net.
-    config = base_config.copy()
-    config["norm_kind"] = "fixscaleonenorm"
-    config["bnorm_use_gamma"] = True
-    config_of_name[name+"-fson"] = config
+    # RepVGG -------------------------------------------------------------
+    # Mostly only matters for convnets, not transformers (although transformers may have a small number
+    # of convs, such as at the start of the trunk).
+    suffix = get_next_suffix_among({"rvgi", "rvgl", "rvglr"})
+    if suffix == "rvgi":
+        # Init the center of a conv more heavily on average
+        config["use_repvgg_init"] = True
+    elif suffix == "rvgl":
+        # Actually materialize a 1x1 conv in parallel with 3x3 convs.
+        config["use_repvgg_linear"] = True
+    elif suffix == "rvglr":
+        # Init the center of the conv more heavily *and* bump its learning rate.
+        config["use_repvgg_init"] = True
+        config["use_repvgg_learning_rate"] = True
 
-for name, base_config in list(config_of_name.items()):
-    config = base_config.copy()
-    config["activation"] = "elu"
-    config_of_name[name+"-elu"] = config
+    # Trunk channel gate -------------------------------------------------
+    suffix = get_next_suffix_among({"tcg"})
+    if suffix == "tcg":
+        # Add learnable channel gating where blocks merge into the trunk.
+        config["use_trunk_channel_gate"] = True
 
-    config = base_config.copy()
-    config["activation"] = "gelu"
-    config_of_name[name+"-gelu"] = config
+    # Trunk residual backout ---------------------------------------------
+    suffix = get_next_suffix_among({"trb", "trbnr"})
+    if suffix == "trb":
+        # Add a parallel "backout" trunk that later blocks can learn to subtract, to eliminate earlier
+        # blocks' contributions and reuse trunk channels.
+        config["use_trunk_residual_backout"] = True
+    elif suffix == "trbnr":
+        # Same, but without regularization on certain weights
+        config["use_trunk_residual_backout"] = True
+        config["trunk_residual_backout_noreg"] = True
 
-    config = base_config.copy()
-    config["activation"] = "mish"
-    config_of_name[name+"-mish"] = config
-
-    config = base_config.copy()
-    config["activation"] = "silu"
-    config_of_name[name+"-silu"] = config
-
-for name, base_config in list(config_of_name.items()):
-    config = base_config.copy()
-    config["use_repvgg_init"] = True
-    config_of_name[name+"-rvgi"] = config
-
-    config = base_config.copy()
-    config["use_repvgg_linear"] = True
-    config_of_name[name+"-rvgl"] = config
-
-    config = base_config.copy()
-    config["use_repvgg_init"] = True
-    config["use_repvgg_learning_rate"] = True
-    config_of_name[name+"-rvglr"] = config
-
-for name, base_config in list(config_of_name.items()):
-    # Trunk channel gate
-    config = base_config.copy()
-    config["use_trunk_channel_gate"] = True
-    config_of_name[name+"-tcg"] = config
-
-for name, base_config in list(config_of_name.items()):
-    # Trunk residual backout: parallel backout trunk that later blocks can learn to subtract
-    config = base_config.copy()
-    config["use_trunk_residual_backout"] = True
-    config_of_name[name+"-trb"] = config
-
-    config = base_config.copy()
-    config["use_trunk_residual_backout"] = True
-    config["trunk_residual_backout_noreg"] = True
-    config_of_name[name+"-trbnr"] = config
-
-for name, base_config in list(config_of_name.items()):
-    config = base_config.copy()
-    config["has_intermediate_head"] = True
-    config["intermediate_head_blocks"] = len(config["block_kind"]) // 2
-    config_of_name[name+"-ih"] = config
-
-    # Add parallel heads that uses the final trunk batchnorm.
-    # The original normal heads disables the final trunk batchnorm
-    # This only makes sense for configs that use some form of batchnorm.
-    if "norm" in config["norm_kind"]:
-        config = base_config.copy()
+    # Heads --------------------------------------------------------------
+    suffix = get_next_suffix_among({"ih", "bnh", "rnh", "rsnh", "rgnh"})
+    if suffix == "ih":
+        # Add a set of heads predicting all targets from the middle of the trunk, forcing the net to make good
+        # predictions as of the middle, and in theory making it simultaneously exportable as a small net rather
+        # than just a big one.
+        config["has_intermediate_head"] = True
+        config["intermediate_head_blocks"] = len(config["block_kind"]) // 2
+    elif suffix == "bnh":
+        # Add parallel heads that use the final trunk batchnorm. The original normal heads disable the
+        # final trunk batchnorm. This only makes sense for configs that use some form of batchnorm.
+        if "norm" not in config["norm_kind"]:
+            return None
         config["has_intermediate_head"] = True
         config["intermediate_head_blocks"] = len(config["block_kind"])
         config["trunk_normless"] = True
-        config_of_name[name+"-bnh"] = config
+    elif suffix == "rnh":
+        # Use RMSNorm before heads. No intermediate head.
+        config["trunk_final_rmsnorm"] = True
+    elif suffix == "rsnh":
+        # Use RMSNorm spatial before heads. No intermediate head.
+        config["trunk_final_rmsnorm"] = True
+        config["trunk_rmsnorm_spatial"] = True
+    elif suffix == "rgnh":
+        # Use RMSNorm spatial with channel groups before heads. No intermediate head.
+        config["trunk_final_rmsnorm"] = True
+        config["trunk_rmsnorm_spatial"] = True
+        config["rmsnorm_spatial_cgroup_size"] = 16
 
-    # RMSNorm before heads. No intermediate head.
-    config = base_config.copy()
-    config["trunk_final_rmsnorm"] = True
-    config_of_name[name+"-rnh"] = config
+    # Metadata encoder ---------------------------------------------------
+    suffix = get_next_suffix_among({"meta"})
+    if suffix == "meta":
+        # Support SGF metadata encoding, e.g. for training HumanSL models that can condition on player ranks.
+        config["metadata_encoder"] = {
+            "meta_encoder_version": 1,
+            "internal_num_channels": config["trunk_num_channels"],
+        }
 
-    # RMSNorm spatial before heads. No intermediate head.
-    config = base_config.copy()
-    config["trunk_final_rmsnorm"] = True
-    config["trunk_rmsnorm_spatial"] = True
-    config_of_name[name+"-rsnh"] = config
+    # Leftover suffixes mean we failed to parse.
+    if suffixes:
+        return None
 
-    # RMSNorm spatial before heads. No intermediate head.
-    config = base_config.copy()
-    config["trunk_final_rmsnorm"] = True
-    config["trunk_rmsnorm_spatial"] = True
-    config["rmsnorm_spatial_cgroup_size"] = 16
-    config_of_name[name+"-rgnh"] = config
+    return config
 
-
-for name, base_config in list(config_of_name.items()):
-    config = base_config.copy()
-    config["metadata_encoder"] = {
-        "meta_encoder_version": 1,
-        "internal_num_channels": config["trunk_num_channels"],
-    }
-    config_of_name[name+"-meta"] = config
+def get_config(name: str) -> ModelConfig:
+    """Same as get_config_or_none but raises KeyError if the name is not a valid config name."""
+    config = get_config_or_none(name)
+    if config is None:
+        raise KeyError(f"Unknown model config name: {name}")
+    return config

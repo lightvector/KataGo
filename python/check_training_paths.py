@@ -162,7 +162,7 @@ def worker(rank, world_size, args):
     amp_dtype = torch.bfloat16 if args["use_bf16"] else torch.float16
     poison = not args["no_poison"]
 
-    model_config = modelconfigs.config_of_name[args["model_kind"]].copy()
+    model_config = modelconfigs.get_config(args["model_kind"])
     apply_config_overrides(model_config, args["override_config"])
     torch.manual_seed(20260904)
     raw_model = Model(model_config, args["pos_len"])

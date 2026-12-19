@@ -16,7 +16,7 @@ from katago.train.model_pytorch import Model, TransformerFFNBlock  # noqa: E402
 
 
 def _small_model(num_blocks=2, ffn_channels=None):
-    config = modelconfigs.config_of_name["b11c768h12nbt3tflrs-fson-silu"].copy()
+    config = modelconfigs.get_config("b11c768h12nbt3tflrs-fson-silu")
     config["block_kind"] = config["block_kind"][:num_blocks]
     if ffn_channels is not None:
         config["transformer_ffn_channels"] = ffn_channels

@@ -73,7 +73,7 @@ def _make_blocks(dev):
     from katago.train import modelconfigs
     from katago.train.model_pytorch import TransformerAttentionBlock, TransformerFFNBlock
 
-    config = modelconfigs.config_of_name["b11c768h12nbt3tflrs-fson-silu"].copy()
+    config = modelconfigs.get_config("b11c768h12nbt3tflrs-fson-silu")
     pos_len = 19
     torch.manual_seed(0)
     attn = TransformerAttentionBlock("attn", 384, config, "silu", pos_len, use_rope=True).to(dev)
@@ -343,7 +343,7 @@ def test_flex_kernel_options_match_default(heads):
 
     dev = torch.device("cuda")
     batch, seq, head_dim = 96, 361, 32
-    cfg = modelconfigs.config_of_name["b11c768h12nbt3tflrs-fson-silu"]
+    cfg = modelconfigs.get_config("b11c768h12nbt3tflrs-fson-silu")
     data = load_batch(os.path.join(os.path.dirname(__file__), "..", "testdata", "benchmark_data_1024.npz"), 1024, 19, cfg, dev)
     board = data["binaryInputNCHW"][:, 0:1]
     # One sample of each distinct on-board count in the data, so every board size is covered.
@@ -404,7 +404,7 @@ def test_compiled_model_matches_eager(model_kind, batch, per_block, monkeypatch)
     monkeypatch.setenv("KATAGO_COMPILE_PER_BLOCK", "1" if per_block else "0")
     dev = torch.device("cuda")
     torch.manual_seed(3)
-    cfg = modelconfigs.config_of_name[model_kind].copy()
+    cfg = modelconfigs.get_config(model_kind)
     model = Model(cfg, 19)
     model.initialize()
     model.to(dev)
@@ -454,7 +454,7 @@ def test_board_attention_matches_reference(dtype, heads, head_dim):
 
     dev = torch.device("cuda")
     batch, seq = 64, 361
-    cfg = modelconfigs.config_of_name["b11c768h12nbt3tflrs-fson-silu"]
+    cfg = modelconfigs.get_config("b11c768h12nbt3tflrs-fson-silu")
     data = load_batch(os.path.join(os.path.dirname(__file__), "..", "testdata", "benchmark_data_1024.npz"), 1024, 19, cfg, dev)
     board = data["binaryInputNCHW"][:, 0].reshape(1024, seq) > 0.5
     # One sample of each distinct on-board count, so every board size in the data is covered.
@@ -493,7 +493,7 @@ def test_board_attention_in_model_matches_flex(monkeypatch):
 
     dev = torch.device("cuda")
     torch.manual_seed(3)
-    cfg = modelconfigs.config_of_name["b10c384h6nbttflrs-fson-silu-rsnh"].copy()
+    cfg = modelconfigs.get_config("b10c384h6nbttflrs-fson-silu-rsnh")
     model = Model(cfg, 19)
     model.initialize()
     model.to(dev)
@@ -566,7 +566,7 @@ def test_packed_tokens_match_unpacked(qk_norm, amp_dtype):
 
     dev = torch.device("cuda")
     torch.manual_seed(3)
-    cfg = modelconfigs.config_of_name["b10c384h6nbttflrs-fson-silu-rsnh"].copy()
+    cfg = modelconfigs.get_config("b10c384h6nbttflrs-fson-silu-rsnh")
     cfg["attention_qk_norm"] = qk_norm
     model = Model(cfg, 19)
     model.initialize()
@@ -775,7 +775,7 @@ def test_transformer_forward_on_cpu():
     from katago.train.model_pytorch import Model
     from benchmark_fresh_model import load_batch
 
-    cfg = modelconfigs.config_of_name["b10c384h6nbttflrs-fson-silu"].copy()
+    cfg = modelconfigs.get_config("b10c384h6nbttflrs-fson-silu")
     batch = load_batch(os.path.join(os.path.dirname(__file__), "..", "testdata", "benchmark_data_1024.npz"), 2, 19, cfg,
                        torch.device("cpu"))
     model = Model(cfg, 19)
@@ -792,7 +792,7 @@ def test_cuda_graph_compile_mode_rejected_with_per_block_trunk(monkeypatch):
     from katago.train.model_pytorch import Model
 
     monkeypatch.setenv("KATAGO_COMPILE_MODE", "max-autotune")
-    model = Model(modelconfigs.config_of_name["b10c384h6nbttflrs-fson-silu"].copy(), 19)
+    model = Model(modelconfigs.get_config("b10c384h6nbttflrs-fson-silu"), 19)
     with pytest.raises(ValueError, match="max-autotune-no-cudagraphs"):
         trainloop_helpers.configure_model_for_compile(model, per_block=True)
     trainloop_helpers.configure_model_for_compile(model, per_block=False)

@@ -265,9 +265,7 @@ def main(args):
 
     # LOAD MODEL ---------------------------------------------------------------------
     if export_random_initialized_model is not None:
-        if export_random_initialized_model not in modelconfigs.config_of_name:
-            raise Exception(f"Unknown model config name: {export_random_initialized_model}")
-        model_config = modelconfigs.config_of_name[export_random_initialized_model]
+        model_config = modelconfigs.get_config(export_random_initialized_model)
         logging.info(f"Exporting freshly random-initialized model with config: {export_random_initialized_model}")
         logging.info(str(model_config))
         model = Model(model_config, pos_len=19)
