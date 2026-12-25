@@ -65,6 +65,7 @@ struct SearchParams {
   double rootFpuLossProp; //Same as fpuLossProp, but at root
   int rootNumSymmetriesToSample; //For the root node, sample this many random symmetries (WITHOUT replacement) and average the results together.
   bool rootSymmetryPruning; //For the root node, search only one copy of each symmetrically equivalent move.
+  bool avoidDeadLadderEscapes; //For the root node, never extend one's own chain in atari to two liberties when it is captured in a ladder anyway.
   //We use the min of these two together, and also excess visits get pruned if the value turns out bad.
   double rootDesiredPerChildVisitsCoeff; //Funnel sqrt(this * policy prob * total visits) down any given child that receives any visits at all at the root
 
