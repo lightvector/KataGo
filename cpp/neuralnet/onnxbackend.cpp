@@ -187,12 +187,17 @@ struct ComputeContext {
   string openvinoNumStreams;  // 1-8
   bool transformerNHWC;         // run the trunk block stack channel-last (NHWC)
   bool transformerNHWCWasSet;   // onnxTransformerNHWC is in the config, rather than defaulted
+  bool transformerOptimize;     // fuse transformer projections and drop redundant masks (onnxTransformerOptimize)
   bool skipScale8;              // skip the scale8 FP16-range workaround (see createComputeContext)
   // Pad every inference up to the max batch size so the graph only ever sees one input shape.
   // Auto resolves per handle in shouldPadBatch(), since it depends on the provider and, for
   // OpenVINO, on that thread's device.
   enabled_t padBatchMode;
   bool startupCheck;            // onnxStartupCheck, see createComputeHandle
+  // Whether the loaded model has transformer blocks. OpenVINO on GPU miscomputes transformer
+  // graphs with a dynamic batch dimension on some Intel GPUs, so those models are padded and
+  // given a concrete input shape instead (see shouldPadBatch).
+  bool modelHasTransformerBlocks;
 
   // Per-thread device type (index = serverThreadIdx). Filled with openvinoDeviceType
   // by default, and individual entries are replaced by onnxOpenVINODeviceTypeThread<N>.
@@ -217,9 +222,11 @@ struct ComputeContext {
       openvinoNumStreams(""),
       transformerNHWC(true),
       transformerNHWCWasSet(false),
+      transformerOptimize(true),
       skipScale8(false),
       padBatchMode(enabled_t::Auto),
       startupCheck(true),
+      modelHasTransformerBlocks(false),
       startupCheckCasesComputed(false),
       nhwcFailedStartupCheck(false)
   {}
@@ -244,6 +251,7 @@ ComputeContext* NeuralNet::createComputeContext(
   if(logger != NULL)
     logger->write("ONNX backend: ONNX Runtime version " + Ort::GetVersionString());
   ComputeContext* ctx = new ComputeContext(nnXLen, nnYLen);
+  ctx->modelHasTransformerBlocks = loadedModel->modelDesc.hasAnyTransformerBlocks();
 
   // Provider selection. OpenVINO is the EP used for Intel Arc GPUs.
   ctx->providerName = getRequiredProviderLowercase(cfg);
@@ -311,6 +319,9 @@ ComputeContext* NeuralNet::createComputeContext(
   // without transformer blocks. See createComputeHandle for when it switches to NCHW by itself.
   ctx->transformerNHWCWasSet = cfg.contains("onnxTransformerNHWC");
   ctx->transformerNHWC = ctx->transformerNHWCWasSet ? cfg.getBool("onnxTransformerNHWC") : true;
+  // Transformer graph optimizations. On by default; disable to fall back to the plain emitted graph
+  // (useful for A/B timing or to rule them out when investigating a numerical issue).
+  ctx->transformerOptimize = cfg.contains("onnxTransformerOptimize") ? cfg.getBool("onnxTransformerOptimize") : true;
   if(loadedModel->isExternalOnnx && logger != NULL && cfg.contains("onnxTransformerNHWC") &&
      ctx->transformerNHWC != loadedModel->externalOnnx.buildParams.transformerNHWC &&
      loadedModel->modelDesc.hasAnyTransformerBlocks())
@@ -439,6 +450,10 @@ static bool deviceListIncludesNpu(const std::string& deviceType) {
 //     "Can select" is the strongest statement available: for an explicit "NPU"/"NPU.0" we know,
 //     but for a composite like AUTO:GPU,NPU the choice is OpenVINO's at runtime and is not
 //     reported back through ORT's API, so any string mentioning NPU is treated as maybe-NPU.
+//   - openvino transformer models on a GPU: additionally, some Intel GPUs give wrong outputs from
+//     an OpenVINO transformer graph whose batch dimension is dynamic (correct on the first
+//     inference, wrong afterwards), while a concrete input shape is correct. Fixed-shape padding
+//     lets the backend pass a concrete reshape_input to the EP; convnets measured fine dynamic.
 //   - everything else: off, since those providers handle varying shapes without recompiling.
 //--------------------------------------------------------------
 static bool padsBatchForDevice(const string& providerName, enabled_t padBatchMode, const string& deviceType) {
@@ -484,7 +499,19 @@ static string getThreadProvider(const ComputeContext* ctx, int serverThreadIdx) 
 }
 
 static bool shouldPadBatch(const ComputeContext* ctx, int serverThreadIdx) {
-  return padsBatchForDevice(getThreadProvider(ctx, serverThreadIdx), ctx->padBatchMode, getThreadDeviceType(ctx, serverThreadIdx));
+  const string provider = getThreadProvider(ctx, serverThreadIdx);
+  const string deviceType = getThreadDeviceType(ctx, serverThreadIdx);
+  if(padsBatchForDevice(provider, ctx->padBatchMode, deviceType))
+    return true;
+  // OpenVINO's GPU plugin miscomputes this transformer graph when the batch dimension is dynamic:
+  // on some Intel integrated GPUs it is correct on the first inference after loading and wrong
+  // from then on, while a graph with a concrete batch shape is correct. Running every inference
+  // at a fixed batch and giving the EP a concrete reshape_input (below) makes the graph static.
+  // Transformer nets get the padding; convnets measured fine with dynamic shapes.
+  if(ctx->padBatchMode == enabled_t::Auto && provider == "openvino" &&
+     ctx->modelHasTransformerBlocks && !deviceListIncludesNpu(deviceType))
+    return true;
+  return false;
 }
 
 // Write a message to the log, and also to stderr if the log does not already go to the terminal,
@@ -518,6 +545,8 @@ struct ComputeHandle {
 
   // Pad short batches out to a constant number of rows, see shouldPadBatch().
   bool padBatch;
+  // Concrete batch size every inference runs at when padBatch is set. Zero otherwise.
+  int fixedBatchSize;
   // Only the OpenVINO provider runs the fp32 graph at FP16, which it does unless in FP32 mode.
   bool usingFP16;
 
@@ -525,7 +554,7 @@ struct ComputeHandle {
   // to compute the reference outputs of the startup check.
   ComputeHandle(
     ComputeContext* context, const LoadedModel& loadedModel, Logger* logger, int deviceIdxForThread, int serverThreadIdx,
-    bool requireExactNNLen, bool transformerNHWC, bool isCpuReference)
+    bool requireExactNNLen, bool transformerNHWC, int maxBatchSizeForGraph, bool isCpuReference)
     : ctx(context),
       modelVersion(loadedModel.modelDesc.modelVersion),
       numInputChannels(loadedModel.modelDesc.numInputChannels),
@@ -536,8 +565,10 @@ struct ComputeHandle {
       numScoreValueChannels(loadedModel.modelDesc.numScoreValueChannels),
       numOwnershipChannels(loadedModel.modelDesc.numOwnershipChannels),
       padBatch(!isCpuReference && shouldPadBatch(context, serverThreadIdx)),
+      fixedBatchSize(padBatch ? maxBatchSizeForGraph : 0),
       usingFP16(!isCpuReference && getThreadProvider(context, serverThreadIdx) == "openvino" && context->fp16Mode != enabled_t::False)
   {
+    testAssert(!padBatch || fixedBatchSize > 0);
     // The graph either comes verbatim from a .onnx file, or is emitted here from the .bin.gz weights
     // by the same emitter the TensorRT backend uses. Either way Ort::Session parses it directly. The
     // FP32 node-name lists are ignored, since ORT has no per-node precision API.
@@ -582,6 +613,7 @@ struct ComputeHandle {
       buildParams.nnYLen = ctx->nnYLen;
       buildParams.requireExactNNLen = requireExactNNLen;
       buildParams.transformerNHWC = transformerNHWC;
+      buildParams.transformerOptimize = ctx->transformerOptimize;
       buildParams.scale8Applied = loadedModel.scale8Applied;
       onnxResult = OnnxModelBuilder::build(loadedModel.modelDesc, buildParams, logger);
       onnxBytesPtr = &onnxResult.serializedModel;
@@ -686,6 +718,37 @@ struct ComputeHandle {
       setIfNotEmpty("cache_dir",   ctx->openvinoCacheDir);
       setIfNotEmpty("precision",   ctx->fp16Mode == enabled_t::True ? "FP16" : ctx->fp16Mode == enabled_t::False ? "FP32" : "");
       setIfNotEmpty("num_streams", ctx->openvinoNumStreams);
+
+      // When every inference runs at a fixed batch (padBatch), also tell the EP that fixed shape.
+      // The graph's ONNX batch dimension is symbolic, so without this the EP compiles a dynamic
+      // shape model. A concrete input shape is both faster to run and avoids an OpenVINO GPU
+      // miscomputation of dynamic-batch transformer graphs (see shouldPadBatch).
+      // Not on the NPU: its provider path already disables dynamic shapes internally, and adding
+      // reshape_input there measured slower (the NPU compiles the symbolic-batch graph itself).
+      if(padBatch && !deviceListIncludesNpu(deviceType)) {
+        string reshape;
+        auto addInputShape = [&](const string& name, const vector<int64_t>& dims) {
+          if(!reshape.empty())
+            reshape += ",";
+          reshape += name + "[";
+          for(size_t i = 0; i < dims.size(); i++) {
+            if(i > 0)
+              reshape += ",";
+            reshape += Global::int64ToString(dims[i]);
+          }
+          reshape += "]";
+        };
+        addInputShape("InputSpatial", {fixedBatchSize, numInputChannels, ctx->nnYLen, ctx->nnXLen});
+        addInputShape("InputGlobal", {fixedBatchSize, numInputGlobalChannels, 1, 1});
+        if(numInputMetaChannels > 0)
+          addInputShape("InputMeta", {fixedBatchSize, numInputMetaChannels, 1, 1});
+        // With requireExactNNLen the graph never consumes InputMask, and the ONNX frontend drops
+        // an unused input from the OpenVINO model. Naming it in reshape_input would then fail
+        // with "Input for tensor name 'InputMask' is not found".
+        if(!requireExactNNLen)
+          addInputShape("InputMask", {fixedBatchSize, 1, ctx->nnYLen, ctx->nnXLen});
+        openvinoOpts["reshape_input"] = reshape;
+      }
 
       // Some ORT OpenVINO builds reject optional keys. cache_dir and num_streams are
       // tuning-only, so if the EP rejects the option set, retry without them and degrade
@@ -1099,7 +1162,7 @@ static void computeStartupCheckReference(
       casePtrs.push_back(&c);
     // No logger, since the handle's messages about its provider and graph would read as if they
     // described the handles that serve queries.
-    ComputeHandle reference(ctx, loadedModel, NULL, -1, -1, requireExactNNLen, transformerNHWC, true);
+    ComputeHandle reference(ctx, loadedModel, NULL, -1, -1, requireExactNNLen, transformerNHWC, 0, true);
     std::unique_ptr<InputBuffers, InputBuffersDeleter> inputBuffers(
       NeuralNet::createInputBuffers(&loadedModel, (int)cases.size(), ctx->nnXLen, ctx->nnYLen));
     vector<StartupCheckOutput> outputs = evalStartupCheckCases(&reference, inputBuffers.get(), loadedModel, casePtrs);
@@ -1220,7 +1283,7 @@ ComputeHandle* NeuralNet::createComputeHandle(
   }
   auto makeHandle = [&](bool nhwc) {
     return std::unique_ptr<ComputeHandle>(new ComputeHandle(
-      context, *loadedModel, logger, gpuIdxForThisThread, serverThreadIdx, requireExactNNLen, nhwc, false));
+      context, *loadedModel, logger, gpuIdxForThisThread, serverThreadIdx, requireExactNNLen, nhwc, maxBatchSize, false));
   };
   std::unique_ptr<ComputeHandle> handle = makeHandle(transformerNHWC);
   if(!runCheck || context->startupCheckCases.empty())
@@ -1406,6 +1469,8 @@ void NeuralNet::getOutput(
   // shape stays slow on every call, so running a different batch size well requires recreating
   // the backend with a different maxBatchSize, as the benchmark does.
   const int runBatchSize = gpuHandle->padBatch ? inputBuffers->maxBatchSize : batchSize;
+  if(gpuHandle->padBatch)
+    testAssert(inputBuffers->maxBatchSize == gpuHandle->fixedBatchSize);
   const int nnXLen = gpuHandle->ctx->nnXLen;
   const int nnYLen = gpuHandle->ctx->nnYLen;
   const int modelVersion = gpuHandle->modelVersion;
