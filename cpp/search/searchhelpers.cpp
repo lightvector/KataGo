@@ -340,6 +340,10 @@ bool Search::isAllowedRootMove(Loc moveLoc) const {
     return false;
   }
 
+  if(searchParams.avoidDeadLadderEscapes && moveLoc != Board::PASS_LOC && rootDeadLadderEscapeLoc[moveLoc]) {
+    return false;
+  }
+
   return true;
 }
 

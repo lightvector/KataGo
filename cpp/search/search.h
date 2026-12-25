@@ -123,6 +123,9 @@ struct Search {
 
   //If rootSymmetryPruning==true and the board is symmetric, mask all the equivalent copies of each move except one.
   bool rootSymDupLoc[Board::MAX_ARR_SIZE];
+  //If avoidDeadLadderEscapes==true, mask each move that extends one of the root player's chains in atari to two liberties
+  //when the chain is captured in a ladder anyway. Recomputed at the start of each search.
+  bool rootDeadLadderEscapeLoc[Board::MAX_ARR_SIZE];
   //For each location, the location that the search actually explores for a move there at the root. Equal to the
   //location itself unless rootSymDupLoc masks it, in which case it is the unmasked equivalent copy, or NULL_LOC
   //if there is none. Recomputed at the start of each search.

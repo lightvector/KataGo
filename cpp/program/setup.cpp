@@ -723,6 +723,9 @@ vector<SearchParams> Setup::loadParams(
     if(cfg.contains("rootSymmetryPruning"+idxStr)) params.rootSymmetryPruning = cfg.getBool("rootSymmetryPruning"+idxStr);
     else if(cfg.contains("rootSymmetryPruning"))   params.rootSymmetryPruning = cfg.getBool("rootSymmetryPruning");
     else                                           params.rootSymmetryPruning = (setupFor == SETUP_FOR_ANALYSIS || setupFor == SETUP_FOR_GTP);
+    if(cfg.contains("avoidDeadLadderEscapes"+idxStr)) params.avoidDeadLadderEscapes = cfg.getBool("avoidDeadLadderEscapes"+idxStr);
+    else if(cfg.contains("avoidDeadLadderEscapes"))   params.avoidDeadLadderEscapes = cfg.getBool("avoidDeadLadderEscapes");
+    else                                              params.avoidDeadLadderEscapes = false;
 
     if(cfg.contains("rootDesiredPerChildVisitsCoeff"+idxStr)) params.rootDesiredPerChildVisitsCoeff = cfg.getDouble("rootDesiredPerChildVisitsCoeff"+idxStr, 0.0, 100.0);
     else if(cfg.contains("rootDesiredPerChildVisitsCoeff"))   params.rootDesiredPerChildVisitsCoeff = cfg.getDouble("rootDesiredPerChildVisitsCoeff",        0.0, 100.0);
