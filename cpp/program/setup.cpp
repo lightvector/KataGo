@@ -853,6 +853,12 @@ vector<SearchParams> Setup::loadParams(
     if(cfg.contains("subtreeValueBiasWeightExponent"+idxStr)) params.subtreeValueBiasWeightExponent = cfg.getDouble("subtreeValueBiasWeightExponent"+idxStr, 0.0, 1.0);
     else if(cfg.contains("subtreeValueBiasWeightExponent")) params.subtreeValueBiasWeightExponent = cfg.getDouble("subtreeValueBiasWeightExponent", 0.0, 1.0);
     else params.subtreeValueBiasWeightExponent = 0.85;
+    if(cfg.contains("subtreeValueBiasPriorWeight"+idxStr)) params.subtreeValueBiasPriorWeight = cfg.getDouble("subtreeValueBiasPriorWeight"+idxStr, 0.0, 100.0);
+    else if(cfg.contains("subtreeValueBiasPriorWeight")) params.subtreeValueBiasPriorWeight = cfg.getDouble("subtreeValueBiasPriorWeight", 0.0, 100.0);
+    else params.subtreeValueBiasPriorWeight = 0.0;
+    if(cfg.contains("subtreePolicyBiasFactor"+idxStr)) params.subtreePolicyBiasFactor = cfg.getDouble("subtreePolicyBiasFactor"+idxStr, 0.0, 1.0);
+    else if(cfg.contains("subtreePolicyBiasFactor")) params.subtreePolicyBiasFactor = cfg.getDouble("subtreePolicyBiasFactor", 0.0, 1.0);
+    else params.subtreePolicyBiasFactor = 0.0;
 
     if(cfg.contains("useEvalCache"+idxStr)) params.useEvalCache = cfg.getBool("useEvalCache"+idxStr);
     else if(cfg.contains("useEvalCache"))   params.useEvalCache = cfg.getBool("useEvalCache");

@@ -196,6 +196,12 @@ struct Search {
   MutexPool* mutexPool;
   SubtreeValueBiasTable* subtreeValueBiasTable;
 
+  //Activity of subtreePolicyBiasFactor during the current search, reported in the search log. No effect on the search.
+  mutable std::atomic<int64_t> policyBiasNumReads; //Child selections that used transferred corrections
+  mutable std::atomic<int64_t> policyBiasNumWrites; //Node updates that contributed corrections
+  mutable std::atomic<int64_t> policyBiasShiftMicros; //Sum over reads of the total absolute policy change, times 1e6
+  mutable std::atomic<int64_t> policyBiasInflateMicros; //Sum over reads of the relative local mass change before renormalizing, times 1e6
+
   //Thread pool
   int numThreadsSpawned;
   std::thread* threads;

@@ -250,6 +250,9 @@ struct SearchNode {
   double lastSubtreeValueBiasWeight;
   std::shared_ptr<SubtreeValueBiasEntry> subtreeValueBiasTableEntry;
 
+  //The contribution belongs to this node alone. Do not duplicate it on root promotion.
+  std::unique_ptr<SubtreePolicyBias> policyBias;
+
   //Only valid if useGraphSearch is true.
   //Graph hash of this node.
   //Note that this is NOT a unique key for evaluations due to nodes varying by forceNonTerminal.

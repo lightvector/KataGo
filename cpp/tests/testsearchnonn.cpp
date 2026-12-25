@@ -20,6 +20,58 @@ using namespace TestCommon;
 using namespace TestSearchCommon;
 
 
+static void testSubtreePolicyBias(Search& search) {
+  const Board& board = search.rootBoard;
+  const int x = board.x_size;
+  const Loc origin = Location::getLoc(1,1,x);
+  const Loc left = Location::getLoc(0,1,x);
+  const Loc right = Location::getLoc(2,1,x);
+  const int a = search.getPos(left);
+  const int b = search.getPos(right);
+  const int far = search.getPos(Location::getLoc(8,8,x));
+  const int pass = search.getPos(Board::PASS_LOC);
+
+  SubtreeValueBiasTable table(8);
+  testAssert(table.policyEntries.empty());
+  table.enablePolicy();
+  auto writer = table.getPolicy(P_WHITE,origin,board);
+  auto reader = table.getPolicy(P_WHITE,origin,board);
+  auto unrelated = table.getPolicy(P_BLACK,origin,board);
+  float p[NNPos::MAX_NN_POLICY_SIZE] = {};
+  float buf[NNPos::MAX_NN_POLICY_SIZE];
+  p[a] = p[b] = 0.375f;
+  p[far] = p[pass] = 0.125f;
+  vector<MoreNodeStats> children(2);
+  children[0].prevMoveLoc = left;
+  children[0].weightAdjusted = 18.0;
+  children[1].prevMoveLoc = right;
+  children[1].weightAdjusted = 2.0;
+  auto params = search.searchParams;
+  search.searchParams.subtreePolicyBiasFactor = 0.85;
+  testAssert(search.searchParams != params && search.searchParams.getHash() != params.getHash());
+  writer->update(search,p,children,2);
+  testAssert(writer->adjust(search,p,buf) == p); //No self reinforcement.
+  testAssert(unrelated->adjust(search,p,buf) == p);
+  testAssert(reader->adjust(search,p,buf) == buf);
+  testAssert(buf[a] > p[a] && buf[b] < p[b]);
+  testAssert(std::abs(buf[a]+buf[b]-0.75) < 1e-6);
+  testAssert(buf[far] == p[far] && buf[pass] == p[pass]);
+  float saved = buf[a];
+  writer->update(search,p,children,2);
+  testAssert(reader->adjust(search,p,buf)[a] == saved); //Replacement, not accumulation.
+  p[a] = -1.0f;
+  testAssert(reader->adjust(search,p,buf)[a] == -1.0f);
+  p[a] = 0.375f;
+  writer->remove(1.0);
+  testAssert(reader->adjust(search,p,buf) == p);
+  writer->update(search,p,children,1);
+  testAssert(reader->adjust(search,p,buf) == p);
+  search.searchParams = params;
+  search.searchParams.subtreeValueBiasPriorWeight = 2.5;
+  testAssert(search.searchParams != params && search.searchParams.getHash() != params.getHash());
+  search.searchParams = params;
+}
+
 void Tests::runNNLessSearchTests() {
   cout << "Running neuralnetless search tests" << endl;
   NeuralNet::globalInitialize();
@@ -60,6 +112,7 @@ void Tests::runNNLessSearchTests() {
     BoardHistory hist(board,nextPla,rules,0,BoardHistoryModes(false,false));
 
     search->setPosition(nextPla,board,hist);
+    testSubtreePolicyBias(*search);
     search->runWholeSearch(nextPla);
 
     PrintTreeOptions options;

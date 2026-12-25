@@ -401,6 +401,13 @@ $$MULTIPLE_GPUS
 # subtreeValueBiasFactor = 0.45
 # subtreeValueBiasWeightExponent = 0.85
 
+# Experimental local search corrections. Both are off by default.
+# A positive prior weight shrinks value corrections based on little evidence.
+# The policy factor transfers local reply preferences across matching patterns.
+# To try both, set the prior weight to 2.5 and the policy factor to 0.85.
+# subtreeValueBiasPriorWeight = 0.0
+# subtreePolicyBiasFactor = 0.0
+
 # Use graph search rather than tree search - identify and share search for
 # transpositions.
 # useGraphSearch = true
