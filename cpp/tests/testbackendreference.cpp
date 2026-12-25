@@ -1,6 +1,7 @@
 #include "../tests/tests.h"
 
 #include "../core/fileutils.h"
+#include "../neuralnet/modelversion.h"
 #include "../neuralnet/nneval.h"
 #include "../dataio/sgf.h"
 
@@ -199,6 +200,52 @@ static BackendRefPosData parseBackendRefPosData(const string& line, double defau
   return data;
 }
 
+static void getBackendRefHistAndParams(
+  const BackendRefPosData& data, size_t posIdx, const BoardHistoryModes& modes, BoardHistory& hist, MiscNNInputParams& nnInputParams
+) {
+  Player nextPla = C_EMPTY;
+  bool histOkay = data.sample.tryGetCurrentBoardHistory(data.rules, nextPla, hist, modes);
+  if(!histOkay)
+    throw StringError("Backend reference test: reference position " + Global::uint64ToString((uint64_t)posIdx) + " has illegal moves");
+  const Board& board = hist.getRecentBoard(0);
+  nnInputParams.symmetry = (int)(BoardHistory::getSituationRulesAndKoHash(board,hist,hist.presumedNextMovePla,0.5).hash0 & 7);
+  nnInputParams.policyOptimism = data.policyOptimism;
+  nnInputParams.playoutDoublingAdvantage = data.pda;
+  nnInputParams.maxHistory = data.maxHistory;
+  nnInputParams.passAliveSuicideRulesOverride = modes.alwaysComputePassAliveUnderSuicideRules ? 1 : 0;
+  nnInputParams.excludeTerritoryAdjAtariOverride = modes.excludeTerritoryAdjacentToAtari ? 1 : 0;
+}
+
+void TestCommon::getBackendReferenceInputs(
+  int modelVersion, const BoardHistoryModes& modes, int nnXLen, int nnYLen, bool inputsUseNHWC, bool useMetadata,
+  std::vector<std::unique_ptr<NNResultBuf>>& inputs
+) {
+  const SGFMetadata sgfMeta = SGFMetadata::getProfile("preaz_5k");
+  const std::vector<string> jsonLines = getBackendReferenceJsonData();
+  inputs.clear();
+  for(size_t i = 0; i < jsonLines.size(); i++) {
+    BoardHistory hist;
+    MiscNNInputParams nnInputParams;
+    getBackendRefHistAndParams(parseBackendRefPosData(jsonLines[i],0.0,0.0), i, modes, hist, nnInputParams);
+    const Board& board = hist.getRecentBoard(0);
+    if(board.x_size > nnXLen || board.y_size > nnYLen)
+      continue;
+    auto buf = std::make_unique<NNResultBuf>();
+    buf->rowSpatialBuf.resize((size_t)NNModelVersion::getNumSpatialFeatures(modelVersion) * nnXLen * nnYLen);
+    buf->rowGlobalBuf.resize(NNModelVersion::getNumGlobalFeatures(modelVersion));
+    NNInputs::fillRow(
+      NNModelVersion::getInputsVersion(modelVersion), board, hist, hist.presumedNextMovePla, nnInputParams, nnXLen, nnYLen,
+      inputsUseNHWC, buf->rowSpatialBuf.data(), buf->rowGlobalBuf.data());
+    buf->hasRowMeta = useMetadata;
+    if(useMetadata) {
+      buf->rowMetaBuf.resize(SGFMetadata::METADATA_INPUT_NUM_CHANNELS);
+      SGFMetadata::fillMetadataRow(&sgfMeta, buf->rowMetaBuf.data(), hist.presumedNextMovePla, board.x_size * board.y_size);
+    }
+    buf->policyOptimism = nnInputParams.policyOptimism;
+    inputs.push_back(std::move(buf));
+  }
+}
+
 static double backendRefAvg(const std::vector<double>& vec) {
   if(vec.size() <= 0)
     return 0.0;
@@ -296,19 +343,8 @@ bool Tests::runBackendReferenceTest(
   const SGFMetadata sgfMeta = SGFMetadata::getProfile("preaz_5k");
 
   auto makeHistAndParams = [&](size_t posIdx, BoardHistory& hist, MiscNNInputParams& nnInputParams) {
-    const BackendRefPosData& data = refData[posIdx];
-    Player nextPla = C_EMPTY;
-    bool histOkay = data.sample.tryGetCurrentBoardHistory(data.rules, nextPla, hist, modelModes);
-    if(!histOkay)
-      throw StringError("Backend reference test: reference position " + Global::uint64ToString((uint64_t)posIdx) + " has illegal moves");
-    const Board& board = hist.getRecentBoard(0);
-    nnInputParams.symmetry = (int)(BoardHistory::getSituationRulesAndKoHash(board,hist,hist.presumedNextMovePla,0.5).hash0 & 7);
-    nnInputParams.policyOptimism = data.policyOptimism;
-    nnInputParams.playoutDoublingAdvantage = data.pda;
-    nnInputParams.maxHistory = data.maxHistory;
+    getBackendRefHistAndParams(refData[posIdx], posIdx, modelModes, hist, nnInputParams);
     nnInputParams.nnPolicyTemperature = (float)nnPolicyTemperatureForTest;
-    nnInputParams.passAliveSuicideRulesOverride = modelModes.alwaysComputePassAliveUnderSuicideRules ? 1 : 0;
-    nnInputParams.excludeTerritoryAdjAtariOverride = modelModes.excludeTerritoryAdjacentToAtari ? 1 : 0;
   };
 
   auto evalPosition = [&](size_t posIdx) {

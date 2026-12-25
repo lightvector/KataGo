@@ -805,6 +805,7 @@ if(USE_BACKEND STREQUAL "CUDA")
       target_compile_options(fastcudakernels PRIVATE "--threads=0")
     endif()
     set(NEURALNET_BACKEND_SOURCES ${NEURALNET_BACKEND_SOURCES}
+      neuralnet/fastcuda_calibrate.cpp
       neuralnet/fastcuda_dispatch.cpp
       $<TARGET_OBJECTS:fastcudakernels>
     )

@@ -53,6 +53,7 @@
 #include <map>
 #include <mutex>
 #include <shared_mutex>
+#include <thread>
 #include <tuple>
 
 #include "../neuralnet/modelversion.h"
@@ -62,10 +63,13 @@
 #include "../neuralnet/nneval.h"
 #include "../neuralnet/desc.h"
 #ifdef KATAGO_FASTCUDA
+#include "../neuralnet/fastcuda_calibrate.h"
 #include "../neuralnet/fastcuda_dispatch.h"
+#include "../tests/tests.h"
 #endif
 
 #include "../core/simpleallocator.h"
+#include "../core/timer.h"
 #include "../core/test.h"
 #ifdef KATAGO_GPU_CUDA
 #include "../core/hash.h"
@@ -540,17 +544,57 @@ static SharedDeviceBuf mallocAndCopyToDeviceMaybeShared(
   return out;
 }
 
+#ifdef KATAGO_FASTCUDA
+struct CudaHandles;
+
+// Records fc::ProjectionMoments during FP16 forward passes with a mask, see fastcuda_calibrate.h.
+struct FastCudaMomentsRecorder {
+  using DeviceBuf = std::unique_ptr<void,void(*)(void*)>;
+  struct Sum {
+    DeviceBuf buf;
+    int dim;
+  };
+  std::map<string,Sum> in;
+  std::map<string,Sum> out;
+
+  // x is [batchSize, seqLen, dim] in FP16.
+  void add(
+    const CudaHandles* cudaHandles, std::map<string,Sum>& sums, const string& name,
+    const void* x, const void* mask, int batchSize, int seqLen, int dim);
+  fc::ProjectionMoments read(cudaStream_t stream) const;
+
+private:
+  DeviceBuf maskedBuf = allocate(0);
+  DeviceBuf floatBuf = allocate(0);
+  size_t capacity = 0;
+
+  static DeviceBuf allocate(size_t bytes) {
+    void* p = nullptr;
+    if(bytes > 0)
+      CUDA_ERR("FastCudaMomentsRecorder",cudaMalloc(&p,bytes));
+    return DeviceBuf(p,[](void* q) { (void)cudaFree(q); });
+  }
+};
+#endif
+
 #ifdef KATAGO_GPU_CUDA
 struct CudaHandles {
 #ifdef KATAGO_FASTCUDA
   fc::Mode fastMode = fc::Mode::Off;
   bool hasFastStack = false;
   bool allowV16 = false;
+  // True until the first attention block is built, if the config asks for the first attention and FFN blocks of the
+  // net to stay in FP16. Blocks are built in the order in which they run.
+  bool keepNextPairInFP16 = false;
 
   bool supportsV16(int qDim, int vDim) const {
     return allowV16 && mmaAttentionEnabled && qDim == 32 && vDim == 16;
   }
 
+  // Null unless fastMode is Calibrated.
+  std::shared_ptr<const fc::Calibration> calibration;
+  // Set only while calibrating.
+  FastCudaMomentsRecorder* momentsRecorder = nullptr;
 #endif
   // All kernels, library calls, and inference-time transfers for this handle are issued on this
   // stream, so that multiple NN server threads on one GPU can overlap. The constructor body
@@ -651,6 +695,58 @@ struct CudaHandles {
   CudaHandles(const CudaHandles&) = delete;
   CudaHandles& operator=(const CudaHandles&) = delete;
 };
+
+#ifdef KATAGO_FASTCUDA
+void FastCudaMomentsRecorder::add(
+  const CudaHandles* cudaHandles, std::map<string,Sum>& sums, const string& name,
+  const void* x, const void* mask, int batchSize, int seqLen, int dim
+) {
+  cudaStream_t stream = cudaHandles->stream;
+  const size_t elts = (size_t)batchSize * seqLen * dim;
+  if(elts > capacity) {
+    CUDA_ERR("FastCudaMomentsRecorder",cudaStreamSynchronize(stream));
+    maskedBuf = allocate(elts * sizeof(half));
+    floatBuf = allocate(elts * sizeof(float));
+    capacity = elts;
+  }
+  auto iter = sums.find(name);
+  const bool isNew = iter == sums.end();
+  if(isNew)
+    iter = sums.emplace(name,Sum{allocate((size_t)dim * dim * sizeof(float)),dim}).first;
+  testAssert(iter->second.dim == dim);
+
+  // Off-board points hold values that the net ignores.
+  CUDA_ERR("FastCudaMomentsRecorder",cudaMemsetAsync(maskedBuf.get(),0,elts * sizeof(half),stream));
+  customCudaMaskedResidualAddNHWC((half*)maskedBuf.get(),(const half*)x,(const half*)mask,batchSize,seqLen,dim,stream);
+  customCudaCopyFromHalf((const half*)maskedBuf.get(),(float*)floatBuf.get(),(int)elts,stream);
+  CUDA_ERR("FastCudaMomentsRecorder",cudaPeekAtLastError());
+  const float alpha = 1.0f;
+  const float beta = isNew ? 0.0f : 1.0f;
+  CUBLAS_ERR("FastCudaMomentsRecorder",cublasSsyrk(
+    cudaHandles->cublas,CUBLAS_FILL_MODE_LOWER,CUBLAS_OP_N,dim,batchSize * seqLen,
+    &alpha,(const float*)floatBuf.get(),dim,&beta,(float*)iter->second.buf.get(),dim));
+}
+
+fc::ProjectionMoments FastCudaMomentsRecorder::read(cudaStream_t stream) const {
+  auto readSums = [&](const std::map<string,Sum>& sums, std::map<string,std::vector<float>>& dst) {
+    for(const auto& kv : sums) {
+      const size_t dim = kv.second.dim;
+      std::vector<float>& m = dst[kv.first];
+      m.resize(dim * dim);
+      CUDA_ERR("FastCudaMomentsRecorder",cudaMemcpyAsync(m.data(),kv.second.buf.get(),m.size() * sizeof(float),cudaMemcpyDeviceToHost,stream));
+      CUDA_ERR("FastCudaMomentsRecorder",cudaStreamSynchronize(stream));
+      // Only one triangle was computed.
+      for(size_t i = 0; i < dim; i++)
+        for(size_t j = 0; j < i; j++)
+          m[i*dim+j] = m[j*dim+i];
+    }
+  };
+  fc::ProjectionMoments moments;
+  readSums(in,moments.in);
+  readSums(out,moments.out);
+  return moments;
+}
+#endif
 
 #else  // KATAGO_GPU_HIP
 struct CudaHandles {
@@ -3511,6 +3607,11 @@ struct TransformerAttentionBlock {
 #ifdef DEBUG_INTERMEDIATE_VALUES
     CudaUtils::debugPrint3D(KATAGO_GPU_BACKEND_NAME " Attn RMSNorm out", trunkScratchBuf, batchSize, inChannels, seqLen, usingNHWC, usingFP16, maskBuf);
 #endif
+#ifdef KATAGO_FASTCUDA
+    if(cudaHandles->momentsRecorder != nullptr)
+      cudaHandles->momentsRecorder->add(
+        cudaHandles, cudaHandles->momentsRecorder->in, name, trunkScratchBuf, maskBuf, batchSize, seqLen, inChannels);
+#endif
 
 #ifdef KATAGO_GPU_HIP
     // The dot2 attention path (rocmkernels.h) compacts and re-lays-out Q/K/V in a prep kernel that
@@ -4034,6 +4135,11 @@ struct TransformerAttentionBlock {
       CUDA_ERR(name.c_str(), cudaPeekAtLastError());
     }
 
+#ifdef KATAGO_FASTCUDA
+    if(cudaHandles->momentsRecorder != nullptr)
+      cudaHandles->momentsRecorder->add(
+        cudaHandles, cudaHandles->momentsRecorder->out, name, attnOutBuf.buf, maskBuf, batchSize, seqLen, numHeads * vHeadDim);
+#endif
 
     // Step 5 and 6: Output projection and residual addition.
     // attnOutBuf is [numHeads*vHeadDim, seqLen*batchSize] col-major
@@ -4304,6 +4410,11 @@ struct TransformerFFNBlock {
 #ifdef DEBUG_INTERMEDIATE_VALUES
     CudaUtils::debugPrint3D(KATAGO_GPU_BACKEND_NAME " FFN RMSNorm out", trunkScratchBuf, batchSize, numChannels, seqLen, usingNHWC, usingFP16, maskBuf);
 #endif
+#ifdef KATAGO_FASTCUDA
+    if(cudaHandles->momentsRecorder != nullptr)
+      cudaHandles->momentsRecorder->add(
+        cudaHandles, cudaHandles->momentsRecorder->in, name, trunkScratchBuf, maskBuf, batchSize, seqLen, numChannels);
+#endif
 
     // Steps 2 and 3: linear1 and gate projections, then SwiGLU combining them. When chosen at
     // construction, the CUTLASS fused dual GEMM (CUDA) or a fused GEMM with a SwiGLU epilogue (ROCm,
@@ -4376,6 +4487,11 @@ struct TransformerFFNBlock {
 
 #ifdef DEBUG_INTERMEDIATE_VALUES
     CudaUtils::debugPrint2D(KATAGO_GPU_BACKEND_NAME " FFN SwiGLU", ffnBuf.buf, matBatchSize, ffnChannels, usingFP16);
+#endif
+#ifdef KATAGO_FASTCUDA
+    if(cudaHandles->momentsRecorder != nullptr)
+      cudaHandles->momentsRecorder->add(
+        cudaHandles, cudaHandles->momentsRecorder->out, name, ffnBuf.buf, maskBuf, batchSize, seqLen, ffnChannels);
 #endif
 
     // Step 4 and 5: linear2 projection back to trunk channels, and residual addition.
@@ -4453,9 +4569,13 @@ BlockStack::BlockStack(
 #ifdef KATAGO_FASTCUDA
     if(useFP16 && useNHWC && nnX == 19 && nnY == 19 && cudaHandles->fastMode != fc::Mode::Off) {
       int consumed = 0;
-      auto stack = fc::makeStack(
-        10*cudaHandles->majorComputeCapability + cudaHandles->minorComputeCapability,
-        trunkChannels, descBlocks, i, consumed, cudaHandles->stream);
+      std::shared_ptr<fc::Stack> stack;
+      if(cudaHandles->keepNextPairInFP16 && descBlocks[i].first == TRANSFORMER_ATTENTION_BLOCK_KIND)
+        cudaHandles->keepNextPairInFP16 = false;
+      else
+        stack = fc::makeStack(
+          10*cudaHandles->majorComputeCapability + cudaHandles->minorComputeCapability,
+          trunkChannels, descBlocks, i, consumed, cudaHandles->stream, cudaHandles->calibration.get());
       if(stack) {
         testAssert(consumed > 0 && consumed <= numBlocks-i);
         blocks.emplace_back(FAST_STACK_KIND,make_unique_void(new FastStack(std::move(stack))));
@@ -5826,11 +5946,17 @@ struct Buffers {
 #ifdef KATAGO_GPU_CUDA
 struct ComputeContext {
 #ifdef KATAGO_FASTCUDA
+  // The first compute handle that can run INT8 calibrates, or on failure changes fastMode to Off, before any other
+  // handle that can run INT8 reads these fields.
   fc::Mode fastMode = fc::Mode::Off;
   // Whether the config asks for INT8.
   bool int8Requested = false;
+  bool int8FirstPairFP16 = false;
   // Why fastMode is Off although the config asks for INT8, for the log.
   string int8OffReason;
+  // Shared by all handles, including those on other GPUs.
+  std::shared_ptr<const fc::Calibration> calibration;
+  std::shared_ptr<std::mutex> calibrationMutex = std::make_shared<std::mutex>();
 #endif
   int nnXLen;
   int nnYLen;
@@ -5951,6 +6077,7 @@ ComputeContext* NeuralNet::createComputeContext(
 #ifdef KATAGO_FASTCUDA
   context->fastMode = fc::getMode(cfg);
   context->int8Requested = context->fastMode != fc::Mode::Off;
+  context->int8FirstPairFP16 = cfg.contains("cudaInt8FirstPairFP16") ? cfg.getBool("cudaInt8FirstPairFP16") : false;
   if(context->int8Requested) {
     context->int8OffReason = getInt8OffReason(*context);
     if(context->int8OffReason != "")
@@ -6164,7 +6291,9 @@ struct ComputeHandle {
 #ifdef KATAGO_FASTCUDA
     cudaHandles->fastMode = fastMode;
     if(fastMode != fc::Mode::Off) {
+      cudaHandles->calibration = context->calibration;
       cudaHandles->allowV16 = maxBatchSize <= 65535;
+      cudaHandles->keepNextPairInFP16 = context->int8FirstPairFP16;
     }
 #endif
     cudaHandles->cudaDisableGraphSDPA = context->cudaDisableGraphSDPA;
@@ -6232,7 +6361,8 @@ struct ComputeHandle {
 #ifdef KATAGO_FASTCUDA
     if(logger != NULL && context->int8Requested) {
       if(cudaHandles->hasFastStack)
-        logger->write("Cuda backend: using INT8 for transformer blocks");
+        logger->write(string("Cuda backend: using INT8 for transformer blocks") + (cudaHandles->calibration ? ", calibrated" : "") +
+          (context->int8FirstPairFP16 ? ", first pair of blocks in FP16" : ""));
       else {
         const string reason =
           !useFP16 || !useNHWC ? "it needs FP16 and NHWC" :
@@ -6401,6 +6531,101 @@ static void checkMaxBatchSizeForKernels(const ComputeContext* context, const Loa
     maxBatchSize, numPositions * maxChannels, TensorLimits::MAX_ELEMENTS_INT32_INDEXED);
 }
 
+#ifdef KATAGO_FASTCUDA
+static std::shared_ptr<const fc::Calibration> calibrateInt8(
+  const ComputeContext& context, const LoadedModel* loadedModel, Logger* logger,
+  int gpuIdx, int majorComputeCapability, int minorComputeCapability, bool inputsUseNHWC
+) {
+  const ModelDesc& desc = loadedModel->modelDesc;
+  if(!fc::canCalibrate(desc)) {
+    if(logger != NULL)
+      logger->write("Cuda backend: INT8 calibration skipped, no blocks of this net run in INT8");
+    return std::make_shared<fc::Calibration>();
+  }
+  ClockTimer timer;
+
+  std::vector<std::unique_ptr<NNResultBuf>> positions;
+  TestCommon::getBackendReferenceInputs(
+    desc.modelVersion,
+    BoardHistoryModes(desc.preferPassAliveUnderSuicideRules,desc.preferExcludeTerritoryAdjacentToAtari),
+    context.nnXLen,context.nnYLen,inputsUseNHWC,desc.numInputMetaChannels > 0,positions);
+  const int batchSize = 32;
+  // The offsets use two symmetries of each position to reduce their sampling error. More symmetries
+  // barely reduce it further, since most of it comes from the choice of positions.
+  const int numPasses = 2;
+  std::unique_ptr<InputBuffers,void(*)(InputBuffers*)> inputBuffers(
+    NeuralNet::createInputBuffers(loadedModel,batchSize,context.nnXLen,context.nnYLen),NeuralNet::freeInputBuffers);
+  std::vector<NNOutput> outputs(batchSize);
+  for(NNOutput& output : outputs) {
+    output.nnXLen = context.nnXLen;
+    output.nnYLen = context.nnYLen;
+    output.whiteOwnerMap = NULL;
+  }
+
+  // Evaluates all positions numPasses times, recording the moments in the first pass if a recorder is given.
+  auto evaluate = [&](const ComputeContext& passContext, FastCudaMomentsRecorder* recorder) {
+    const bool requireExactNNLen = false;
+    const bool useFP16 = true;
+    const bool useNHWC = true;
+    ComputeHandle handle(
+      &passContext,loadedModel,NULL,gpuIdx,majorComputeCapability,minorComputeCapability,batchSize,
+      requireExactNNLen,inputsUseNHWC,useFP16,useNHWC);
+    NeuralNet::setIsWarmup(&handle,true);
+    std::vector<fc::RawOutputs> results;
+    std::vector<NNResultBuf*> batch;
+    std::vector<NNOutput*> batchOutputs;
+    for(int pass = 0; pass < numPasses; pass++) {
+      handle.cudaHandles->momentsRecorder = pass == 0 ? recorder : nullptr;
+      for(size_t start = 0; start < positions.size(); start += batchSize) {
+        batch.clear();
+        batchOutputs.clear();
+        for(size_t i = start; i < std::min(positions.size(),start + batchSize); i++) {
+          // Mix the symmetries within each pass, so that the moments cover all of them.
+          positions[i]->symmetry = (int)((i + pass) % SymmetryHelpers::NUM_SYMMETRIES);
+          batch.push_back(positions[i].get());
+          batchOutputs.push_back(&outputs[i - start]);
+        }
+        NeuralNet::getOutput(&handle,inputBuffers.get(),(int)batch.size(),batch.data(),batchOutputs);
+        for(const NNOutput* output : batchOutputs)
+          results.push_back(fc::getRawOutputs(*output));
+      }
+    }
+    return results;
+  };
+
+  ComputeContext passContext = context;
+  // The recorder runs host code within the forward pass, which a replayed graph would skip.
+  passContext.useCudaGraphsMode = enabled_t::False;
+  passContext.fastMode = fc::Mode::Off;
+  FastCudaMomentsRecorder recorder;
+  const std::vector<fc::RawOutputs> reference = evaluate(passContext,&recorder);
+  OwnedComputeStream stream;
+  const fc::ProjectionMoments moments = recorder.read(stream.stream);
+  const double momentsSeconds = timer.getSeconds();
+
+  const int numThreads = std::max(1,std::min(16,(int)std::thread::hardware_concurrency()));
+  std::shared_ptr<fc::Calibration> calibration = fc::solveRounding(desc,moments,numThreads);
+  const double solvedSeconds = timer.getSeconds();
+
+  passContext.fastMode = fc::Mode::Calibrated;
+  passContext.calibration = calibration;
+  const std::vector<fc::RawOutputs> quantized = evaluate(passContext,nullptr);
+  calibration->offsets = fc::fitOffsets(desc.postProcessParams,reference,quantized);
+  if(logger != NULL) {
+    const fc::OutputOffsets& o = calibration->offsets;
+    logger->write(Global::strprintf(
+      "Cuda backend: INT8 calibration with %d positions took %.1fs (FP16 pass %.1fs, rounding %.1fs on %d threads, INT8 pass %.1fs)",
+      (int)positions.size(),timer.getSeconds(),momentsSeconds,solvedSeconds - momentsSeconds,numThreads,
+      timer.getSeconds() - solvedSeconds));
+    logger->write(Global::strprintf(
+      "Cuda backend: INT8 calibration raw output offsets win-loss %.5f scoreMean %.5f scoreStdev %.5f lead %.5f"
+      " varTimeLeft %.5f shorttermWinlossError %.5f shorttermScoreError %.5f",
+      o.winMinusLoss,o.scoreMean,o.scoreStdev,o.lead,o.varTimeLeft,o.shorttermWinlossError,o.shorttermScoreError));
+  }
+  return calibration;
+}
+#endif
+
 #ifdef KATAGO_GPU_CUDA
 ComputeHandle* NeuralNet::createComputeHandle(
   ComputeContext* context,
@@ -6483,6 +6708,24 @@ ComputeHandle* NeuralNet::createComputeHandle(
       " (" + loadedModel->modelDesc.getShortInfoString() + ")"
     );
   }
+
+#ifdef KATAGO_FASTCUDA
+  if(useFP16 && useNHWC && fc::supportsFastKernels(prop.major)) {
+    std::lock_guard<std::mutex> lock(*context->calibrationMutex);
+    if(context->fastMode == fc::Mode::Calibrated && !context->calibration) {
+      try {
+        context->calibration = calibrateInt8(
+          *context,loadedModel,logger,gpuIdxForThisThread,prop.major,prop.minor,inputsUseNHWC);
+      }
+      catch(const std::exception& e) {
+        if(logger != NULL)
+          logger->write(string("WARNING: Cuda backend: INT8 calibration failed: ") + e.what());
+        context->fastMode = fc::Mode::Off;
+        context->int8OffReason = "calibration failed";
+      }
+    }
+  }
+#endif
 
   // A persisting-L2 access policy window on the trunk residual buffer was tried here and
   // removed (see git history): it measured -10% to -30% on H100 and slightly negative on
@@ -7266,6 +7509,10 @@ void NeuralNet::getOutput(
     else {
       ASSERT_UNREACHABLE;
     }
+#ifdef KATAGO_FASTCUDA
+    if(cudaHandles->hasFastStack && cudaHandles->calibration)
+      fc::subtractOffsets(cudaHandles->calibration->offsets,*output);
+#endif
   }
 
 }

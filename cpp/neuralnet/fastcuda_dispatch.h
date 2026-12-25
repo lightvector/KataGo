@@ -15,9 +15,10 @@ namespace fc {
 
 enum class Mode {
   Off,        // No INT8.
-  Generic     // INT8 with every weight rounded to nearest.
+  Generic,    // INT8 with every weight rounded to nearest.
+  Calibrated  // INT8 with weights and output offsets found when the net is loaded, see fastcuda_calibrate.h.
 };
-// Reads cudaUseInt8.
+// Reads cudaUseInt8 and cudaInt8Calibration.
 Mode getMode(ConfigParser& cfg);
 // Whether the current device can run the kernels, and this executable contains them for it.
 bool supportsFastKernels(int majorComputeCapability);
@@ -33,11 +34,12 @@ void rotateRows(std::vector<float>& w, int channels);
 // have similar magnitudes. Returns the factor applied to each V row.
 std::vector<float> balanceValues(HostPair& pair, int channels);
 
+struct Calibration;
 // Finds the longest run of supported pairs starting at blocks[start], uploads it, and sets consumed to its number of
-// blocks. Returns null if there is none.
+// blocks. Returns null if there is none. calibration may be null, and must outlive the stack.
 std::shared_ptr<Stack> makeStack(
   int sm, int channels, const std::vector<std::pair<int,unique_ptr_void>>& blocks,
-  int start, int& consumed, cudaStream_t stream);
+  int start, int& consumed, cudaStream_t stream, const Calibration* calibration);
 
 } // namespace fc
 

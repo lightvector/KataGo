@@ -1,4 +1,5 @@
 #include "../neuralnet/fastcuda_dispatch.h"
+#include "../neuralnet/fastcuda_calibrate.h"
 
 #include <cuda_runtime.h>
 #include <algorithm>
@@ -6,7 +7,7 @@
 #include <cstdint>
 #include <map>
 #include <mutex>
-#include <utility>
+#include <tuple>
 
 namespace fc {
 
@@ -16,7 +17,10 @@ bool supportsFastKernels(int majorComputeCapability) {
 
 Mode getMode(ConfigParser& cfg) {
   const bool useInt8 = cfg.contains("cudaUseInt8") ? cfg.getBool("cudaUseInt8") : false;
-  return useInt8 ? Mode::Generic : Mode::Off;
+  const bool calibrate = cfg.contains("cudaInt8Calibration") ? cfg.getBool("cudaInt8Calibration") : true;
+  if(!useInt8)
+    return Mode::Off;
+  return calibrate ? Mode::Calibrated : Mode::Generic;
 }
 
 // The structured bindings below name every field of the descriptors. If a field is added to one of them, this stops
@@ -185,7 +189,7 @@ std::vector<float> balanceValues(HostPair& pair, int channelsInt) {
 
 std::shared_ptr<Stack> makeStack(
   int sm, int channels, const std::vector<std::pair<int,unique_ptr_void>>& blocks,
-  int start, int& consumed, cudaStream_t stream
+  int start, int& consumed, cudaStream_t stream, const Calibration* calibration
 ) {
   consumed = 0;
   std::vector<std::pair<const TransformerAttentionDesc*,const TransformerFFNDesc*>> pairs;
@@ -211,7 +215,7 @@ std::shared_ptr<Stack> makeStack(
 
   // Server threads on the same GPU share the weights. The descriptors outlive their compute handles.
   static std::mutex mutex;
-  static std::map<std::pair<int,const void*>,std::weak_ptr<Stack>> cache;
+  static std::map<std::tuple<int,const void*,const Calibration*>,std::weak_ptr<Stack>> cache;
   std::lock_guard<std::mutex> lock(mutex);
   int gpu = 0;
   if(cudaGetDevice(&gpu) != cudaSuccess)
@@ -220,14 +224,18 @@ std::shared_ptr<Stack> makeStack(
     if(i->second.expired()) i = cache.erase(i);
     else ++i;
   }
-  auto& entry = cache[std::make_pair(gpu,(const void*)pairs[0].first)];
+  auto& entry = cache[std::make_tuple(gpu,(const void*)pairs[0].first,calibration)];
   if(auto existing = entry.lock())
     return existing;
 
   std::vector<HostPair> data;
   for(const auto& pair : pairs) {
-    data.push_back(packPair(*pair.first,*pair.second,paddedFfn));
-    balanceValues(data.back(),channels);
+    if(calibration)
+      data.push_back(calibration->layers.at(pair.first));
+    else {
+      data.push_back(packPair(*pair.first,*pair.second,paddedFfn));
+      balanceValues(data.back(),channels);
+    }
   }
   auto result = uploadStack(sm,channels,paddedFfn,data,stream);
   entry = result;
