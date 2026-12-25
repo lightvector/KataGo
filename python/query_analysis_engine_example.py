@@ -83,10 +83,11 @@ class KataGo:
 
         line = ""
         while line == "":
-            if self.katago.poll():
+            line = self.katago.stdout.readline()
+            if line == b"":
+                # End of output: katago exited, whatever its exit code. Leave time for its last stderr output to print.
                 time.sleep(1)
                 raise Exception("Unexpected katago exit")
-            line = self.katago.stdout.readline()
             line = line.decode().strip()
             # print("Got: " + line)
         response = json.loads(line)
