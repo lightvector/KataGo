@@ -293,6 +293,44 @@ BC50 BC50 x 52 y 20
     expect(name,out,expected);
   }
 
+  //============================================================================
+  {
+    //Coordinates in (x,y) form must be on the board
+    Loc loc;
+    testAssert(Location::tryOfString("(0,0)",19,19,loc) && loc == Location::getLoc(0,0,19));
+    testAssert(Location::tryOfString("(18,18)",19,19,loc) && loc == Location::getLoc(18,18,19));
+    testAssert(Location::tryOfString("(12,4)",13,9,loc) && loc == Location::getLoc(12,4,13));
+    testAssert(!Location::tryOfString("(19,0)",19,19,loc));
+    testAssert(!Location::tryOfString("(0,19)",19,19,loc));
+    testAssert(!Location::tryOfString("(-1,0)",19,19,loc));
+    testAssert(!Location::tryOfString("(0,-1)",19,19,loc));
+    testAssert(!Location::tryOfString("(13,0)",13,9,loc));
+    testAssert(!Location::tryOfString("(0,9)",13,9,loc));
+    testAssert(!Location::tryOfString("(5000,5000)",19,19,loc));
+  }
+
+  //============================================================================
+  {
+    //checkConsistency rejects a simple ko point on an occupied location
+    Board board = Board::parseBoard(5,5,R"%%(
+xx...
+x....
+.....
+.....
+.....
+)%%");
+    board.checkConsistency();
+    board.setSimpleKoLoc(Location::getLoc(0,0,5));
+    bool threw = false;
+    try {
+      board.checkConsistency();
+    }
+    catch(const StringError&) {
+      threw = true;
+    }
+    testAssert(threw);
+  }
+
 
   //============================================================================
   {
@@ -1075,6 +1113,54 @@ xoox..xo.
 
   //============================================================================
   {
+    //The white group on top has one liberty, which is also the move that captures the black stone below it.
+    //The answer should not depend on which stone of the group is queried.
+    const char* name = "Ladders 1 Lib, lone liberty is also a capture";
+    vector<Loc> buf;
+    Board board = Board::parseBoard(9,9,R"%%(
+oxooxx...
+...xo....
+..xo.....
+...x.....
+.........
+.........
+.........
+.........
+.........
+)%%");
+
+    out << endl;
+    Board startBoard = board;
+    for(int y = 0; y<board.y_size; y++) {
+      for(int x = 0; x<board.x_size; x++) {
+        Loc loc = Location::getLoc(x,y,board.x_size);
+        if(board.colors[loc] != C_EMPTY)
+          out << (int)board.searchIsLadderCaptured(loc,true,buf);
+        else
+          out << ".";
+      }
+      out << endl;
+    }
+    out << endl;
+    board.checkConsistency();
+    testAssert(boardsSeemEqual(board,startBoard));
+
+    string expected = R"%%(
+001100...
+...00....
+..00.....
+...0.....
+.........
+.........
+.........
+.........
+.........
+)%%";
+    expect(name,out,expected);
+  }
+
+  //============================================================================
+  {
     const char* name = "Ladders 2 Libs";
     vector<Loc> buf;
     vector<Loc> buf2;
@@ -1116,6 +1202,56 @@ xoox..xo.
 .....10..
 1110..01.
 .11.0.000
+
+)%%";
+    expect(name,out,expected);
+  }
+
+  //============================================================================
+  {
+    //The white chain at the bottom left has two liberties. In the attacker-first search, the defender's lone liberty
+    //at a deeper node is also a capture, which the released search mishandled for one of the two stones.
+    const char* name = "Ladders 2 Libs, lone liberty is also a capture deeper in the search";
+    vector<Loc> buf;
+    vector<Loc> buf2;
+    Board board = Board::parseBoard(9,9,R"%%(
+xo..x.o..
+......x.x
+.....x...
+..xx.x.oo
+.xoxxoo..
+o.o....o.
+..x......
+o.x...o..
+oxo......
+)%%");
+
+    out << endl;
+    Board startBoard = board;
+    for(int y = 0; y<board.y_size; y++) {
+      for(int x = 0; x<board.x_size; x++) {
+        Loc loc = Location::getLoc(x,y,board.x_size);
+        if(board.colors[loc] != C_EMPTY)
+          out << (int)board.searchIsLadderCapturedAttackerFirst2Libs(loc,buf,buf2);
+        else
+          out << ".";
+      }
+      out << endl;
+    }
+    out << endl;
+    board.checkConsistency();
+    testAssert(boardsSeemEqual(board,startBoard));
+
+    string expected = R"%%(
+01..0.1..
+......0.0
+.....0...
+..00.0.00
+.010000..
+0.1....0.
+..0......
+1.0...0..
+100......
 
 )%%";
     expect(name,out,expected);
@@ -1965,6 +2101,52 @@ suicideCount 79
   expect("Board undo test move counts",out,expected);
 }
 
+//Counts handicap stones by scanning the opening moves of a single history, as a reference for the move-by-move
+//counting in BoardHistory.
+static int referenceNumHandicapStones(const Board& initialBoard, const vector<Move>& moves, bool assumeMultipleStartingBlackMovesAreHandicap) {
+  int numBlackStones = 0;
+  int numWhiteStones = 0;
+  for(int y = 0; y<initialBoard.y_size; y++) {
+    for(int x = 0; x<initialBoard.x_size; x++) {
+      Loc loc = Location::getLoc(x,y,initialBoard.x_size);
+      if(initialBoard.colors[loc] == C_BLACK)
+        numBlackStones += 1;
+      else if(initialBoard.colors[loc] == C_WHITE)
+        numWhiteStones += 1;
+    }
+  }
+  if(numWhiteStones > 0)
+    return 0;
+  int blackNonPassTurnsToStart = 0;
+  if(assumeMultipleStartingBlackMovesAreHandicap) {
+    for(size_t i = 0; i<moves.size(); i++) {
+      if(moves[i].pla != P_BLACK) {
+        if(i+1 < moves.size() && moves[i+1].pla != P_BLACK) {
+          blackNonPassTurnsToStart = 0;
+          break;
+        }
+        if(moves[i].loc == Board::PASS_LOC)
+          continue;
+        break;
+      }
+      if(moves[i].loc != Board::PASS_LOC && moves[i].loc != Board::NULL_LOC)
+        blackNonPassTurnsToStart += 1;
+    }
+  }
+  int numHandicapStones = numBlackStones + blackNonPassTurnsToStart;
+  return numHandicapStones <= 1 ? 0 : numHandicapStones;
+}
+
+static bool sameScoringState(const BoardHistory::ScoringState& a, const BoardHistory::ScoringState& b) {
+  return
+    a.whiteBonusScore == b.whiteBonusScore &&
+    a.hasButton == b.hasButton &&
+    std::equal(a.secondEncoreStartColors, a.secondEncoreStartColors+Board::MAX_ARR_SIZE, b.secondEncoreStartColors) &&
+    a.setupBlackStones == b.setupBlackStones &&
+    a.openingBlackMoves == b.openingBlackMoves &&
+    a.handicapStage == b.handicapStage;
+}
+
 void Tests::runBoardHandicapTest() {
   cout << "Running board handicap test" << endl;
   {
@@ -2086,6 +2268,198 @@ void Tests::runBoardHandicapTest() {
     testAssert(hist.computeWhiteHandicapBonus() == 0);
   }
 
+  //The incrementally maintained handicap bonus must always equal a from-scratch recomputation, including when
+  //white makes two moves in a row after black's starting moves. Also check that it matches a history that had
+  //its handicap assumption turned on only after the moves were made, as GTP loadsgf does.
+  {
+    for(const char* rulesName: {"chinese","aga"}) {
+      Rules rules = Rules::parseRules(rulesName);
+      const int maxLen = 6;
+      int numSequences = 1;
+      for(int i = 0; i<maxLen; i++)
+        numSequences *= 4;
+      for(int seq = 0; seq<numSequences; seq++) {
+        Board board = Board(19,19);
+        BoardHistory hist(board,P_BLACK,rules,0,BoardHistoryModes(false,false));
+        hist.setAssumeMultipleStartingBlackMovesAreHandicap(true);
+        Board board2 = board;
+        BoardHistory hist2(board2,P_BLACK,rules,0,BoardHistoryModes(false,false));
+        int code = seq;
+        for(int i = 0; i<maxLen; i++) {
+          Player pla = (code & 1) ? P_WHITE : P_BLACK;
+          Loc loc = (code & 2) ? Board::PASS_LOC : Location::getLoc(i,i,board.x_size);
+          code >>= 2;
+          hist.makeBoardMoveAssumeLegal(board, loc, pla, NULL);
+          hist2.makeBoardMoveAssumeLegal(board2, loc, pla, NULL);
+          testAssert(hist.whiteHandicapBonusScore == (float)hist.computeWhiteHandicapBonus());
+          BoardHistory hist3(hist2);
+          hist3.setAssumeMultipleStartingBlackMovesAreHandicap(true);
+          testAssert(hist.whiteHandicapBonusScore == hist3.whiteHandicapBonusScore);
+          testAssert(
+            BoardHistory::getSituationRulesAndKoHash(board,hist,getOpp(pla),0.5) ==
+            BoardHistory::getSituationRulesAndKoHash(board2,hist3,getOpp(pla),0.5)
+          );
+        }
+      }
+    }
+  }
+
+  //Consecutive moves by the same player restart the history, as engines do for moves out of turn.
+  //The restart keeps the handicap count, as one history containing all the moves would count it.
+  auto makeMoveRestartingIfOutOfTurn = [](Board& board, BoardHistory& hist, int x, int y, Player pla) {
+    if(pla != hist.presumedNextMovePla)
+      hist.restartWithPlayerToMove(board,pla);
+    hist.makeBoardMoveAssumeLegal(board, Location::getLoc(x,y,board.x_size), pla, NULL);
+  };
+  {
+    //Handicap stones as consecutive black moves, then later moves out of turn by both players.
+    Board board = Board(19,19);
+    BoardHistory hist(board,P_BLACK,Rules::parseRules("chinese"),0,BoardHistoryModes(false,false));
+    hist.setAssumeMultipleStartingBlackMovesAreHandicap(true);
+    makeMoveRestartingIfOutOfTurn(board,hist,3,3,P_BLACK);
+    makeMoveRestartingIfOutOfTurn(board,hist,15,15,P_BLACK);
+    makeMoveRestartingIfOutOfTurn(board,hist,3,15,P_BLACK);
+    makeMoveRestartingIfOutOfTurn(board,hist,15,3,P_BLACK);
+    makeMoveRestartingIfOutOfTurn(board,hist,16,13,P_WHITE);
+    testAssert(hist.assumeMultipleStartingBlackMovesAreHandicap);
+    testAssert(hist.computeNumHandicapStones() == 4);
+    testAssert(hist.whiteHandicapBonusScore == 4.0f);
+    makeMoveRestartingIfOutOfTurn(board,hist,9,9,P_BLACK);
+    makeMoveRestartingIfOutOfTurn(board,hist,2,16,P_WHITE);
+    makeMoveRestartingIfOutOfTurn(board,hist,16,16,P_WHITE);
+    testAssert(hist.computeNumHandicapStones() == 4);
+    testAssert(hist.whiteHandicapBonusScore == 4.0f);
+    makeMoveRestartingIfOutOfTurn(board,hist,9,10,P_WHITE);
+    testAssert(hist.computeNumHandicapStones() == 4);
+    testAssert(hist.whiteHandicapBonusScore == 4.0f);
+    //The turn number counts every move, including the ones before the restarts.
+    testAssert(hist.getCurrentTurnNumber() == 9);
+  }
+  {
+    //A white move out of turn right after white's first move means a problem setup rather than a handicap game,
+    //same as when counting over a single history with all the moves.
+    Board board = Board(19,19);
+    BoardHistory hist(board,P_BLACK,Rules::parseRules("chinese"),0,BoardHistoryModes(false,false));
+    hist.setAssumeMultipleStartingBlackMovesAreHandicap(true);
+    Board board2 = board;
+    BoardHistory hist2(hist);
+    const int xs[6] = {3,15,3,16,16,2};
+    const int ys[6] = {3,15,15,13,3,2};
+    const Player plas[6] = {P_BLACK,P_BLACK,P_BLACK,P_WHITE,P_WHITE,P_WHITE};
+    for(int i = 0; i<6; i++) {
+      makeMoveRestartingIfOutOfTurn(board,hist,xs[i],ys[i],plas[i]);
+      hist2.makeBoardMoveAssumeLegal(board2, Location::getLoc(xs[i],ys[i],board2.x_size), plas[i], NULL);
+    }
+    testAssert(hist2.computeNumHandicapStones() == 0);
+    testAssert(hist.computeNumHandicapStones() == 0);
+    testAssert(hist.whiteHandicapBonusScore == 0.0f);
+  }
+  {
+    //A restart keeps the cleanup phase.
+    Board board = Board(9,9);
+    BoardHistory hist(board,P_BLACK,Rules::parseRules("japanese"),1,BoardHistoryModes(false,false));
+    makeMoveRestartingIfOutOfTurn(board,hist,4,4,P_BLACK);
+    makeMoveRestartingIfOutOfTurn(board,hist,2,2,P_BLACK);
+    testAssert(hist.encorePhase == 1 && hist.initialEncorePhase == 1);
+    testAssert(hist.getCurrentTurnNumber() == 2);
+    testAssert(hist.moveHistory.size() == 1);
+  }
+
+  {
+    //For every short sequence of moves and passes by either player, from several starting boards, with either player
+    //to move first, and whether or not black's opening moves count as handicap, both one history with all the moves
+    //and one restarting at each move out of turn count handicap as the reference does. That includes changing whether
+    //black's opening moves count after the restarts.
+    Rules rules = Rules::parseRules("chinese");
+    vector<Board> startBoards;
+    startBoards.push_back(Board(9,9));
+    for(int numStones = 1; numStones <= 3; numStones++) {
+      Board board(9,9);
+      board.setStone(Location::getLoc(8,0,9),P_BLACK);
+      if(numStones >= 2)
+        board.setStone(Location::getLoc(0,8,9),P_BLACK);
+      if(numStones >= 3)
+        board.setStone(Location::getLoc(8,8,9),P_WHITE);
+      startBoards.push_back(board);
+    }
+    const int maxLen = 6;
+    for(const Board& startBoard: startBoards) {
+      for(Player initialPla: {P_BLACK,P_WHITE}) {
+        for(bool assumeMultiple: {false,true}) {
+          for(int seq = 0; seq < (1 << (2*maxLen)); seq++) {
+            Board board = startBoard;
+            BoardHistory hist(board,initialPla,rules,0,BoardHistoryModes(false,false));
+            hist.setAssumeMultipleStartingBlackMovesAreHandicap(assumeMultiple);
+            Board restartedBoard = startBoard;
+            BoardHistory restartedHist(hist);
+            vector<Move> moves;
+            int code = seq;
+            for(int i = 0; i<maxLen; i++) {
+              Player pla = (code & 1) ? P_WHITE : P_BLACK;
+              Loc loc = (code & 2) ? Board::PASS_LOC : Location::getLoc(i,i,9);
+              code >>= 2;
+              moves.push_back(Move(loc,pla));
+              hist.makeBoardMoveAssumeLegal(board, loc, pla, NULL);
+              if(pla != restartedHist.presumedNextMovePla)
+                restartedHist.restartWithPlayerToMove(restartedBoard,pla);
+              restartedHist.makeBoardMoveAssumeLegal(restartedBoard, loc, pla, NULL);
+              testAssert(hist.computeNumHandicapStones() == referenceNumHandicapStones(startBoard,moves,assumeMultiple));
+              testAssert(sameScoringState(hist.scoringState,restartedHist.scoringState));
+              testAssert(hist.whiteHandicapBonusScore == restartedHist.whiteHandicapBonusScore);
+              BoardHistory flippedHist(restartedHist);
+              flippedHist.setAssumeMultipleStartingBlackMovesAreHandicap(!assumeMultiple);
+              testAssert(flippedHist.computeNumHandicapStones() == referenceNumHandicapStones(startBoard,moves,!assumeMultiple));
+              //Rebuilding the restarted history from its initial state gives the same situation, as graph search
+              //checks at the start of every search.
+              GraphHash::getGraphHashFromScratch(restartedHist,restartedHist.presumedNextMovePla,11,0.5);
+            }
+          }
+        }
+      }
+    }
+  }
+
+  {
+    //A restart keeps the scoring state rather than recomputing it from the board as clear() does: the button and its
+    //point, the points from moves under territory scoring, and the board at the start of the second cleanup phase.
+    auto checkSameScoringState = [](const vector<Move>& moves, const Rules& rules, int encorePhase) {
+      Board startBoard = Board::parseBoard(9,9,R"%%(
+.........
+.........
+..x...o..
+.........
+.........
+.........
+..x...o..
+.........
+.........
+)%%");
+      Board board = startBoard;
+      BoardHistory hist(board,P_BLACK,rules,encorePhase,BoardHistoryModes(false,false));
+      Board restartedBoard = startBoard;
+      BoardHistory restartedHist(hist);
+      for(const Move& move: moves) {
+        hist.makeBoardMoveAssumeLegal(board, move.loc, move.pla, NULL);
+        if(move.pla != restartedHist.presumedNextMovePla)
+          restartedHist.restartWithPlayerToMove(restartedBoard,move.pla);
+        restartedHist.makeBoardMoveAssumeLegal(restartedBoard, move.loc, move.pla, NULL);
+        testAssert(sameScoringState(hist.scoringState,restartedHist.scoringState));
+        testAssert(hist.encorePhase == restartedHist.encorePhase);
+        GraphHash::getGraphHashFromScratch(restartedHist,restartedHist.presumedNextMovePla,11,0.5);
+      }
+    };
+    auto loc = [](int x, int y) { return Location::getLoc(x,y,9); };
+    //Black takes the button, then moves twice in a row. White must not be able to take the button again.
+    Rules buttonRules = Rules::parseRules("aga-button");
+    testAssert(buttonRules.hasButton);
+    checkSameScoringState({Move(Board::PASS_LOC,P_BLACK), Move(loc(4,4),P_BLACK), Move(Board::PASS_LOC,P_WHITE), Move(loc(4,5),P_BLACK)}, buttonRules, 0);
+    //Territory scoring, with moves out of turn by both players.
+    Rules territoryRules = Rules::parseRules("japanese");
+    checkSameScoringState({Move(loc(4,4),P_BLACK), Move(loc(4,5),P_BLACK), Move(loc(5,5),P_WHITE), Move(loc(5,4),P_WHITE)}, territoryRules, 0);
+    //The second cleanup phase, where moves earn no points and the board at its start matters for scoring.
+    checkSameScoringState({Move(loc(4,4),P_BLACK), Move(loc(4,5),P_BLACK), Move(loc(5,5),P_WHITE), Move(loc(5,4),P_WHITE)}, territoryRules, 2);
+  }
+
 }
 
 void Tests::runBoardStressTest() {
@@ -2187,10 +2561,12 @@ void Tests::runBoardStressTest() {
             testAssert(board.isLegal(loc,pla,multiStoneSuicideLegal[i]));
             testAssert(multiStoneSuicideLegal[i]);
             testAssert(!copy.wouldBeCapture(loc,pla));
+            testAssert(copy.getPosHashAfterMove(loc,pla) == board.pos_hash);
             suicideCount++;
           }
           else {
             testAssert(board.colors[loc] == pla);
+            testAssert(copy.getPosHashAfterMove(loc,pla) == board.pos_hash);
             testAssert(board.getNumLiberties(loc) == copy.getNumLibertiesAfterPlay(loc,pla,1000));
             testAssert(std::min(2,board.getNumLiberties(loc)) == copy.getNumLibertiesAfterPlay(loc,pla,2));
             testAssert(std::min(4,board.getNumLiberties(loc)) == copy.getNumLibertiesAfterPlay(loc,pla,4));

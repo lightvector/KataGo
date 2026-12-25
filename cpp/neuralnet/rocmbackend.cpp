@@ -32,6 +32,9 @@
 #endif
 
 #include "../neuralnet/rocmhelpers.h"
+#include "../neuralnet/rocmkernels.h"
+#include "../neuralnet/rocmckgemm.h"
+#include "../neuralnet/rocmmmagemm.h"
 #include "../neuralnet/rocmutils.h"
 #include "../neuralnet/rocmcudanames.h"
 

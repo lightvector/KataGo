@@ -48,9 +48,11 @@
 #error "Define only one of KATAGO_GPU_CUDA and KATAGO_GPU_HIP (the gates below are if/else)"
 #endif
 
+#include <array>
 #include <atomic>
 #include <map>
 #include <mutex>
+#include <shared_mutex>
 #include <tuple>
 
 #include "../neuralnet/modelversion.h"
@@ -84,6 +86,17 @@ void NeuralNet::globalInitialize() {
 void NeuralNet::globalCleanup() {
   (void)cudaDeviceReset();
 }
+
+// Serializes GPU library calls that pick or build algorithms and kernels: cudnn convolution
+// algorithm queries, and MIOpen convolution solution queries and compiles. These libraries keep
+// process-global caches that are not always safe to update from several handles at once. cudnn
+// 9.8's convolution algorithm query inserts into an unsynchronized global std::map, and NN server
+// threads building their models at the same time intermittently corrupted the heap (double free
+// at exit), segfaulted, or hung. These calls run only while building compute handles.
+// cudnn SDPA plan builds are deliberately not serialized here: they take several seconds per
+// handle, and serializing them multiplied startup time with several server threads. They rely
+// instead on NNEvaluator making one server thread build and warm up its handle first.
+static std::mutex gpuLibraryPlanningMutex;
 
 #ifdef KATAGO_GPU_CUDA
 //---------------------------------------------------------------------------------
@@ -442,8 +455,15 @@ enum class SharedWeightsKind : int {
   CONV_1X1_MATMUL = 2,
   QKV_PACKED = 3,
   FFN_PACKED = 4,
+  // Out-major ([outC][inC]) linear1 then gate weights, for the CUTLASS fused FFN on CUDA.
   FFN_FUSED_PACKED = 5,
   QKV_COMBINED = 6,
+  // Out-major ([outC][inC]) variants used by the ROCm fused GEMM kernels, see rocmTokenGemmFusedOrHipblas.
+  MATMUL_OUT_MAJOR = 7,
+  CONV_1X1_OUT_MAJOR = 8,
+  QKV_COMBINED_OUT_MAJOR = 9,
+  // Out-major linear1 and gate weights interleaved by row, for RocmGemmOp::SWIGLU.
+  FFN_SWIGLU_OUT_MAJOR = 10,
 };
 
 //Upload a weight buffer to the device, taking ownership of the allocation even if the upload
@@ -538,11 +558,18 @@ struct CudaHandles {
   // Set once we have logged that cudaDisableGraphSDPA actually suppressed an otherwise-usable SDPA path,
   // so the message is emitted only a single time per handle rather than on every attention block.
   bool loggedGraphSDPADisabled;
+  // Set during Model construction if some attention block may run cudnn graph SDPA: FP16, SDPA
+  // compiled in and not disabled by cudaDisableGraphSDPA, and the mma kernel either disabled or
+  // not supporting the block's shape. cudnn builds an SDPA execution plan the first time each
+  // batch size is used, so such handles warm up every batch size at startup.
+  bool attentionMayUseCudnnSDPA;
   // Controls whether 1x1 NHWC convs run as a cuBLAS GEMM (vs cuDNN). Auto = matmul iff FP16.
   // True/False force the choice regardless of precision.
   enabled_t use1x1MatmulMode;
-  // Whether attention blocks try the tensor-core mma flash kernel first (requires sm_80+).
+  // Whether attention blocks try the tensor-core mma flash kernel first (requires compute capability 7.5+).
   bool mmaAttentionEnabled;
+  // Whether the mma attention kernel's matrix multiplies accumulate in FP16 instead of FP32.
+  bool mmaAttentionFP16Accum;
   // Fuse each transformer block's masked residual add into the next block's pre-norm kernel.
   // Numerically identical to the unfused path, kept as an escape hatch for debugging and
   // benchmarking.
@@ -580,8 +607,10 @@ struct CudaHandles {
       isWarmup(false),
       cudaDisableGraphSDPA(false),
       loggedGraphSDPADisabled(false),
+      attentionMayUseCudnnSDPA(false),
       use1x1MatmulMode(enabled_t::Auto),
       mmaAttentionEnabled(false),
+      mmaAttentionFP16Accum(true),
       fuseResidualNorm(true),
       combineQKV(true),
       fusedFFNEnabled(false),
@@ -644,6 +673,57 @@ struct CudaHandles {
   // Whether 1x1 NHWC convs run as a hipBLAS GEMM instead of a MIOpen conv, already resolved
   // against the GPU architecture, so Auto here means on. Set before Model construction.
   enabled_t use1x1MatmulMode;
+  // Whether FP16 attention may use the dot2 kernels in rocmkernels.h: the arch has
+  // v_dot2_f32_f16 and rocmUseDot2Attention is not false. Set before Model construction, which
+  // picks the QKV layout by it.
+  bool dot2AttentionEnabled;
+  // Whether the dot2 kernels run instead of trying the CK fused path first: rocmUseDot2Attention
+  // is true, or auto on an arch where dot2 measured faster (rocmDot2AttentionPreferredArch). See
+  // also rocmDot2PreferredForShape.
+  bool dot2AttentionPreferred;
+  // Whether rocmUseDot2Attention = true, which prefers the dot2 kernels for every head shape they
+  // support.
+  bool dot2AttentionForced;
+  bool loggedUsingDot2Attention;
+  // hipDeviceProp_t::multiProcessorCount and warpSize, which size the dot2 attention launch.
+  int numMultiprocessors;
+  int waveSize;
+  // Whether FP16 token GEMMs (transformer projections, NHWC 1x1 convs) may run on the CK DPP GEMM
+  // kernels (rocmckgemm.h) or the matrix core kernels (rocmmmagemm.h, of family mmaFamily), which
+  // fuse neighboring elementwise kernels into the GEMM. fusedGemmEnabled is whether either may.
+  // Set before Model construction, since the layers that use them upload their weights out-major
+  // and fold norms into them for them.
+  bool ckGemmEnabled;
+  bool mmaGemmEnabled;
+  RocmMmaFamily mmaFamily;
+  bool fusedGemmEnabled;
+  // Per GEMM problem {M, N, K, lda, ldb, ldc, op}: the kernel to run, -1 for hipBLAS, a CK instance,
+  // or MMA_GEMM_CANDIDATE_BASE plus a matrix core instance, chosen from timings of the real calls,
+  // see rocmTokenGemmFusedOrHipblas. Only touched by this handle's server thread.
+  struct FusedGemmChoice {
+    // hipBLAS (-1), then the CK and matrix core instances supporting the problem.
+    std::vector<int> candidates;
+    // While undecided, the start and stop events of each timed call, the calls rotating through
+    // the candidates.
+    std::vector<hipEvent_t> sampleEvents;
+    bool decided = false;
+    int instance = -1;
+    FusedGemmChoice() = default;
+    FusedGemmChoice(const FusedGemmChoice&) = delete;
+    FusedGemmChoice& operator=(const FusedGemmChoice&) = delete;
+    ~FusedGemmChoice() {
+      for(hipEvent_t e : sampleEvents)
+        (void)hipEventDestroy(e);
+    }
+  };
+  std::map<std::array<int,6>, FusedGemmChoice> fusedGemmChoices;
+  // Set by rocmTokenGemmFusedOrHipblas whenever a call is still timing candidates or deciding
+  // between them, which records and queries events and so must not be captured in a graph.
+  // Cleared by runForwardMaybeGraph before each uncaptured forward pass.
+  bool fusedGemmTuningActive;
+  // Set while warming up (see NNEvaluator::maybeWarmupComputeHandle). Warmup passes are never
+  // captured as graphs.
+  bool isWarmup;
 
   CudaHandles(int major, int minor, Logger* logger_, bool ckFmhaArchSupported_, bool disableFusedAttention_)
     : majorComputeCapability(major),
@@ -658,7 +738,19 @@ struct CudaHandles {
       loggedUsingCkFmha(false),
       loggedCkFmhaDisabled(false),
       loggedUsing1x1Matmul(false),
-      use1x1MatmulMode(enabled_t::Auto)
+      use1x1MatmulMode(enabled_t::Auto),
+      dot2AttentionEnabled(false),
+      dot2AttentionPreferred(false),
+      dot2AttentionForced(false),
+      loggedUsingDot2Attention(false),
+      numMultiprocessors(0),
+      waveSize(0),
+      ckGemmEnabled(false),
+      mmaGemmEnabled(false),
+      mmaFamily(RocmMmaFamily::NONE),
+      fusedGemmEnabled(false),
+      fusedGemmTuningActive(false),
+      isWarmup(false)
   {
     CUBLAS_ERR("CudaHandles",cublasSetStream(cublas.handle,stream.stream));
     CUDNN_ERR("CudaHandles",cudnnSetStream(cudnn.handle,stream.stream));
@@ -674,6 +766,254 @@ struct CudaHandles {
   CudaHandles(const CudaHandles&) = delete;
   CudaHandles& operator=(const CudaHandles&) = delete;
 };
+#endif
+
+#ifdef KATAGO_GPU_HIP
+// The key of a GEMM problem in CudaHandles::fusedGemmChoices. The input-row RMSNorm changes the cost,
+// so it is part of the problem.
+static std::array<int,6> rocmFusedGemmKey(
+  int tokens, int outChannels, int inChannels, int inStride, int outStride, RocmGemmOp op, bool rmsInput
+) {
+  return {tokens, outChannels, inChannels, inStride, outStride, (int)op | (rmsInput ? 0x100 : 0)};
+}
+
+// Whether the timed choice of rocmTokenGemmFusedOrHipblas for this problem settled on hipBLAS.
+static bool rocmFusedGemmChoseHipblas(
+  const CudaHandles* cudaHandles, int tokens, int outChannels, int inChannels, int inStride, int outStride,
+  RocmGemmOp op, bool rmsInput
+) {
+  auto it = cudaHandles->fusedGemmChoices.find(rocmFusedGemmKey(tokens, outChannels, inChannels, inStride, outStride, op, rmsInput));
+  return it != cudaHandles->fusedGemmChoices.end() && it->second.decided && it->second.instance < 0;
+}
+
+// Candidate number of matrix core instance i in CudaHandles::FusedGemmChoice (CK instances are 0..).
+static constexpr int MMA_GEMM_CANDIDATE_BASE = 1000;
+
+//FP16 GEMM over tokens on the fused GEMM kernels, the CK DPP kernels (rocmckgemm.h) or the matrix
+//core kernels (rocmmmagemm.h), whichever are enabled: the product
+//  p[t][o] = sum_i in[t][i] (row stride inStride) * weights[o][i]
+//with weights out-major, [outC][inC] row-major, and FP32 accumulation, goes to out (row stride
+//outStride) as op says (RocmGemmOp, with params for the custom-epilogue ops). runHipblas must
+//compute the same through hipBLAS (from the layer's in-major weights) and whatever kernels the op
+//folds in. Which kernel is fastest per problem shape is decided by timing the real calls: the calls
+//of each shape rotate through the candidates, each timed with events, until every candidate has
+//GEMM_SAMPLES timings and the last one has completed (polled, never waited for); the candidate with
+//the best median timing runs from then on. Timing in place rather than in isolation matters: back-to-back
+//runs on cache-hot operands rank the candidates differently than the model's interleaved calls do.
+//All candidates compute the same product with FP32 accumulation, so until the choice settles,
+//results differ from the steady state only by summation order (and the fused kernels' FP16 add or
+//single-rounding SwiGLU, see RocmGemmOp). The choice is per handle, so it is not bit-reproducible
+//across runs.
+template<typename RunHipblas>
+static void rocmTokenGemmFusedOrHipblas(
+  CudaHandles* cudaHandles,
+  const string& name,
+  const void* weights,
+  int outChannels,
+  int inChannels,
+  const void* inputBuf,
+  int inStride,
+  void* outputBuf,
+  int outStride,
+  int tokens,
+  RocmGemmOp op,
+  RunHipblas runHipblas,
+  const RocmGemmEpilogueParams* params = nullptr
+) {
+  constexpr int GEMM_SAMPLES = 5;
+  auto runCandidate = [&](int instance) {
+    if(instance < 0) {
+      runHipblas();
+      return;
+    }
+    if(instance >= MMA_GEMM_CANDIDATE_BASE) {
+      rocmMmaGemmRun(
+        cudaHandles->mmaFamily, instance - MMA_GEMM_CANDIDATE_BASE, op,
+        (const half*)inputBuf, inStride, (const half*)weights, inChannels, (half*)outputBuf, outStride,
+        tokens, outChannels, inChannels, cudaHandles->stream, params);
+    }
+    else {
+#if KATAGO_ROCM_HAS_CK_GEMM
+      rocmCkGemmRun(
+        instance, op,
+        (const half*)inputBuf, inStride, (const half*)weights, inChannels, (half*)outputBuf, outStride,
+        tokens, outChannels, inChannels, cudaHandles->stream, params);
+#else
+      ASSERT_UNREACHABLE;
+#endif
+    }
+    CUDA_ERR(name.c_str(), hipPeekAtLastError());
+  };
+  const std::array<int,6> key = rocmFusedGemmKey(
+    tokens, outChannels, inChannels, inStride, outStride, op, params != nullptr && params->rmsRowSumSq != nullptr);
+  CudaHandles::FusedGemmChoice& choice = cudaHandles->fusedGemmChoices[key];
+  if(!choice.decided) {
+    cudaHandles->fusedGemmTuningActive = true;
+    if(choice.candidates.empty()) {
+      // hipBLAS always competes. For the custom-epilogue ops it also runs the kernels the op folds
+      // in: that loses to CK on RDNA2, but on archs with matrix cores hipBLAS can win at large sizes.
+      choice.candidates.push_back(-1);
+#if KATAGO_ROCM_HAS_CK_GEMM
+      if(cudaHandles->ckGemmEnabled) {
+        for(int i = 0; i < rocmCkGemmNumInstances(); i++) {
+          if(rocmCkGemmSupports(i, op, tokens, outChannels, inChannels, inStride, inChannels, outStride))
+            choice.candidates.push_back(i);
+        }
+      }
+#endif
+      if(cudaHandles->mmaGemmEnabled) {
+        for(int i = 0; i < rocmMmaGemmNumInstances(cudaHandles->mmaFamily); i++) {
+          if(rocmMmaGemmSupports(cudaHandles->mmaFamily, i, op, tokens, outChannels, inChannels, inStride, inChannels, outStride))
+            choice.candidates.push_back(MMA_GEMM_CANDIDATE_BASE + i);
+        }
+      }
+    }
+    const size_t numTaken = choice.sampleEvents.size() / 2;
+    bool samplesReady = false;
+    if(numTaken >= choice.candidates.size() * GEMM_SAMPLES) {
+      const hipError_t status = hipEventQuery(choice.sampleEvents.back());
+      if(status != hipErrorNotReady)
+        CUDA_ERR(name.c_str(), status);
+      samplesReady = status == hipSuccess;
+    }
+    if(!samplesReady) {
+      const int candidate = choice.candidates[numTaken % choice.candidates.size()];
+      hipEvent_t start, stop;
+      CUDA_ERR(name.c_str(), hipEventCreate(&start));
+      choice.sampleEvents.push_back(start);
+      CUDA_ERR(name.c_str(), hipEventCreate(&stop));
+      choice.sampleEvents.push_back(stop);
+      CUDA_ERR(name.c_str(), hipEventRecord(start, cudaHandles->stream));
+      runCandidate(candidate);
+      CUDA_ERR(name.c_str(), hipEventRecord(stop, cudaHandles->stream));
+      return;
+    }
+    // The candidate with the best (smallest) median sample wins, except that hipBLAS, the first
+    // candidate, keeps the problem unless another candidate is at least HIPBLAS_MARGIN faster. The
+    // median rather than the minimum: with close candidates, the minimum favors the ones whose times
+    // vary more, which then lose in steady state. The margin, because even the median of in-place
+    // samples slightly favors the fused kernels: on gfx11 at large batch sizes, choices they won by a
+    // few percent left whole forward passes slower. Every sample has completed: the stream ran them in
+    // order.
+    constexpr float HIPBLAS_MARGIN = 0.03f;
+    vector<vector<float>> samples(choice.candidates.size());
+    for(size_t s = 0; s < numTaken; s++) {
+      float ms = 0.0f;
+      CUDA_ERR(name.c_str(), hipEventElapsedTime(&ms, choice.sampleEvents[2 * s], choice.sampleEvents[2 * s + 1]));
+      samples[s % choice.candidates.size()].push_back(ms);
+    }
+    vector<float> bestMs(choice.candidates.size(), 1e30f);
+    for(size_t j = 0; j < choice.candidates.size(); j++) {
+      std::sort(samples[j].begin(), samples[j].end());
+      if(!samples[j].empty())
+        bestMs[j] = samples[j][samples[j].size() / 2];
+    }
+    size_t best = 0;
+    for(size_t j = 1; j < choice.candidates.size(); j++) {
+      if(bestMs[j] < (best == 0 ? bestMs[0] * (1.0f - HIPBLAS_MARGIN) : bestMs[best]))
+        best = j;
+    }
+    choice.instance = choice.candidates[best];
+    choice.decided = true;
+    for(hipEvent_t e : choice.sampleEvents)
+      CUDA_ERR(name.c_str(), hipEventDestroy(e));
+    choice.sampleEvents.clear();
+  }
+  runCandidate(choice.instance);
+}
+
+//ROCm FP16: out[t][o] += sum_i in[t][i] * w[o][i] and normOut = act(out * scale + bias) * mask of the
+//updated out (RocmGemmOp::ADD_NORMACT), a following norm fused into the GEMM that produces its
+//input, with weightsOutMajor for the fused GEMM kernels and weightsInMajor ([inC][outC]) for the
+//hipBLAS candidate. The
+//tokens are batchSize * xySize positions, for the mask ([batchSize][xySize]).
+static void rocmTokenGemmAddNormAct(
+  CudaHandles* cudaHandles,
+  const string& name,
+  const void* weightsOutMajor,
+  const void* weightsInMajor,
+  int outChannels,
+  int inChannels,
+  const void* inputBuf,
+  void* outputBuf,
+  int batchSize,
+  int xySize,
+  const void* maskBuf,
+  const void* scale,
+  const void* bias,
+  int activation,
+  void* normOutBuf
+) {
+  const int tokens = batchSize * xySize;
+  RocmGemmEpilogueParams prm;
+  prm.normAct.out = (half*)normOutBuf;
+  prm.normAct.outStride = outChannels;
+  prm.normAct.scale = (const half*)scale;
+  prm.normAct.bias = (const half*)bias;
+  prm.normAct.mask = (const half*)maskBuf;
+  prm.normAct.activation = activation;
+  auto runHipblas = [&]() {
+#if defined(hipblasVersionMajor) && hipblasVersionMajor >= 2
+    const float alpha = 1.0f;
+    const float beta = 1.0f;
+    CUBLAS_ERR(name.c_str(),hipblasGemmEx(
+      cudaHandles->cublas, HIPBLAS_OP_N, HIPBLAS_OP_N,
+      outChannels, tokens, inChannels,
+      &alpha,
+      weightsInMajor, HIP_R_16F, outChannels,
+      inputBuf, HIP_R_16F, inChannels,
+      &beta,
+      outputBuf, HIP_R_16F, outChannels,
+      HIPBLAS_COMPUTE_32F, HIPBLAS_GEMM_DEFAULT));
+    customCudaApplyCScaleBiasNHWC(
+      (const half*)outputBuf, (half*)normOutBuf, (const half*)scale, (const half*)bias, (const half*)maskBuf,
+      batchSize, xySize, outChannels, activation, cudaHandles->stream);
+    CUDA_ERR(name.c_str(), hipPeekAtLastError());
+#else
+    // Never reached: the fused GEMM kernels are only enabled with hipBLAS 2.0 or newer.
+    (void)weightsInMajor; (void)batchSize; (void)xySize;
+    throw StringError(name + ": the ADD_NORMACT hipBLAS fallback needs hipBLAS 2.0 or newer");
+#endif
+  };
+  rocmTokenGemmFusedOrHipblas(
+    cudaHandles, name, weightsOutMajor, outChannels, inChannels, inputBuf, inChannels, outputBuf, outChannels,
+    tokens, RocmGemmOp::ADD_NORMACT, runHipblas, &prm);
+}
+
+//Transposes in-major [inC][outC] weights (the layout of MatMulLayerDesc) to out-major [outC][inC].
+static vector<float> transposeInMajorWeights(const vector<float>& w, int inChannels, int outChannels) {
+  vector<float> t((size_t)inChannels * outChannels);
+  for(int i = 0; i < inChannels; i++)
+    for(int o = 0; o < outChannels; o++)
+      t[(size_t)o * inChannels + i] = w[(size_t)i * outChannels + o];
+  return t;
+}
+
+//Whether an attention block with this head shape runs the dot2 kernels without trying the CK fused
+//path first. With rocmUseDot2Attention = auto, only at head dim 32: at head dim 64 the CK fused
+//attention was faster on RDNA3 and RDNA4 (dot2 measured 0.85-0.94x of it), while at head dim 32
+//dot2 was faster on every GPU compared.
+static bool rocmDot2PreferredForShape(const CudaHandles* cudaHandles, int numHeads, int numKVHeads, int qHeadDim, int vHeadDim) {
+  return
+    cudaHandles->dot2AttentionPreferred &&
+    rocmDot2AttentionSupportsShape(numHeads, numKVHeads, qHeadDim, vHeadDim) &&
+    (cudaHandles->dot2AttentionForced || qHeadDim == 32);
+}
+
+//Whether TransformerAttentionBlock::apply attempts the CK fused attention path for FP16 attention,
+//given rocmDot2PreferredForShape for the block. Over a handle's lifetime this can only turn from
+//true to false (fusedAttentionRuntimeDisabled), so a false at model construction holds for every
+//apply.
+static bool rocmCkFmhaWillBeTried(const CudaHandles* cudaHandles, bool dot2PreferredForShape) {
+#if KATAGO_ROCM_HAS_CK_FMHA && KATAGO_ROCM_CK_FMHA_ARCH_OK
+  return
+    !cudaHandles->disableFusedAttention && cudaHandles->ckFmhaArchSupported &&
+    !cudaHandles->fusedAttentionRuntimeDisabled && !dot2PreferredForShape;
+#else
+  (void)cudaHandles; (void)dot2PreferredForShape;
+  return false;
+#endif
+}
 #endif
 
 //---------------------------------------------------------------------------------
@@ -835,6 +1175,7 @@ struct CudnnManager {
 
 struct ScratchBuffers {
 
+  const int maxBatchSize;
   const size_t batchXYFloatBytes;
   const size_t batchFloatBytes;
   const size_t batchXYBytes;
@@ -857,11 +1198,12 @@ struct ScratchBuffers {
   ScratchBuffers(const ScratchBuffers&) = delete;
   ScratchBuffers& operator=(const ScratchBuffers&) = delete;
 
-  ScratchBuffers(int maxBatchSize, int nnXLen, int nnYLen, bool useFP16)
-    : batchXYFloatBytes((size_t)maxBatchSize * nnXLen * nnYLen * sizeof(float)),
-      batchFloatBytes((size_t)maxBatchSize * sizeof(float)),
-      batchXYBytes((size_t)maxBatchSize * nnXLen * nnYLen * (useFP16 ? sizeof(half_t) : sizeof(float))),
-      batchBytes((size_t)maxBatchSize * (useFP16 ? sizeof(half_t) : sizeof(float)))
+  ScratchBuffers(int maxBatchSize_, int nnXLen, int nnYLen, bool useFP16)
+    : maxBatchSize(maxBatchSize_),
+      batchXYFloatBytes((size_t)maxBatchSize_ * nnXLen * nnYLen * sizeof(float)),
+      batchFloatBytes((size_t)maxBatchSize_ * sizeof(float)),
+      batchXYBytes((size_t)maxBatchSize_ * nnXLen * nnYLen * (useFP16 ? sizeof(half_t) : sizeof(float))),
+      batchBytes((size_t)maxBatchSize_ * (useFP16 ? sizeof(half_t) : sizeof(float)))
   {
     std::function<void*(size_t)> allocateFunc = [](size_t size) {
       void* buf;
@@ -1035,6 +1377,9 @@ struct ConvLayer {
     ));
     if(useFP16 && tensorCoresSupported)
       CUDNN_ERR(name.c_str(),cudnnSetConvolutionMathType(convolutionDescriptor, CUDNN_TENSOR_OP_MATH));
+    // FP32 mode deliberately keeps the default math type, which on Ampere and newer lets cuDNN use TF32
+    // for convolutions: about twice as fast for convnets, with errors around 0.2-0.5x of FP16's. Setting
+    // the environment variable NVIDIA_TF32_OVERRIDE=0 gives exact FP32, e.g. for reference comparisons.
 
 #if CUDNN_MAJOR >= 8
     convolutionAlgorithms = std::make_unique<ByBatchSize<cudnnConvolutionFwdAlgoPerf_t>>(maxBatchSize);
@@ -1053,6 +1398,9 @@ struct ConvLayer {
       else {
         const cudnnTensorDescriptor_t& inputDescriptor = inputDescriptors[batchSize];
         const cudnnTensorDescriptor_t& outputDescriptor = outputDescriptors[batchSize];
+
+        // Not safe to call concurrently even on different cudnn handles, see gpuLibraryPlanningMutex.
+        std::lock_guard<std::mutex> planningLock(gpuLibraryPlanningMutex);
 
 #if CUDNN_MAJOR >= 8
         int requestedAlgoCount = CUDNN_CONVOLUTION_FWD_ALGO_COUNT;
@@ -1105,7 +1453,6 @@ struct ConvLayer {
         name,
         [&](void*& b){ CudaUtils::mallocAndCopyToDevice(name,weightsTransposed,b,useFP16); },
         desc, SharedWeightsKind::CONV_FILTER, useFP16, cudaHandles->shareModelWeights);
-      (void)cudaDeviceSynchronize();
     }
     else
       filterBuf = mallocAndCopyToDeviceMaybeShared(
@@ -1243,6 +1590,10 @@ struct ConvLayer {
   bool use1x1Matmul;
   int matmulSpatialSize;
   SharedDeviceBuf matmulWeightBuf;
+  // With use1x1Matmul in FP16 when the fused GEMM kernels are enabled, also the desc weights
+  // unchanged, [outC, inC] (out-major), for the fused GEMM kernels via rocmTokenGemmFusedOrHipblas, which
+  // falls back to hipBLAS on matmulWeightBuf where that is faster.
+  SharedDeviceBuf matmulWeightOutMajorBuf;
   // Set when MIOpen's only NHWC solution for this conv is its naive fallback. The conv is then
   // re-expressed as NCHW at runtime, transposing the input and output around it.
   bool useNchwFallback;
@@ -1313,6 +1664,12 @@ struct ConvLayer {
         name + ":matmulW",
         [&](void*& b){ CudaUtils::mallocAndCopyToDevice(name + ":matmulW",wT,b,useFP16); },
         desc, SharedWeightsKind::CONV_1X1_MATMUL, useFP16, cudaHandles->shareModelWeights);
+      if(useFP16 && cudaHandles->fusedGemmEnabled && inChannels % 8 == 0 && outChannels % 8 == 0) {
+        matmulWeightOutMajorBuf = mallocAndCopyToDeviceMaybeShared(
+          name + ":matmulWOutMajor",
+          [&](void*& b){ CudaUtils::mallocAndCopyToDevice(name + ":matmulWOutMajor",desc->weights,b,useFP16); },
+          desc, SharedWeightsKind::CONV_1X1_OUT_MAJOR, useFP16, cudaHandles->shareModelWeights);
+      }
       if(!cudaHandles->loggedUsing1x1Matmul) {
         cudaHandles->loggedUsing1x1Matmul = true;
         if(cudaHandles->logger != NULL)
@@ -1437,6 +1794,9 @@ struct ConvLayer {
     for(int batchSize = 1; batchSize <= maxBatchSize; batchSize++) {
       const miopenTensorDescriptor_t& inputDescriptor = inputDescriptors[batchSize];
       const miopenTensorDescriptor_t& outputDescriptor = outputDescriptors[batchSize];
+      // MIOpen's solution queries and kernel compiles go through process-global find/perf
+      // databases and kernel caches, see gpuLibraryPlanningMutex.
+      std::lock_guard<std::mutex> planningLock(gpuLibraryPlanningMutex);
       size_t availableAlgoCount = 0;
       CUDNN_ERR(name.c_str(),miopenConvolutionForwardGetSolutionCount(
         cudaHandles->cudnn,
@@ -1540,6 +1900,29 @@ struct ConvLayer {
     return workspaceBytes;
   }
 
+  // Whether applyAddNormAct runs: the 1x1 GEMM path in FP16 with the fused GEMM kernels' weights.
+  bool canApplyAddNormAct() const {
+    return use1x1Matmul && usingFP16 && matmulWeightOutMajorBuf.buf != nullptr;
+  }
+  // out += conv1x1(in), and normOut = act(out * scale + bias) * mask of the updated out, see
+  // rocmTokenGemmAddNormAct.
+  void applyAddNormAct(
+    CudaHandles* cudaHandles,
+    int batchSize,
+    const void* inputBuf,
+    void* outputBuf,
+    const void* maskBuf,
+    const void* scale,
+    const void* bias,
+    int activation,
+    void* normOutBuf
+  ) const {
+    testAssert(canApplyAddNormAct());
+    rocmTokenGemmAddNormAct(
+      cudaHandles, name, matmulWeightOutMajorBuf.buf, matmulWeightBuf.buf, outChannels, inChannels, inputBuf, outputBuf,
+      batchSize, matmulSpatialSize, maskBuf, scale, bias, activation, normOutBuf);
+  }
+
   void apply(
     CudaHandles* cudaHandles,
     ScratchBuffers* scratch,
@@ -1565,36 +1948,45 @@ struct ConvLayer {
           &beta, (float*)outputBuf, outChannels));
       }
       else {
+        auto runHipblas = [&]() {
 #if defined(hipblasVersionMajor) && hipblasVersionMajor >= 2
-        // FP32 compute for accuracy, as in MatMulLayer.
-        const float alpha = 1.0f;
-        const float beta = accumulate ? 1.0f : 0.0f;
-        CUBLAS_ERR(name.c_str(),hipblasGemmEx(
-          cudaHandles->cublas,
-          HIPBLAS_OP_N,
-          HIPBLAS_OP_N,
-          outChannels,
-          tokens,
-          inChannels,
-          &alpha,
-          matmulWeightBuf.buf, HIP_R_16F, outChannels,
-          inputBuf, HIP_R_16F, inChannels,
-          &beta,
-          outputBuf, HIP_R_16F, outChannels,
-          HIPBLAS_COMPUTE_32F,
-          HIPBLAS_GEMM_DEFAULT
-        ));
+          // FP32 compute for accuracy, as in MatMulLayer.
+          const float alpha = 1.0f;
+          const float beta = accumulate ? 1.0f : 0.0f;
+          CUBLAS_ERR(name.c_str(),hipblasGemmEx(
+            cudaHandles->cublas,
+            HIPBLAS_OP_N,
+            HIPBLAS_OP_N,
+            outChannels,
+            tokens,
+            inChannels,
+            &alpha,
+            matmulWeightBuf.buf, HIP_R_16F, outChannels,
+            inputBuf, HIP_R_16F, inChannels,
+            &beta,
+            outputBuf, HIP_R_16F, outChannels,
+            HIPBLAS_COMPUTE_32F,
+            HIPBLAS_GEMM_DEFAULT
+          ));
 #else
-        // hipBLAS older than 2.0, below the minimum Compiling.md documents.
-        const cublas_half_t* alpha = (const cublas_half_t*)scratch->oneBuf;
-        const cublas_half_t* betaHalf = (const cublas_half_t*)(accumulate ? scratch->oneBuf : scratch->zeroBuf);
-        CUBLAS_ERR(name.c_str(),cublasHgemm(
-          cudaHandles->cublas, CUBLAS_OP_N, CUBLAS_OP_N,
-          outChannels, tokens, inChannels,
-          alpha, (const cublas_half_t*)matmulWeightBuf.buf, outChannels,
-          (const cublas_half_t*)inputBuf, inChannels,
-          betaHalf, (cublas_half_t*)outputBuf, outChannels));
+          // hipBLAS older than 2.0, below the minimum Compiling.md documents.
+          const cublas_half_t* alpha = (const cublas_half_t*)scratch->oneBuf;
+          const cublas_half_t* betaHalf = (const cublas_half_t*)(accumulate ? scratch->oneBuf : scratch->zeroBuf);
+          CUBLAS_ERR(name.c_str(),cublasHgemm(
+            cudaHandles->cublas, CUBLAS_OP_N, CUBLAS_OP_N,
+            outChannels, tokens, inChannels,
+            alpha, (const cublas_half_t*)matmulWeightBuf.buf, outChannels,
+            (const cublas_half_t*)inputBuf, inChannels,
+            betaHalf, (cublas_half_t*)outputBuf, outChannels));
 #endif
+        };
+        if(matmulWeightOutMajorBuf.buf != nullptr)
+          rocmTokenGemmFusedOrHipblas(
+            cudaHandles, name, matmulWeightOutMajorBuf.buf, outChannels, inChannels,
+            inputBuf, inChannels, outputBuf, outChannels, tokens, accumulate ? RocmGemmOp::ADD : RocmGemmOp::SET,
+            runHipblas);
+        else
+          runHipblas();
       }
       return;
     }
@@ -1611,7 +2003,7 @@ struct ConvLayer {
     // actual batch size would mint (and keep) a separate allocation for every distinct batch size
     // that ever runs.
     size_t outputElts = (size_t)batchSize * outChannels * nnXLen * nnYLen;
-    if(outputElts >= (size_t)2147483647)
+    if(outputElts > (size_t)TensorLimits::MAX_ELEMENTS_INT32_INDEXED)
       throw StringError(name + ": conv output element count exceeds the 32-bit index limit used by the accumulate kernel");
     std::unique_ptr<SizedBuf<void*>> accumBuf;
     void* convOutputBuf = outputBuf;
@@ -1774,15 +2166,23 @@ struct MatMulLayer {
   const int outChannels;
   const bool usingFP16;
   SharedDeviceBuf matBuf;
+  // ROCm only: an additional out-major ([outC][inC]) copy of the weights for the fused GEMM kernels
+  // via rocmTokenGemmFusedOrHipblas. Uploaded for layers that multiply over all board positions
+  // (tokenGemm) when the fused GEMM kernels are enabled. matBuf stays for hipBLAS, which wins on
+  // some shapes.
+  SharedDeviceBuf matBufOutMajor;
 
   MatMulLayer() = delete;
   MatMulLayer(const MatMulLayer&) = delete;
   MatMulLayer& operator=(const MatMulLayer&) = delete;
 
+  // tokenGemm: this layer's apply() always multiplies over every board position of the batch
+  // (transformer projections), so it is worth the fused GEMM path (ROCm only).
   MatMulLayer(
     CudaHandles* cudaHandles,
     const MatMulLayerDesc* desc,
-    bool useFP16
+    bool useFP16,
+    bool tokenGemm = false
   ) :
     name(desc->name),
     inChannels(desc->inChannels),
@@ -1795,6 +2195,16 @@ struct MatMulLayer {
         name,
         [&](void*& b){ CudaUtils::mallocAndCopyToDevice(name,desc->weights,b,useFP16); },
         desc, SharedWeightsKind::MATMUL, useFP16, cudaHandles->shareModelWeights);
+#ifdef KATAGO_GPU_HIP
+      if(tokenGemm && useFP16 && cudaHandles->fusedGemmEnabled && inChannels % 8 == 0 && outChannels % 8 == 0) {
+        matBufOutMajor = mallocAndCopyToDeviceMaybeShared(
+          name + ":outMajor",
+          [&](void*& b){ CudaUtils::mallocAndCopyToDevice(name + ":outMajor",transposeInMajorWeights(desc->weights,inChannels,outChannels),b,useFP16); },
+          desc, SharedWeightsKind::MATMUL_OUT_MAJOR, useFP16, cudaHandles->shareModelWeights);
+      }
+#else
+      (void)tokenGemm;
+#endif
     }
   }
 
@@ -1807,7 +2217,9 @@ struct MatMulLayer {
   }
 
   //If accumulate is true, adds the matmul result into outputBuf (GEMM beta=1) instead of
-  //overwriting it, letting a residual add fuse into the GEMM epilogue.
+  //overwriting it, letting a residual add fuse into the GEMM epilogue. ROCm FP16 only: with
+  //accumulate, rowSumSqOut can receive the sums of squares of the updated output rows (see
+  //TrunkRowSumSq).
   void apply(
     CudaHandles* cudaHandles,
     ScratchBuffers* scratch,
@@ -1816,13 +2228,16 @@ struct MatMulLayer {
     void* outputBuf,
     void* workspaceBuf,
     size_t workspaceBytes,
-    bool accumulate = false
+    bool accumulate = false,
+    float* rowSumSqOut = nullptr
   ) const {
     (void)workspaceBuf;
     (void)workspaceBytes;
     assert(inChannels > 0 && outChannels > 0);
+    testAssert(rowSumSqOut == nullptr || accumulate);
 
     if(!usingFP16) {
+      testAssert(rowSumSqOut == nullptr);
       const float alpha = 1.0f;
       const float beta = accumulate ? 1.0f : 0.0f;
       CUBLAS_ERR(name.c_str(),cublasSgemm(
@@ -1846,27 +2261,50 @@ struct MatMulLayer {
       //FP16 in/out and FP32 compute fixes that and costs nothing in speed. alpha/beta must match
       //the compute type, so they are plain host floats here rather than the half zeroBuf/oneBuf
       //the CUDA path uses.
-      const float alpha = 1.0f;
-      const float beta = accumulate ? 1.0f : 0.0f;
-      CUBLAS_ERR(name.c_str(),hipblasGemmEx(
-        cudaHandles->cublas,
-        HIPBLAS_OP_N,
-        HIPBLAS_OP_N,
-        outChannels,
-        batchSize,
-        inChannels,
-        &alpha,
-        matBuf.buf, HIP_R_16F, outChannels,
-        inputBuf, HIP_R_16F, inChannels,
-        &beta,
-        outputBuf, HIP_R_16F, outChannels,
-        HIPBLAS_COMPUTE_32F,
-        HIPBLAS_GEMM_DEFAULT
-      ));
+      auto runHipblas = [&]() {
+        const float alpha = 1.0f;
+        const float beta = accumulate ? 1.0f : 0.0f;
+        CUBLAS_ERR(name.c_str(),hipblasGemmEx(
+          cudaHandles->cublas,
+          HIPBLAS_OP_N,
+          HIPBLAS_OP_N,
+          outChannels,
+          batchSize,
+          inChannels,
+          &alpha,
+          matBuf.buf, HIP_R_16F, outChannels,
+          inputBuf, HIP_R_16F, inChannels,
+          &beta,
+          outputBuf, HIP_R_16F, outChannels,
+          HIPBLAS_COMPUTE_32F,
+          HIPBLAS_GEMM_DEFAULT
+        ));
+      };
+      auto runHipblasAndRowSumSq = [&]() {
+        runHipblas();
+        if(rowSumSqOut != nullptr)
+          rocmRowSumSq((const half*)outputBuf, rowSumSqOut, batchSize, outChannels, cudaHandles->stream);
+      };
+      if(matBufOutMajor.buf != nullptr && rowSumSqOut != nullptr) {
+        RocmGemmEpilogueParams params;
+        params.rowSumSqOut = rowSumSqOut;
+        rocmTokenGemmFusedOrHipblas(
+          cudaHandles, name, matBufOutMajor.buf, outChannels, inChannels,
+          inputBuf, inChannels, outputBuf, outChannels, batchSize, RocmGemmOp::ADD_ROWSS, runHipblasAndRowSumSq,
+          &params);
+      }
+      else if(matBufOutMajor.buf != nullptr)
+        rocmTokenGemmFusedOrHipblas(
+          cudaHandles, name, matBufOutMajor.buf, outChannels, inChannels,
+          inputBuf, inChannels, outputBuf, outChannels, batchSize, accumulate ? RocmGemmOp::ADD : RocmGemmOp::SET,
+          runHipblas);
+      else
+        runHipblasAndRowSumSq();
 #else
       //CUDA, or hipBLAS older than 2.0 (below ROCm 6.0, itself below the minimum Compiling.md
       //documents). There hipblasGemmEx has no spelling that takes hipblasComputeType_t at all, so
       //keep the FP16-compute path: correct, just less accurate and slower.
+      testAssert(rowSumSqOut == nullptr);
       const cublas_half_t* alpha = (const cublas_half_t*)scratch->oneBuf;
       const cublas_half_t* beta = (const cublas_half_t*)(accumulate ? scratch->oneBuf : scratch->zeroBuf);
       CUBLAS_ERR(name.c_str(),cublasHgemm(
@@ -1887,14 +2325,42 @@ struct MatMulLayer {
 
   }
 
+#ifdef KATAGO_GPU_HIP
+  // Whether applyAddNormAct runs: FP16 with the fused GEMM kernels' weights.
+  bool canApplyAddNormAct() const {
+    return usingFP16 && matBufOutMajor.buf != nullptr;
+  }
+  // output += input * W over batchSize * xySize tokens, and normOut = act(output * scale + bias) * mask
+  // of the updated output, see rocmTokenGemmAddNormAct.
+  void applyAddNormAct(
+    CudaHandles* cudaHandles,
+    int batchSize,
+    int xySize,
+    const void* inputBuf,
+    void* outputBuf,
+    const void* maskBuf,
+    const void* scale,
+    const void* bias,
+    int activation,
+    void* normOutBuf
+  ) const {
+    testAssert(canApplyAddNormAct());
+    rocmTokenGemmAddNormAct(
+      cudaHandles, name, matBufOutMajor.buf, matBuf.buf, outChannels, inChannels, inputBuf, outputBuf,
+      batchSize, xySize, maskBuf, scale, bias, activation, normOutBuf);
+  }
+#endif
+
 };
 
 //---------------------------------------------------------------------------------
 
 //Run `count` GEMMs that share one input (B stride 0) over weight matrices packed contiguously
-//in device memory, writing the outputs at a fixed stride. Used to batch the Q/K/V projections
-//and the FFN linear+gate projections of transformer blocks into single GEMM calls.
-//Precision behavior matches MatMulLayer::apply.
+//in device memory, writing the outputs at a fixed stride, each output row at outputLd elements.
+//Used to batch the Q/K/V projections and the FFN linear+gate projections of transformer blocks
+//into single GEMM calls: outputs one after another (outputStrideElts a whole output, outputLd =
+//outChannels), or interleaved per row (outputStrideElts = outChannels, outputLd = count *
+//outChannels). Precision behavior matches MatMulLayer::apply.
 static void applySharedInputStridedMatMuls(
   CudaHandles* cudaHandles,
   ScratchBuffers* scratch,
@@ -1907,6 +2373,7 @@ static void applySharedInputStridedMatMuls(
   const void* inputBuf,
   void* outputBuf,
   long long outputStrideElts,
+  int outputLd,
   int count
 ) {
   const long long weightStrideElts = (long long)inChannels * outChannels;
@@ -1924,7 +2391,7 @@ static void applySharedInputStridedMatMuls(
       (const float*)packedWeights, outChannels, weightStrideElts,
       (const float*)inputBuf, inChannels, 0LL,
       &beta,
-      (float*)outputBuf, outChannels, outputStrideElts,
+      (float*)outputBuf, outputLd, outputStrideElts,
       count
     ));
   }
@@ -1944,7 +2411,7 @@ static void applySharedInputStridedMatMuls(
       packedWeights, HIP_R_16F, outChannels, weightStrideElts,
       inputBuf, HIP_R_16F, inChannels, 0LL,
       &beta,
-      outputBuf, HIP_R_16F, outChannels, outputStrideElts,
+      outputBuf, HIP_R_16F, outputLd, outputStrideElts,
       count,
       HIPBLAS_COMPUTE_32F,
       HIPBLAS_GEMM_DEFAULT
@@ -1963,7 +2430,7 @@ static void applySharedInputStridedMatMuls(
       (const cublas_half_t*)packedWeights, outChannels, weightStrideElts,
       (const cublas_half_t*)inputBuf, inChannels, 0LL,
       beta,
-      (cublas_half_t*)outputBuf, outChannels, outputStrideElts,
+      (cublas_half_t*)outputBuf, outputLd, outputStrideElts,
       count
     ));
 #endif
@@ -2324,7 +2791,9 @@ struct BlockStack {
     void* trunkBuf,
     void* trunkScratchBuf,
     void* workspaceBuf,
-    size_t workspaceBytes
+    size_t workspaceBytes,
+    const BatchNormLayer* finalNorm = NULL,
+    void* finalNormBuf = NULL
   ) const;
 
 };
@@ -2374,6 +2843,9 @@ struct NestedBottleneckResidualBlock {
     return bytes;
   }
 
+  // When inputNormed is set, preBN of trunkBuf has already been computed into trunkScratchBuf.
+  // With outNorm, also applies outNorm (with maskBuf) to the updated trunk into outNormBuf, fused
+  // into postConv's GEMM where possible.
   void apply(
     CudaHandles* cudaHandles,
     ScratchBuffers* scratch,
@@ -2383,12 +2855,24 @@ struct NestedBottleneckResidualBlock {
     void* maskBuf,
     float* maskSumBuf,
     void* workspaceBuf,
-    size_t workspaceBytes
+    size_t workspaceBytes,
+    bool inputNormed = false,
+    const BatchNormLayer* outNorm = NULL,
+    void* outNormBuf = NULL
   ) const {
     SizedBuf<void*> mid(scratch->allocator, scratch->getBufSizeXY(normActConv1.outChannels));
     SizedBuf<void*> midScratch(scratch->allocator, scratch->getBufSizeXY(normActConv1.outChannels));
     assert(normActConv1.outChannels == normActConv2.inChannels);
-    normActConv1.apply(cudaHandles,scratch,batchSize,false,trunkBuf,trunkScratchBuf,mid.buf,maskBuf,workspaceBuf,workspaceBytes);
+    if(inputNormed) {
+#ifdef DEBUG_INTERMEDIATE_VALUES
+      CudaUtils::debugPrint3D(string("AFTER NORM "), trunkScratchBuf, batchSize, normActConv1.inChannels, normActConv1.nnXLen*normActConv1.nnYLen, normActConv1.usingNHWC, normActConv1.usingFP16);
+#endif
+      normActConv1.conv.apply(cudaHandles,scratch,batchSize,false,trunkScratchBuf,mid.buf,workspaceBuf,workspaceBytes);
+    }
+    else
+      normActConv1.apply(cudaHandles,scratch,batchSize,false,trunkBuf,trunkScratchBuf,mid.buf,maskBuf,workspaceBuf,workspaceBytes);
+    // The inner stack applies postBN to its output (into midScratch, fused into its last linear2
+    // where possible), so only the postConv is left.
     blocks.apply(
       cudaHandles,
       scratch,
@@ -2398,14 +2882,44 @@ struct NestedBottleneckResidualBlock {
       mid.buf,
       midScratch.buf,
       workspaceBuf,
-      workspaceBytes
+      workspaceBytes,
+      &normActConv2.norm,
+      midScratch.buf
     );
-    normActConv2.apply(cudaHandles,scratch,batchSize,true,mid.buf,midScratch.buf,trunkBuf,maskBuf,workspaceBuf,workspaceBytes);
+#ifdef DEBUG_INTERMEDIATE_VALUES
+    CudaUtils::debugPrint3D(string("AFTER NORM "), midScratch.buf, batchSize, normActConv2.inChannels, normActConv2.nnXLen*normActConv2.nnYLen, normActConv2.usingNHWC, normActConv2.usingFP16);
+#else
+#ifdef KATAGO_GPU_HIP
+    if(outNorm != NULL && normActConv2.conv.canApplyAddNormAct() && outNorm->usingFP16 && outNorm->usingNHWC) {
+      normActConv2.conv.applyAddNormAct(
+        cudaHandles, batchSize, midScratch.buf, trunkBuf, maskBuf,
+        outNorm->mergedScaleBuf.buf, outNorm->mergedBiasBuf.buf, outNorm->activation, outNormBuf);
+      return;
+    }
+#endif
+#endif
+    normActConv2.conv.apply(cudaHandles,scratch,batchSize,true,midScratch.buf,trunkBuf,workspaceBuf,workspaceBytes);
+    if(outNorm != NULL)
+      outNorm->apply(cudaHandles,batchSize,trunkBuf,maskBuf,outNormBuf);
   }
 
 };
 
 //------------------------------------------------------------------------------
+
+// ROCm, exact boards: the sums of squares of each trunk row over each 32 channels (the
+// [tokens][channels / 32] layout of RocmGemmOp::ADD_ROWSS), written by the GEMM that last added
+// into the trunk when the next transformer block will use them (produce), so that that block's fused
+// GEMM can apply the pre-norm itself (RocmGemmEpilogueParams::rmsRowSumSq) without an RMSNorm
+// kernel. valid says whether buf holds them for the current trunk: BlockStack::apply clears it before
+// any other block writes the trunk, and a block that needs them while invalid computes them.
+struct TrunkRowSumSq {
+  float* buf = nullptr;
+  bool valid = false;
+  // Set by BlockStack::apply before each block: whether the next block will use the statistics (see
+  // usesTrunkRowSumSq), so whether this block's last GEMM should produce them.
+  bool produce = true;
+};
 
 // Lightweight RMSNorm used inside transformer blocks (weight only, no bias, no spatial modes)
 struct TransformerRMSNormLayer {
@@ -2420,10 +2934,13 @@ struct TransformerRMSNormLayer {
   TransformerRMSNormLayer(const TransformerRMSNormLayer&) = delete;
   TransformerRMSNormLayer& operator=(const TransformerRMSNormLayer&) = delete;
 
+  // With unitGain, normalizes without the gain, which the consumer has folded into its weights
+  // (ROCm, see the foldsPreLNGain of the transformer blocks).
   TransformerRMSNormLayer(
     CudaHandles* cudaHandles,
     const TransformerRMSNormDesc* desc,
-    bool useFP16
+    bool useFP16,
+    bool unitGain = false
   ) :
     name(desc->name),
     numChannels(desc->numChannels),
@@ -2432,7 +2949,10 @@ struct TransformerRMSNormLayer {
   {
     (void)cudaHandles;
     testAssert((int)desc->weight.size() == numChannels);
-    CudaUtils::mallocAndCopyToDevice(name, desc->weight, weightBuf.buf, useFP16);
+    if(unitGain)
+      CudaUtils::mallocAndCopyToDevice(name, vector<float>(numChannels, 1.0f), weightBuf.buf, useFP16);
+    else
+      CudaUtils::mallocAndCopyToDevice(name, desc->weight, weightBuf.buf, useFP16);
     // Allocate a zero buffer for beta (TransformerRMSNorm has no bias)
     vector<float> zeros(numChannels, 0.0f);
     CudaUtils::mallocAndCopyToDevice(name + ":zeroBeta", zeros, zeroBetaBuf.buf, useFP16);
@@ -2624,13 +3144,16 @@ struct TransformerAttentionBlock {
   // three projections run as a single strided-batched GEMM sharing the input. Otherwise the
   // three separate projection layers below are constructed and applied individually.
   const bool sameQKVShapes;
-  // When the mma attention path will consume Q/K/V (FP16, mma-supported shapes), the three
-  // projections instead run as ONE combined GEMM writing an interleaved [tokens, q|k|v]
-  // buffer that downstream kernels read via strides. qkvPackedWeights then holds the
-  // combined interleaved layout (SharedWeightsKind::QKV_COMBINED) instead of the
-  // strided-batched slices.
+  // When the mma attention path (CUDA) or the dot2 attention path (ROCm) will consume Q/K/V, the
+  // three projections instead run as ONE combined GEMM writing an interleaved [tokens, q|k|v]
+  // buffer that downstream kernels read via strides.
+  // qkvPackedWeights then holds the combined interleaved layout (SharedWeightsKind::QKV_COMBINED)
+  // instead of the strided-batched slices.
   const bool useCombinedQKV;
   SharedDeviceBuf qkvPackedWeights;
+  // ROCm only, with useCombinedQKV and the fused GEMM kernels enabled: the combined weights
+  // out-major ([q|k|v][inC]) for the fused GEMM kernels, see rocmTokenGemmFusedOrHipblas.
+  SharedDeviceBuf qkvCombinedOutMajorWeights;
   std::unique_ptr<MatMulLayer> qProj;
   std::unique_ptr<MatMulLayer> kProj;
   std::unique_ptr<MatMulLayer> vProj;
@@ -2642,15 +3165,19 @@ struct TransformerAttentionBlock {
   OwnedDeviceBuf ropeFreqsBuf;
   int ropeNumPairs;
   int ropeNumKVHeads;
+  // ROCm, combined QKV with RoPE: FP32 cos/sin [numKVHeads][seqLen][numPairs] (one head's worth
+  // with ropeEpilogueHeadStride 0 for fixed RoPE) for the fused GEMM's ATTN_QKV epilogue.
+  OwnedDeviceBuf ropeEpilogueCos;
+  OwnedDeviceBuf ropeEpilogueSin;
+  int ropeEpilogueHeadStride;
 
   static bool shouldCombineQKV(CudaHandles* cudaHandles, const TransformerAttentionDesc* desc, bool useFP16) {
-#if defined(DEBUG_INTERMEDIATE_VALUES) || !defined(KATAGO_GPU_CUDA)
+#if defined(DEBUG_INTERMEDIATE_VALUES)
     // The intermediate-value debug prints assume packed per-tensor layouts, so keep them
     // meaningful by never using the interleaved combined layout in debug-print builds.
-    // HIP has no combined-QKV path at all.
     (void)cudaHandles; (void)desc; (void)useFP16;
     return false;
-#else
+#elif defined(KATAGO_GPU_CUDA)
     return
       useFP16 &&
       cudaHandles->mmaAttentionEnabled &&
@@ -2658,8 +3185,49 @@ struct TransformerAttentionBlock {
       desc->qProj.inChannels == desc->kProj.inChannels &&
       desc->qProj.inChannels == desc->vProj.inChannels &&
       customCudaFlashAttentionMmaSupportsShape(desc->numHeads, desc->numKVHeads, desc->qHeadDim, desc->vHeadDim);
+#else
+    // ROCm: one combined GEMM is at least as fast as the three strided-batched projections (0-3%
+    // faster end to end on gfx942 with hipBLAS, more with the CK GEMM kernels on RDNA2). Only
+    // when the dot2 kernels are the sole consumer of Q/K/V, since they apply RoPE themselves and the
+    // CK fused attention path is only set up for separate Q, K and V buffers.
+    const bool dot2SupportsShape =
+      rocmDot2AttentionSupportsShape(desc->numHeads, desc->numKVHeads, desc->qHeadDim, desc->vHeadDim);
+    return
+      useFP16 &&
+      cudaHandles->dot2AttentionEnabled &&
+      dot2SupportsShape &&
+      !rocmCkFmhaWillBeTried(
+        cudaHandles, rocmDot2PreferredForShape(cudaHandles, desc->numHeads, desc->numKVHeads, desc->qHeadDim, desc->vHeadDim)) &&
+      desc->qProj.inChannels == desc->kProj.inChannels &&
+      desc->qProj.inChannels == desc->vProj.inChannels;
 #endif
   }
+
+  // ROCm with the fused GEMM kernels and the combined QKV layout: preLN's gain is folded into the QKV
+  // weights, and preLN, where it still runs, normalizes with a unit gain. Then on exact boards the fused
+  // GEMM can normalize its input rows itself (RocmGemmEpilogueParams::rmsRowSumSq), replacing the
+  // RMSNorm kernel. Without the fused GEMM kernels the fold would gain nothing, so the weights stay as they are.
+  static bool foldsPreLNGain(CudaHandles* cudaHandles, const TransformerAttentionDesc* desc, bool useFP16) {
+#ifdef KATAGO_GPU_HIP
+    return cudaHandles->fusedGemmEnabled && shouldCombineQKV(cudaHandles, desc, useFP16);
+#else
+    (void)cudaHandles; (void)desc; (void)useFP16;
+    return false;
+#endif
+  }
+
+#ifdef KATAGO_GPU_HIP
+  // Exact boards: whether the QKV GEMM can apply preLN from the trunk's row statistics (see
+  // TrunkRowSumSq), and that variant has not lost the timed choice to hipBLAS, which applies preLN
+  // first and would leave the statistics unused.
+  bool usesTrunkRowSumSq(const CudaHandles* cudaHandles, int batchSize) const {
+    if(!useCombinedQKV || qkvCombinedOutMajorWeights.buf == nullptr || inChannels % 32 != 0)
+      return false;
+    const int combinedN = numHeads * qHeadDim + numKVHeads * qHeadDim + numKVHeads * vHeadDim;
+    return !rocmFusedGemmChoseHipblas(
+      cudaHandles, batchSize * nnXLen * nnYLen, combinedN, inChannels, inChannels, combinedN, RocmGemmOp::ATTN_QKV, true);
+  }
+#endif
 
   TransformerAttentionBlock() = delete;
   TransformerAttentionBlock(const TransformerAttentionBlock&) = delete;
@@ -2685,8 +3253,8 @@ struct TransformerAttentionBlock {
     nnYLen(nnY),
     usingFP16(useFP16),
     usingNHWC(useNHWC),
-    preLN(cudaHandles, &desc->preLN, useFP16),
-    outProj(cudaHandles, &desc->outProj, useFP16),
+    preLN(cudaHandles, &desc->preLN, useFP16, foldsPreLNGain(cudaHandles, desc, useFP16)),
+    outProj(cudaHandles, &desc->outProj, useFP16, true),
     sameQKVShapes(
       desc->qProj.inChannels == desc->kProj.inChannels &&
       desc->qProj.inChannels == desc->vProj.inChannels &&
@@ -2695,7 +3263,8 @@ struct TransformerAttentionBlock {
     ),
     useCombinedQKV(shouldCombineQKV(cudaHandles, desc, useFP16)),
     ropeNumPairs(0),
-    ropeNumKVHeads(0)
+    ropeNumKVHeads(0),
+    ropeEpilogueHeadStride(0)
   {
     if(!useNHWC) {
       throw StringError("Transformer blocks with NCHW layout are not yet supported by the " KATAGO_GPU_BACKEND_NAME " backend");
@@ -2711,6 +3280,38 @@ struct TransformerAttentionBlock {
         " channel count (numHeads * headDim) that is a multiple of 8, got " +
         Global::intToString(numHeads * qHeadDim) + ", " + Global::intToString(numKVHeads * qHeadDim) +
         ", " + Global::intToString(numKVHeads * vHeadDim));
+    {
+      // Refuse at load a shape that no attention path can run, rather than failing at the first
+      // evaluation. Mirrors the attention dispatch in apply, where the plain kernel is the last
+      // fallback on both backends. A shape that only a library path (cudnn SDPA, CK fused attention)
+      // might handle is accepted, since only running that path shows whether it supports the shape.
+#ifdef KATAGO_GPU_CUDA
+      const bool kernelHandlesShape =
+        useFP16 && cudaHandles->mmaAttentionEnabled &&
+        customCudaFlashAttentionMmaSupportsShape(numHeads, numKVHeads, qHeadDim, vHeadDim);
+      const bool libraryMayHandleShape =
+        KATAGO_CUDA_HAS_SDPA && useFP16 && !cudaHandles->cudaDisableGraphSDPA && !kernelHandlesShape;
+      if(libraryMayHandleShape)
+        cudaHandles->attentionMayUseCudnnSDPA = true;
+      const string noKernelReason =
+        !useFP16 ? " in FP32" :
+        !KATAGO_CUDA_HAS_SDPA ? " in a build without cuDNN SDPA" :
+        " with cudaDisableGraphSDPA set";
+#else
+      const bool kernelHandlesShape =
+        useFP16 && cudaHandles->dot2AttentionEnabled &&
+        rocmDot2AttentionSupportsShape(numHeads, numKVHeads, qHeadDim, vHeadDim);
+      const bool libraryMayHandleShape =
+        useFP16 &&
+        rocmCkFmhaWillBeTried(
+          cudaHandles, rocmDot2PreferredForShape(cudaHandles, numHeads, numKVHeads, qHeadDim, vHeadDim));
+      const string noKernelReason = !useFP16 ? " in FP32" : " without CK fused attention, which is unavailable or disabled";
+#endif
+      if(!kernelHandlesShape && !libraryMayHandleShape && !customCudaFlashAttentionSupportsShape(qHeadDim, vHeadDim))
+        throw StringError(
+          name + ": " KATAGO_GPU_BACKEND_NAME " backend has no attention kernel for query and value head dims " +
+          Global::intToString(qHeadDim) + " and " + Global::intToString(vHeadDim) + noKernelReason);
+    }
     if(useCombinedQKV) {
 #ifdef KATAGO_GPU_CUDA
       if(!cudaHandles->loggedUsingCombinedQKV) {
@@ -2740,10 +3341,22 @@ struct TransformerAttentionBlock {
           desc->vProj.weights.begin() + (size_t)i * vTot, desc->vProj.weights.begin() + (size_t)(i+1) * vTot,
           packed.begin() + i * combinedN + qTot + kTot);
       }
+      if(foldsPreLNGain(cudaHandles, desc, useFP16)) {
+        for(int i = 0; i < inChannels; i++)
+          for(size_t o = 0; o < combinedN; o++)
+            packed[(size_t)i * combinedN + o] *= desc->preLN.weight[i];
+      }
       qkvPackedWeights = mallocAndCopyToDeviceMaybeShared(
         name + ":qkvCombined",
         [&](void*& b){ CudaUtils::mallocAndCopyToDevice(name + ":qkvCombined", packed, b, useFP16); },
         desc, SharedWeightsKind::QKV_COMBINED, useFP16, cudaHandles->shareModelWeights);
+#ifdef KATAGO_GPU_HIP
+      if(cudaHandles->fusedGemmEnabled)
+        qkvCombinedOutMajorWeights = mallocAndCopyToDeviceMaybeShared(
+          name + ":qkvCombinedOutMajor",
+          [&](void*& b){ CudaUtils::mallocAndCopyToDevice(name + ":qkvCombinedOutMajor", transposeInMajorWeights(packed, inChannels, (int)combinedN), b, useFP16); },
+          desc, SharedWeightsKind::QKV_COMBINED_OUT_MAJOR, useFP16, cudaHandles->shareModelWeights);
+#endif
     }
     else if(sameQKVShapes) {
       vector<float> packed;
@@ -2778,6 +3391,27 @@ struct TransformerAttentionBlock {
         CudaUtils::mallocAndCopyToDevice(name + ":ropeCos", cosTableData.data(), (int)cosTableData.size(), ropeCosTable.buf, useFP16);
         CudaUtils::mallocAndCopyToDevice(name + ":ropeSin", sinTableData.data(), (int)sinTableData.size(), ropeSinTable.buf, useFP16);
       }
+#ifdef KATAGO_GPU_HIP
+      if(useCombinedQKV) {
+        // computeRopeCosSin's layout is [heads][pairs][positions], heads only when learnable.
+        const int seqLen = nnXLen * nnYLen;
+        const int tableHeads = learnableRope ? numKVHeads : 1;
+        vector<float> cosTableData;
+        vector<float> sinTableData;
+        desc->computeRopeCosSin(nnXLen, nnYLen, seqLen, cosTableData, sinTableData);
+        vector<float> cosT((size_t)tableHeads * seqLen * ropeNumPairs);
+        vector<float> sinT((size_t)tableHeads * seqLen * ropeNumPairs);
+        for(int h = 0; h < tableHeads; h++)
+          for(int p = 0; p < ropeNumPairs; p++)
+            for(int pos = 0; pos < seqLen; pos++) {
+              cosT[((size_t)h * seqLen + pos) * ropeNumPairs + p] = cosTableData[((size_t)h * ropeNumPairs + p) * seqLen + pos];
+              sinT[((size_t)h * seqLen + pos) * ropeNumPairs + p] = sinTableData[((size_t)h * ropeNumPairs + p) * seqLen + pos];
+            }
+        CudaUtils::mallocAndCopyToDevice(name + ":ropeEpilogueCos", cosT.data(), (int)cosT.size(), ropeEpilogueCos.buf, false);
+        CudaUtils::mallocAndCopyToDevice(name + ":ropeEpilogueSin", sinT.data(), (int)sinT.size(), ropeEpilogueSin.buf, false);
+        ropeEpilogueHeadStride = learnableRope ? seqLen * ropeNumPairs : 0;
+      }
+#endif
     }
   }
 
@@ -2794,6 +3428,8 @@ struct TransformerAttentionBlock {
   // between consecutive transformer blocks (see BlockStack::apply): a non-NULL *pendingTrunkDelta
   // on entry is added into trunkBuf fused with the pre-norm, and on exit this block's own
   // masked residual delta is left pending in *pendingTrunkDelta instead of being applied.
+  // trunkRowSumSq, if non-NULL (ROCm, exact boards), carries the trunk's row statistics between
+  // transformer blocks, see TrunkRowSumSq.
   void apply(
     CudaHandles* cudaHandles,
     ScratchBuffers* scratch,
@@ -2804,7 +3440,8 @@ struct TransformerAttentionBlock {
     float* maskSumBuf,
     void* workspaceBuf,
     size_t workspaceBytes,
-    void** pendingTrunkDelta = NULL
+    void** pendingTrunkDelta = NULL,
+    TrunkRowSumSq* trunkRowSumSq = NULL
   ) const {
     (void)maskSumBuf;
 
@@ -2815,12 +3452,72 @@ struct TransformerAttentionBlock {
 
     // NHWC: trunk is [N, XY, C]. RMSNorm + mask zeroing, with any deferred residual add fused in.
     const void* pendingDeltaIn = (pendingTrunkDelta != NULL) ? *pendingTrunkDelta : NULL;
-    preLN.apply(cudaHandles, batchSize, seqLen, trunkBuf, trunkScratchBuf, maskBuf, pendingDeltaIn);
+#ifdef KATAGO_GPU_HIP
+    // Exact boards with the combined layout: the QKV GEMM applies preLN itself from the trunk's row
+    // statistics (see foldsPreLNGain and TrunkRowSumSq), unless its hipBLAS candidate runs, which
+    // applies preLN first.
+    const bool preLNInQKVGemm =
+      maskBuf == NULL && pendingDeltaIn == NULL && trunkRowSumSq != NULL && usesTrunkRowSumSq(cudaHandles, batchSize);
+    if(preLNInQKVGemm && !trunkRowSumSq->valid) {
+      rocmRowSumSq((const half*)trunkBuf, trunkRowSumSq->buf, batchSize * seqLen, inChannels, cudaHandles->stream);
+      trunkRowSumSq->valid = true;
+    }
+#else
+    const bool preLNInQKVGemm = false;
+    (void)trunkRowSumSq;
+#endif
+    auto runPreLN = [&]() {
+      preLN.apply(cudaHandles, batchSize, seqLen, trunkBuf, trunkScratchBuf, maskBuf, pendingDeltaIn);
+    };
+    if(!preLNInQKVGemm)
+      runPreLN();
     if(pendingTrunkDelta != NULL)
       *pendingTrunkDelta = NULL;
 
 #ifdef DEBUG_INTERMEDIATE_VALUES
     CudaUtils::debugPrint3D(KATAGO_GPU_BACKEND_NAME " Attn RMSNorm out", trunkScratchBuf, batchSize, inChannels, seqLen, usingNHWC, usingFP16, maskBuf);
+#endif
+
+#ifdef KATAGO_GPU_HIP
+    // The dot2 attention path (rocmkernels.h) compacts and re-lays-out Q/K/V in a prep kernel that
+    // can apply RoPE on the way, replacing Step 3's separate RoPE launch. That only happens when
+    // nothing else will consume Q/K first, i.e. when the CK fused path will not be attempted.
+    const bool dot2SupportsShape = rocmDot2AttentionSupportsShape(numHeads, numKVHeads, qHeadDim, vHeadDim);
+    const bool useDot2Attention = usingFP16 && cudaHandles->dot2AttentionEnabled && dot2SupportsShape;
+    const bool dot2PreferredForShape = rocmDot2PreferredForShape(cudaHandles, numHeads, numKVHeads, qHeadDim, vHeadDim);
+    const bool ckWillBeTried = usingFP16 && rocmCkFmhaWillBeTried(cudaHandles, dot2PreferredForShape);
+    const bool fuseRopeIntoDot2Prep = useRope && useDot2Attention && !ckWillBeTried;
+    // The combined layout is chosen at construction only for dot2 attention as the sole consumer.
+    testAssert(!useCombinedQKV || (useDot2Attention && !ckWillBeTried));
+    RocmAttnRope dot2Rope;
+    if(fuseRopeIntoDot2Prep) {
+      if(learnableRope) {
+        dot2Rope.mode = RocmAttnRope::RECOMPUTE;
+        dot2Rope.freqs = (const float*)ropeFreqsBuf.buf;
+        dot2Rope.nnXLen = nnXLen;
+      }
+      else {
+        dot2Rope.mode = RocmAttnRope::TABLE;
+        dot2Rope.cosTable = (const half*)ropeCosTable.buf;
+        dot2Rope.sinTable = (const half*)ropeSinTable.buf;
+        dot2Rope.learnableTable = false;
+      }
+    }
+    // The dot2 prep's outputs, allocated where first needed. Sized by max batch size like every
+    // transient buffer here, see the comment on qkvBuf.
+    std::unique_ptr<SizedBuf<void*>> dot2KcBuf, dot2VcBuf, dot2PermBuf;
+    auto allocDot2Bufs = [&]() {
+      if(dot2KcBuf != nullptr)
+        return;
+      const size_t kvBytes = rocmDot2AttentionKVBytes(scratch->maxBatchSize, seqLen, numKVHeads, qHeadDim);
+      dot2KcBuf = std::make_unique<SizedBuf<void*>>(scratch->allocator, kvBytes);
+      dot2VcBuf = std::make_unique<SizedBuf<void*>>(scratch->allocator, kvBytes);
+      dot2PermBuf = std::make_unique<SizedBuf<void*>>(scratch->allocator, rocmDot2AttentionPermBytes(scratch->maxBatchSize, seqLen));
+    };
+    // Set when the QKV GEMM has already done the prep's work (RocmGemmOp::ATTN_QKV).
+    bool dot2Prepped = false;
+#else
+    const bool fuseRopeIntoDot2Prep = false;
 #endif
 
     // Step 2: Q/K/V projections
@@ -2840,6 +3537,15 @@ struct TransformerAttentionBlock {
     // the RoPE and mma attention kernels.
     int qStrideElts;
     int kvStrideElts;
+#ifdef KATAGO_GPU_HIP
+    auto runDot2Prep = [&]() {
+      allocDot2Bufs();
+      rocmDot2AttentionPrep(
+        (half*)qPtr, (const half*)kPtr, (const half*)vPtr, (const half*)maskBuf,
+        (half*)dot2KcBuf->buf, (half*)dot2VcBuf->buf, (short*)dot2PermBuf->buf,
+        batchSize, seqLen, numHeads, numKVHeads, qHeadDim, qStrideElts, kvStrideElts, dot2Rope, cudaHandles->stream);
+    };
+#endif
     if(useCombinedQKV) {
       // One combined GEMM writes an interleaved [tokens, q|k|v] buffer, and Q/K/V are interior
       // column slices read via the combined row stride. FP16-only by construction.
@@ -2852,11 +3558,60 @@ struct TransformerAttentionBlock {
       // The mma kernel wants 16-byte-aligned slice pointers, so the interior offsets must be
       // multiples of 8 halfs. True for every real head configuration, so assert.
       testAssert(qTotalDim % 8 == 0 && kTotalDim % 8 == 0);
-      applySharedInputStridedMatMuls(
-        cudaHandles, scratch, usingFP16, name,
-        combinedN, matBatchSize, inChannels,
-        qkvPackedWeights.buf, trunkScratchBuf, qkvBuf.buf, 0, 1
-      );
+      auto runBlas = [&]() {
+        applySharedInputStridedMatMuls(
+          cudaHandles, scratch, usingFP16, name,
+          combinedN, matBatchSize, inChannels,
+          qkvPackedWeights.buf, trunkScratchBuf, qkvBuf.buf, 0, combinedN, 1
+        );
+      };
+#ifdef KATAGO_GPU_HIP
+      if(qkvCombinedOutMajorWeights.buf != nullptr) {
+        if(maskBuf == NULL) {
+          // Exact boards: the GEMM epilogue does the prep's work too (and preLN's, see preLNInQKVGemm),
+          // or the hipBLAS candidate runs hipBLAS and those kernels.
+          allocDot2Bufs();
+          RocmGemmEpilogueParams params;
+          params.rmsRowSumSq = preLNInQKVGemm ? trunkRowSumSq->buf : nullptr;
+          params.rmsEpsilon = preLN.epsilon;
+          RocmGemmAttnQKVOut& attnOut = params.attn;
+          attnOut.kc = (half*)dot2KcBuf->buf;
+          attnOut.vc = (half*)dot2VcBuf->buf;
+          attnOut.perm = (short*)dot2PermBuf->buf;
+          if(useRope) {
+            attnOut.ropeCos = (const float*)ropeEpilogueCos.buf;
+            attnOut.ropeSin = (const float*)ropeEpilogueSin.buf;
+            attnOut.ropeHeadStride = ropeEpilogueHeadStride;
+          }
+          attnOut.seqLen = seqLen;
+          attnOut.numHeads = numHeads;
+          attnOut.numKVHeads = numKVHeads;
+          attnOut.headDim = qHeadDim;
+          attnOut.kScale = rocmDot2AttentionKScale(qHeadDim);
+          auto runBlasAndPrep = [&]() {
+            if(preLNInQKVGemm)
+              runPreLN();
+            runBlas();
+            runDot2Prep();
+          };
+          rocmTokenGemmFusedOrHipblas(
+            cudaHandles, name, qkvCombinedOutMajorWeights.buf, combinedN, inChannels,
+            preLNInQKVGemm ? trunkBuf : trunkScratchBuf, inChannels, qkvBuf.buf, combinedN, matBatchSize,
+            RocmGemmOp::ATTN_QKV, runBlasAndPrep, &params);
+          dot2Prepped = true;
+        }
+        else {
+          rocmTokenGemmFusedOrHipblas(
+            cudaHandles, name, qkvCombinedOutMajorWeights.buf, combinedN, inChannels,
+            trunkScratchBuf, inChannels, qkvBuf.buf, combinedN, matBatchSize, RocmGemmOp::SET, runBlas);
+        }
+      }
+      else {
+        runBlas();
+      }
+#else
+      runBlas();
+#endif
     }
     else {
       qPtr = qkvBuf.buf;
@@ -2876,7 +3631,7 @@ struct TransformerAttentionBlock {
         applySharedInputStridedMatMuls(
           cudaHandles, scratch, usingFP16, name,
           qTotalDim, matBatchSize, inChannels,
-          qkvPackedWeights.buf, trunkScratchBuf, qPtr, strideElts, 3
+          qkvPackedWeights.buf, trunkScratchBuf, qPtr, strideElts, qTotalDim, 3
         );
       }
       else {
@@ -2892,7 +3647,7 @@ struct TransformerAttentionBlock {
 
     // Step 3: Apply RoPE to Q and K
     // Q is [qTotalDim, seqLen*batchSize] column-major = [batchSize*seqLen, qTotalDim] row-major
-    if(useRope) {
+    if(useRope && !fuseRopeIntoDot2Prep) {
       // The fused Q+K kernels assume each KV head maps to a whole number of query heads.
       // Models always satisfy this, but fall back to separate launches if not.
       bool fuseQK = (numHeads % numKVHeads == 0);
@@ -2955,8 +3710,8 @@ struct TransformerAttentionBlock {
 
 #ifdef KATAGO_GPU_CUDA
     // Step 4: Scaled dot-product attention.
-    // Preference order: our tensor-core mma flash kernel (sm_80+, FP16, head dims 32/64), then
-    // cudnn SDPA (FP16 + cudnn >= 8.9.3 + supported GPU), then a scalar online-softmax kernel.
+    // Preference order: our tensor-core mma flash kernel (compute capability 7.5+, FP16, head dims
+    // 32/64), then cudnn SDPA (FP16 + cudnn >= 8.9.3 + supported GPU), then a scalar online-softmax kernel.
     // All paths consume Q/K/V in BSHD layout and produce attnOut in the same layout as expected by outProj:
     //   attnOut: [numHeads*vHeadDim, seqLen*batchSize] col-major = [batchSize*seqLen, numHeads*vHeadDim] row-major.
 
@@ -2969,13 +3724,15 @@ struct TransformerAttentionBlock {
       usedSDPA = customCudaFlashAttentionMma(
         (const half*)qPtr, (const half*)kPtr, (const half*)vPtr, (const half*)maskBuf, (half*)attnOutBuf.buf,
         batchSize, seqLen, numHeads, numKVHeads, qHeadDim, vHeadDim,
-        qStrideElts, kvStrideElts, cudaHandles->stream);
+        qStrideElts, kvStrideElts, cudaHandles->mmaAttentionFP16Accum, cudaHandles->stream);
       if(usedSDPA) {
         CUDA_ERR(name.c_str(), cudaPeekAtLastError());
         if(!cudaHandles->loggedUsingMmaAttention) {
           cudaHandles->loggedUsingMmaAttention = true;
           if(cudaHandles->logger != NULL)
-            cudaHandles->logger->write("Cuda backend: using tensor-core mma flash attention kernel");
+            cudaHandles->logger->write(
+              string("Cuda backend: using tensor-core mma flash attention kernel") +
+              (cudaHandles->mmaAttentionFP16Accum ? "" : " with FP32 accumulation"));
         }
       }
       else if(!cudaHandles->loggedMmaAttentionRejectedShape) {
@@ -3061,17 +3818,16 @@ struct TransformerAttentionBlock {
     }
 #endif
 #else  // KATAGO_GPU_HIP
-    // Step 4: Scaled dot-product attention. When enabled and available, try the CK FMHA fused path
-    // first (only supports FP16, matching the CUDA backend's cudnn-frontend SDPA path, which is
-    // also FP16-only). Otherwise, or if CK reports the shape/traits as unsupported at runtime,
-    // fall back to the plain online-softmax kernel, which is fully adequate at KataGo's sequence
-    // lengths.
+    // Step 4: Scaled dot-product attention. When enabled and available, and the dot2 kernels are not
+    // preferred for this shape (rocmDot2PreferredForShape), try the CK FMHA fused path first (FP16
+    // only, like the CUDA backend's cudnn-frontend SDPA path). Otherwise, or if CK reports the
+    // shape as unsupported at runtime, use the dot2 kernels where they apply, else the plain
+    // online-softmax kernel.
     SizedBuf<void*> attnOutBuf(scratch->allocator, scratch->getBufSizeXY(numHeads * vHeadDim));
 
     bool usedSDPA = false;
 #if KATAGO_ROCM_HAS_CK_FMHA && KATAGO_ROCM_CK_FMHA_ARCH_OK
-    if(usingFP16 && !cudaHandles->disableFusedAttention &&
-       cudaHandles->ckFmhaArchSupported && !cudaHandles->fusedAttentionRuntimeDisabled) {
+    if(ckWillBeTried) {
       bool hasMask = (maskBuf != NULL);
 
       // CK's fused path takes a pre-materialized additive bias rather than a raw per-position
@@ -3181,20 +3937,40 @@ struct TransformerAttentionBlock {
           cudaHandles->logger->write(
             "ROCm backend: CK fused attention unavailable" +
             (ckFailure.empty() ? string(" (unsupported shape/config)") : (": " + ckFailure)) +
-            "; using the plain attention kernel instead");
+            (useDot2Attention ? "; using the dot2 attention kernel instead" : "; using the plain attention kernel instead"));
         }
       }
     }
     // Report once if rocmDisableFusedAttention is the only reason the CK path is not taken, so
     // that the knob can be distinguished from an arch or shape that never supported it anyway.
     if(usingFP16 && cudaHandles->disableFusedAttention && cudaHandles->ckFmhaArchSupported &&
+       !dot2PreferredForShape &&
        !cudaHandles->loggedCkFmhaDisabled) {
       cudaHandles->loggedCkFmhaDisabled = true;
       if(cudaHandles->logger != NULL)
-        cudaHandles->logger->write(
-          "ROCm backend: rocmDisableFusedAttention is set, using the plain attention kernel instead of the CK fused attention path that would otherwise have been used");
+        cudaHandles->logger->write(string(
+          "ROCm backend: rocmDisableFusedAttention is set, using the ") +
+          (useDot2Attention ? "dot2" : "plain") +
+          " attention kernel instead of the CK fused attention path that would otherwise have been used");
     }
 #endif
+    // dot2 attention (see useDot2Attention above), when the CK path was not taken or failed.
+    if(!usedSDPA && useDot2Attention) {
+      if(!dot2Prepped)
+        runDot2Prep();
+      rocmDot2Attention(
+        (const half*)qPtr, (const half*)dot2KcBuf->buf, (const half*)dot2VcBuf->buf, (const short*)dot2PermBuf->buf,
+        (half*)attnOutBuf.buf, batchSize, seqLen, numHeads, numKVHeads, qHeadDim, qStrideElts,
+        cudaHandles->numMultiprocessors, cudaHandles->waveSize, cudaHandles->stream);
+      CUDA_ERR(name.c_str(), hipPeekAtLastError());
+      // Not SDPA proper, but it is what keeps the plain fallback below from running.
+      usedSDPA = true;
+      if(!cudaHandles->loggedUsingDot2Attention) {
+        cudaHandles->loggedUsingDot2Attention = true;
+        if(cudaHandles->logger != NULL)
+          cudaHandles->logger->write("ROCm backend: using dot2 attention");
+      }
+    }
 #endif
 
     if(!usedSDPA) {
@@ -3224,7 +4000,13 @@ struct TransformerAttentionBlock {
     // which then propagates into on-board results. FP32 cannot realistically overflow but takes
     // the same masked path so both precisions behave identically.
     if(maskBuf == NULL) {
-      outProj.apply(cudaHandles, scratch, matBatchSize, attnOutBuf.buf, trunkBuf, workspaceBuf, workspaceBytes, true);
+      // Also leave the updated trunk's row statistics for the next block if it uses them.
+      const bool produceRowSumSq = trunkRowSumSq != NULL && trunkRowSumSq->produce;
+      outProj.apply(
+        cudaHandles, scratch, matBatchSize, attnOutBuf.buf, trunkBuf, workspaceBuf, workspaceBytes, true,
+        produceRowSumSq ? trunkRowSumSq->buf : nullptr);
+      if(trunkRowSumSq != NULL)
+        trunkRowSumSq->valid = produceRowSumSq;
       CUDA_ERR(name.c_str(), cudaPeekAtLastError());
     }
     else {
@@ -3280,6 +4062,35 @@ struct TransformerFFNBlock {
 #if defined(KATAGO_GPU_CUDA) && defined(USE_CUTLASS_FUSED_FFN)
   bool usingFusedFFN = false;
 #endif
+  // ROCm only: additionally, when the fused GEMM kernels are enabled for FP16, the out-major linear1
+  // and gate weights interleaved by row for RocmGemmOp::SWIGLU, whose GEMM computes the SwiGLU
+  // result directly. It competes with the unfused hipBLAS path (see rocmTokenGemmFusedOrHipblas).
+  SharedDeviceBuf ffnSwiGLUWeights;
+
+  // ROCm: whether ffnSwiGLUWeights exist. Then preLN's gain is folded into the linear1 and gate
+  // weights, and preLN, where it still runs, normalizes with a unit gain: on exact boards the fused
+  // GEMM normalizes its input rows itself (RocmGemmEpilogueParams::rmsRowSumSq), replacing the
+  // RMSNorm kernel.
+  static bool foldsPreLNGain(CudaHandles* cudaHandles, const TransformerFFNDesc* desc, bool useFP16) {
+#if defined(KATAGO_GPU_HIP) && !defined(DEBUG_INTERMEDIATE_VALUES)
+    return useFP16 && cudaHandles->fusedGemmEnabled && desc->ffnChannels % 8 == 0 && desc->numChannels % 8 == 0;
+#else
+    (void)cudaHandles; (void)desc; (void)useFP16;
+    return false;
+#endif
+  }
+
+#ifdef KATAGO_GPU_HIP
+  // Exact boards: whether the SwiGLU GEMM can apply preLN from the trunk's row statistics, as for
+  // TransformerAttentionBlock::usesTrunkRowSumSq.
+  bool usesTrunkRowSumSq(const CudaHandles* cudaHandles, int batchSize) const {
+    if(ffnSwiGLUWeights.buf == nullptr || numChannels % 32 != 0)
+      return false;
+    return !rocmFusedGemmChoseHipblas(
+      cudaHandles, batchSize * nnXLen * nnYLen, 2 * ffnChannels, numChannels, numChannels, ffnChannels,
+      RocmGemmOp::SWIGLU, true);
+  }
+#endif
 
   TransformerFFNBlock() = delete;
   TransformerFFNBlock(const TransformerFFNBlock&) = delete;
@@ -3301,8 +4112,8 @@ struct TransformerFFNBlock {
     nnYLen(nnY),
     usingFP16(useFP16),
     usingNHWC(useNHWC),
-    preLN(cudaHandles, &desc->preLN, useFP16),
-    linear2(cudaHandles, &desc->linear2, useFP16)
+    preLN(cudaHandles, &desc->preLN, useFP16, foldsPreLNGain(cudaHandles, desc, useFP16)),
+    linear2(cudaHandles, &desc->linear2, useFP16, true)
   {
     if(!useSwiGLU) {
       throw StringError("Non-SwiGLU transformer FFN is not yet supported in " KATAGO_GPU_BACKEND_NAME " backend");
@@ -3355,10 +4166,33 @@ struct TransformerFFNBlock {
       packed.reserve(desc->linear1.weights.size() * 2);
       packed.insert(packed.end(), desc->linear1.weights.begin(), desc->linear1.weights.end());
       packed.insert(packed.end(), desc->linearGate.weights.begin(), desc->linearGate.weights.end());
+      const bool foldGain = foldsPreLNGain(cudaHandles, desc, useFP16);
+      if(foldGain) {
+        // Each of the two [numChannels][ffnChannels] halves: input channel i scales by the gain.
+        for(size_t part = 0; part < 2; part++)
+          for(int i = 0; i < numChannels; i++)
+            for(int o = 0; o < ffnChannels; o++)
+              packed[(part * numChannels + i) * ffnChannels + o] *= desc->preLN.weight[i];
+      }
       ffnPackedWeights = mallocAndCopyToDeviceMaybeShared(
         name + ":ffnPacked",
         [&](void*& b){ CudaUtils::mallocAndCopyToDevice(name + ":ffnPacked", packed, b, useFP16); },
         desc, SharedWeightsKind::FFN_PACKED, useFP16, cudaHandles->shareModelWeights);
+      if(foldGain) {
+        // Out-major, linear1 and gate rows interleaved: row 2c is linear1's channel c, row 2c+1 the gate's.
+        const size_t gateOffset = (size_t)numChannels * ffnChannels;
+        vector<float> interleaved((size_t)2 * ffnChannels * numChannels);
+        for(int c = 0; c < ffnChannels; c++) {
+          for(int i = 0; i < numChannels; i++) {
+            interleaved[(size_t)(2 * c) * numChannels + i] = packed[(size_t)i * ffnChannels + c];
+            interleaved[(size_t)(2 * c + 1) * numChannels + i] = packed[gateOffset + (size_t)i * ffnChannels + c];
+          }
+        }
+        ffnSwiGLUWeights = mallocAndCopyToDeviceMaybeShared(
+          name + ":ffnSwiGLU",
+          [&](void*& b){ CudaUtils::mallocAndCopyToDevice(name + ":ffnSwiGLU", interleaved, b, useFP16); },
+          desc, SharedWeightsKind::FFN_SWIGLU_OUT_MAJOR, useFP16, cudaHandles->shareModelWeights);
+      }
     }
   }
 
@@ -3374,7 +4208,9 @@ struct TransformerFFNBlock {
     return 0;
   }
 
-  // pendingTrunkDelta: see TransformerAttentionBlock::apply.
+  // pendingTrunkDelta, trunkRowSumSq: see TransformerAttentionBlock::apply. outNorm (exact boards
+  // only, maskBuf null): also applies outNorm to the updated trunk into outNormBuf, fused into the
+  // linear2 GEMM where possible (the stack's final norm, see BlockStack::apply).
   void apply(
     CudaHandles* cudaHandles,
     ScratchBuffers* scratch,
@@ -3385,16 +4221,37 @@ struct TransformerFFNBlock {
     float* maskSumBuf,
     void* workspaceBuf,
     size_t workspaceBytes,
-    void** pendingTrunkDelta = NULL
+    void** pendingTrunkDelta = NULL,
+    TrunkRowSumSq* trunkRowSumSq = NULL,
+    const BatchNormLayer* outNorm = NULL,
+    void* outNormBuf = NULL
   ) const {
+    testAssert(outNorm == NULL || maskBuf == NULL);
     (void)maskSumBuf;
 
     int seqLen = nnXLen * nnYLen;
     int matBatchSize = batchSize * seqLen;
 
-    // Step 1: RMSNorm, with any deferred residual add fused in.
+    // Step 1: RMSNorm, with any deferred residual add fused in. On exact boards with the CK SwiGLU
+    // GEMM, that GEMM applies it itself from the trunk's row statistics (see foldsPreLNGain and
+    // TrunkRowSumSq), unless its hipBLAS candidate runs, which applies preLN first.
     const void* pendingDeltaIn = (pendingTrunkDelta != NULL) ? *pendingTrunkDelta : NULL;
-    preLN.apply(cudaHandles, batchSize, seqLen, trunkBuf, trunkScratchBuf, maskBuf, pendingDeltaIn);
+#ifdef KATAGO_GPU_HIP
+    const bool preLNInFFNGemm =
+      maskBuf == NULL && pendingDeltaIn == NULL && trunkRowSumSq != NULL && usesTrunkRowSumSq(cudaHandles, batchSize);
+    if(preLNInFFNGemm && !trunkRowSumSq->valid) {
+      rocmRowSumSq((const half*)trunkBuf, trunkRowSumSq->buf, matBatchSize, numChannels, cudaHandles->stream);
+      trunkRowSumSq->valid = true;
+    }
+#else
+    const bool preLNInFFNGemm = false;
+    (void)trunkRowSumSq;
+#endif
+    auto runPreLN = [&]() {
+      preLN.apply(cudaHandles, batchSize, seqLen, trunkBuf, trunkScratchBuf, maskBuf, pendingDeltaIn);
+    };
+    if(!preLNInFFNGemm)
+      runPreLN();
     if(pendingTrunkDelta != NULL)
       *pendingTrunkDelta = NULL;
 
@@ -3403,18 +4260,22 @@ struct TransformerFFNBlock {
 #endif
 
     // Steps 2 and 3: linear1 and gate projections, then SwiGLU combining them. When chosen at
-    // construction, the CUTLASS fused dual GEMM computes all three in one kernel with no
-    // intermediate global memory traffic. Otherwise one strided-batched GEMM over the shared
-    // input runs both projections, then a separate SwiGLU kernel.
+    // construction, the CUTLASS fused dual GEMM (CUDA) or a fused GEMM with a SwiGLU epilogue (ROCm,
+    // if it times faster) computes all three in one kernel with no intermediate global memory
+    // traffic. Otherwise one strided-batched GEMM over the shared input runs both projections, then a
+    // separate SwiGLU kernel.
     //Max-batch-sized. See the scratch-sizing note at the attention q/k/v buffers.
-    SizedBuf<void*> ffnBuf(scratch->allocator, scratch->getBufSizeXY(2 * ffnChannels));
-    void* gatePtr = (char*)ffnBuf.buf + scratch->getBufSizeXY(ffnChannels);
+    // The gate half starts at a 16-byte boundary: the FP16 SwiGLU kernel reads it as half2, which an
+    // odd ffnChannels times an odd batch and board size would otherwise misalign.
+    const size_t gateOffsetBytes = (scratch->getBufSizeXY(ffnChannels) + 15) / 16 * 16;
+    SizedBuf<void*> ffnBuf(scratch->allocator, gateOffsetBytes + scratch->getBufSizeXY(ffnChannels));
+    void* gatePtr = (char*)ffnBuf.buf + gateOffsetBytes;
     bool usedFusedFFN = false;
 #if defined(KATAGO_GPU_CUDA) && defined(USE_CUTLASS_FUSED_FFN)
     if(usingFusedFFN) {
       // Same output-element-count limit the unfused SwiGLU path enforces below, for parity
       // and so CUTLASS's int-based problem coordinates stay comfortably in range.
-      if((size_t)ffnChannels * (size_t)matBatchSize >= (size_t)2147483647)
+      if((size_t)ffnChannels * (size_t)matBatchSize > (size_t)TensorLimits::MAX_ELEMENTS_INT32_INDEXED)
         throw StringError(KATAGO_GPU_BACKEND_NAME " fused FFN element count exceeds the 32-bit limit");
       const half* w1 = (const half*)ffnPackedWeights.buf;
       const half* wGate = w1 + (size_t)ffnChannels * numChannels;
@@ -3425,18 +4286,18 @@ struct TransformerFFNBlock {
       usedFusedFFN = true;
     }
 #endif
-    if(!usedFusedFFN) {
+    auto runUnfused = [&]() {
       {
         const size_t eltBytes = usingFP16 ? sizeof(cublas_half_t) : sizeof(float);
-        const long long strideElts = (long long)(scratch->getBufSizeXY(ffnChannels) / eltBytes);
+        const long long strideElts = (long long)(gateOffsetBytes / eltBytes);
         applySharedInputStridedMatMuls(
           cudaHandles, scratch, usingFP16, name,
           ffnChannels, matBatchSize, numChannels,
-          ffnPackedWeights.buf, trunkScratchBuf, ffnBuf.buf, strideElts, 2
+          ffnPackedWeights.buf, trunkScratchBuf, ffnBuf.buf, strideElts, ffnChannels, 2
         );
       }
 
-      if((size_t)ffnChannels * (size_t)matBatchSize >= (size_t)2147483647)
+      if((size_t)ffnChannels * (size_t)matBatchSize > (size_t)TensorLimits::MAX_ELEMENTS_INT32_INDEXED)
         throw StringError(KATAGO_GPU_BACKEND_NAME " SwiGLU element count exceeds the 32-bit index limit used by the kernel");
       int totalSize = (int)((size_t)ffnChannels * matBatchSize);
       if(!usingFP16) {
@@ -3446,7 +4307,26 @@ struct TransformerFFNBlock {
         customCudaSwiGLU((const half*)ffnBuf.buf, (const half*)gatePtr, (half*)ffnBuf.buf, totalSize,cudaHandles->stream);
       }
       CUDA_ERR(name.c_str(), cudaPeekAtLastError());
+    };
+#ifdef KATAGO_GPU_HIP
+    if(ffnSwiGLUWeights.buf != nullptr) {
+      RocmGemmEpilogueParams params;
+      params.rmsRowSumSq = preLNInFFNGemm ? trunkRowSumSq->buf : nullptr;
+      params.rmsEpsilon = preLN.epsilon;
+      auto runPreLNAndUnfused = [&]() {
+        if(preLNInFFNGemm)
+          runPreLN();
+        runUnfused();
+      };
+      rocmTokenGemmFusedOrHipblas(
+        cudaHandles, name, ffnSwiGLUWeights.buf, 2 * ffnChannels, numChannels,
+        preLNInFFNGemm ? trunkBuf : trunkScratchBuf, numChannels, ffnBuf.buf, ffnChannels, matBatchSize,
+        RocmGemmOp::SWIGLU, runPreLNAndUnfused, &params);
     }
+    else
+#endif
+    if(!usedFusedFFN)
+      runUnfused();
 
 #ifdef DEBUG_INTERMEDIATE_VALUES
     CudaUtils::debugPrint2D(KATAGO_GPU_BACKEND_NAME " FFN SwiGLU", ffnBuf.buf, matBatchSize, ffnChannels, usingFP16);
@@ -3456,11 +4336,31 @@ struct TransformerFFNBlock {
     // Same masking logic as the attention block's output projection: fuse the residual into the
     // GEMM only when there is no mask.
     if(maskBuf == NULL) {
-      linear2.apply(cudaHandles, scratch, matBatchSize, ffnBuf.buf, trunkBuf, workspaceBuf, workspaceBytes, true);
+#if defined(KATAGO_GPU_HIP) && !defined(DEBUG_INTERMEDIATE_VALUES)
+      // The stack's final norm in linear2's epilogue; nothing after this block needs row statistics.
+      if(outNorm != NULL && linear2.canApplyAddNormAct() && outNorm->usingFP16 && outNorm->usingNHWC) {
+        linear2.applyAddNormAct(
+          cudaHandles, batchSize, seqLen, ffnBuf.buf, trunkBuf, NULL,
+          outNorm->mergedScaleBuf.buf, outNorm->mergedBiasBuf.buf, outNorm->activation, outNormBuf);
+        if(trunkRowSumSq != NULL)
+          trunkRowSumSq->valid = false;
+        CUDA_ERR(name.c_str(), cudaPeekAtLastError());
+        return;
+      }
+#endif
+      // Also leave the updated trunk's row statistics for the next block if it uses them.
+      const bool produceRowSumSq = trunkRowSumSq != NULL && trunkRowSumSq->produce;
+      linear2.apply(
+        cudaHandles, scratch, matBatchSize, ffnBuf.buf, trunkBuf, workspaceBuf, workspaceBytes, true,
+        produceRowSumSq ? trunkRowSumSq->buf : nullptr);
+      if(trunkRowSumSq != NULL)
+        trunkRowSumSq->valid = produceRowSumSq;
       CUDA_ERR(name.c_str(), cudaPeekAtLastError());
+      if(outNorm != NULL)
+        outNorm->apply(cudaHandles,batchSize,trunkBuf,maskBuf,outNormBuf);
     }
     else {
-      linear2.apply(cudaHandles, scratch, matBatchSize, ffnBuf.buf, trunkScratchBuf, workspaceBuf, workspaceBytes);
+      linear2.apply(cudaHandles, scratch, matBatchSize, ffnBuf.buf, trunkScratchBuf, workspaceBuf, workspaceBytes, false);
 
       if(pendingTrunkDelta != NULL) {
         // Defer the add so the next block can fuse it into its pre-norm.
@@ -3634,8 +4534,12 @@ void BlockStack::apply(
   void* trunkBuf,
   void* trunkScratchBuf,
   void* workspaceBuf,
-  size_t workspaceBytes
+  size_t workspaceBytes,
+  const BatchNormLayer* finalNorm,
+  void* finalNormBuf
 ) const {
+  // Set once finalNorm has been handed to the last block.
+  bool finalNormDone = finalNorm == NULL;
 
   // Consecutive transformer blocks on the masked path defer each block's residual add and fuse
   // it into the next block's pre-norm (one kernel instead of two, one less trunk round trip).
@@ -3658,14 +4562,40 @@ void BlockStack::apply(
   // trunk, so disable it entirely when debug printing is compiled in.
   pendingDeltaArg = NULL;
 #endif
+  // ROCm, exact boards: see TrunkRowSumSq. Stays valid only across transformer blocks.
+  TrunkRowSumSq trunkRowSumSq;
+  std::unique_ptr<SizedBuf<void*>> trunkRowSumSqBuf;
+#if defined(KATAGO_GPU_HIP) && !defined(DEBUG_INTERMEDIATE_VALUES)
+  if(usingFP16 && maskBuf == NULL && cudaHandles->fusedGemmEnabled && trunkNumChannels % 32 == 0) {
+    trunkRowSumSqBuf = std::make_unique<SizedBuf<void*>>(scratch->allocator, scratch->getBufSizeXYFloat(trunkNumChannels / 32));
+    trunkRowSumSq.buf = (float*)trunkRowSumSqBuf->buf;
+  }
+#endif
+  TrunkRowSumSq* trunkRowSumSqArg = trunkRowSumSq.buf != nullptr ? &trunkRowSumSq : NULL;
 
+  // Set when the previous block (a nested bottleneck one) left the current nested bottleneck block's
+  // preBN of the trunk in trunkScratchBuf.
+  bool trunkScratchHoldsNorm = false;
   for(int i = 0; i<blocks.size(); i++) {
 #ifdef DEBUG_INTERMEDIATE_VALUES
     CudaUtils::debugPrint3D(KATAGO_GPU_BACKEND_NAME " Blockstack block " + Global::intToString(i), trunkBuf, batchSize, trunkNumChannels, nnXLen*nnYLen, usingNHWC, usingFP16, maskBuf);
 #endif
+    const bool isLast = i + 1 == (int)blocks.size();
+    const bool inputNormed = trunkScratchHoldsNorm;
+#if defined(KATAGO_GPU_HIP) && !defined(DEBUG_INTERMEDIATE_VALUES)
+    if(trunkRowSumSqArg != NULL) {
+      trunkRowSumSq.produce = false;
+      if(!isLast && blocks[i+1].first == TRANSFORMER_ATTENTION_BLOCK_KIND)
+        trunkRowSumSq.produce = ((TransformerAttentionBlock*)blocks[i+1].second.get())->usesTrunkRowSumSq(cudaHandles, batchSize);
+      else if(!isLast && blocks[i+1].first == TRANSFORMER_FFN_BLOCK_KIND)
+        trunkRowSumSq.produce = ((TransformerFFNBlock*)blocks[i+1].second.get())->usesTrunkRowSumSq(cudaHandles, batchSize);
+    }
+#endif
+    trunkScratchHoldsNorm = false;
 
     if(blocks[i].first == ORDINARY_BLOCK_KIND) {
       flushPendingDelta();
+      trunkRowSumSq.valid = false;
       ResidualBlock* block = (ResidualBlock*)blocks[i].second.get();
       block->apply(
         cudaHandles,
@@ -3680,6 +4610,7 @@ void BlockStack::apply(
     }
     else if(blocks[i].first == GLOBAL_POOLING_BLOCK_KIND) {
       flushPendingDelta();
+      trunkRowSumSq.valid = false;
       GlobalPoolingResidualBlock* block = (GlobalPoolingResidualBlock*)blocks[i].second.get();
       block->apply(
         cudaHandles,
@@ -3695,7 +4626,13 @@ void BlockStack::apply(
     }
     else if(blocks[i].first == NESTED_BOTTLENECK_BLOCK_KIND) {
       flushPendingDelta();
+      trunkRowSumSq.valid = false;
       NestedBottleneckResidualBlock* block = (NestedBottleneckResidualBlock*)blocks[i].second.get();
+      // A following nested bottleneck block's preBN reads only the trunk this block's postConv
+      // writes, so it is computed there (fused into the GEMM where possible).
+      const BatchNormLayer* nextNorm = NULL;
+      if(!isLast && blocks[i+1].first == NESTED_BOTTLENECK_BLOCK_KIND)
+        nextNorm = &((NestedBottleneckResidualBlock*)blocks[i+1].second.get())->normActConv1.norm;
       block->apply(
         cudaHandles,
         scratch,
@@ -3705,8 +4642,13 @@ void BlockStack::apply(
         maskBuf,
         maskSumBuf,
         workspaceBuf,
-        workspaceBytes
+        workspaceBytes,
+        inputNormed,
+        isLast ? finalNorm : nextNorm,
+        isLast ? finalNormBuf : trunkScratchBuf
       );
+      trunkScratchHoldsNorm = nextNorm != NULL;
+      finalNormDone |= isLast;
     }
     else if(blocks[i].first == TRANSFORMER_ATTENTION_BLOCK_KIND) {
       TransformerAttentionBlock* block = (TransformerAttentionBlock*)blocks[i].second.get();
@@ -3720,11 +4662,14 @@ void BlockStack::apply(
         maskSumBuf,
         workspaceBuf,
         workspaceBytes,
-        pendingDeltaArg
+        pendingDeltaArg,
+        trunkRowSumSqArg
       );
     }
     else if(blocks[i].first == TRANSFORMER_FFN_BLOCK_KIND) {
       TransformerFFNBlock* block = (TransformerFFNBlock*)blocks[i].second.get();
+      // On exact boards the residual add is not deferred, so the final norm can follow it here.
+      const bool takesFinalNorm = isLast && maskBuf == NULL;
       block->apply(
         cudaHandles,
         scratch,
@@ -3735,8 +4680,12 @@ void BlockStack::apply(
         maskSumBuf,
         workspaceBuf,
         workspaceBytes,
-        pendingDeltaArg
+        pendingDeltaArg,
+        trunkRowSumSqArg,
+        takesFinalNorm ? finalNorm : NULL,
+        takesFinalNorm ? finalNormBuf : NULL
       );
+      finalNormDone |= takesFinalNorm;
     }
     else {
       ASSERT_UNREACHABLE;
@@ -3749,6 +4698,8 @@ void BlockStack::apply(
     }
   }
   flushPendingDelta();
+  if(!finalNormDone)
+    finalNorm->apply(cudaHandles,batchSize,trunkBuf,maskBuf,finalNormBuf);
 }
 //------------------------------------------------------------------------------
 
@@ -4038,7 +4989,9 @@ struct Trunk {
       testAssert(inputMetaBuf == NULL);
     }
 
-    //Flip trunkBuf and trunkScratch.buf so that the result gets accumulated in trunkScratch.buf
+    //Flip trunkBuf and trunkScratch.buf so that the result gets accumulated in trunkScratch.buf,
+    //and then with the final norm port it from trunkScratch.buf to trunkBuf. A batch norm is handed
+    //to the stack, whose last block can fuse it.
     blocks.apply(
       cudaHandles,
       scratch,
@@ -4048,16 +5001,12 @@ struct Trunk {
       trunkScratch.buf,
       trunkBuf,
       workspaceBuf,
-      workspaceBytes
+      workspaceBytes,
+      trunkNormKind == TRUNK_NORM_KIND_STANDARD ? trunkTipBN.get() : NULL,
+      trunkBuf
     );
-
-    //And now with the final norm port it from trunkScratch.buf to trunkBuf.
-    if(trunkNormKind == TRUNK_NORM_KIND_STANDARD) {
-      trunkTipBN->apply(cudaHandles,batchSize,trunkScratch.buf,maskBuf,trunkBuf);
-    }
-    else {
+    if(trunkNormKind != TRUNK_NORM_KIND_STANDARD)
       trunkTipRMSNorm->apply(cudaHandles,scratch,batchSize,trunkScratch.buf,trunkBuf,maskBuf,maskSumBuf);
-    }
 
     #ifdef DEBUG_INTERMEDIATE_VALUES
     CudaUtils::debugPrint3D(string("Trunk tip"), trunkBuf, batchSize, trunkNumChannels, nnXLen*nnYLen, usingNHWC, usingFP16);
@@ -4821,6 +5770,15 @@ struct ComputeContext {
   // CUTLASS fused FFN (dual GEMM + SwiGLU epilogue). Auto = on when the build has CUTLASS and
   // the GPU and model are eligible (FP16, sm_80+).
   enabled_t useFusedFFNMode;
+  // Whether the mma attention kernel accumulates in FP16. This is slightly faster on consumer
+  // GPUs and slightly less accurate. On by default. Turn it off to use FP32 accumulation, for
+  // debugging and benchmarking, or for a model whose attention logits come near the FP16 limit
+  // described in cudaflashmma.cuh.
+  bool mmaAttentionFP16Accum;
+  // Whether FP16 forward passes are replayed as captured CUDA graphs (see ForwardGraphCache).
+  // Auto = on, except on compute capability 8.6 GPUs (see cudaGraphsOnByDefault). Turn it off to
+  // save the GPU memory that the graphs hold, or for debugging and benchmarking.
+  enabled_t useCudaGraphsMode;
 };
 #else  // KATAGO_GPU_HIP
 struct ComputeContext {
@@ -4835,6 +5793,15 @@ struct ComputeContext {
   bool fuseResidualNorm;
   // See CudaHandles::use1x1MatmulMode.
   enabled_t use1x1MatmulMode;
+  // See CudaHandles::dot2AttentionEnabled and dot2AttentionPreferred.
+  enabled_t useDot2AttentionMode;
+  // See CudaHandles::ckGemmEnabled. Auto = on where this build has CK GEMM kernels for the arch.
+  enabled_t useCkGemmMode;
+  // See CudaHandles::mmaGemmEnabled. Auto = on where the GPU has matrix cores the kernels support.
+  enabled_t useMmaGemmMode;
+  // Whether FP16 forward passes are replayed as captured HIP graphs (see ForwardGraphCache). On by
+  // default.
+  bool useGraphs;
 };
 #endif
 
@@ -4876,6 +5843,10 @@ ComputeContext* NeuralNet::createComputeContext(
     cfg.contains("cudaCombineQKV") ? cfg.getBool("cudaCombineQKV") : true;
   context->useFusedFFNMode =
     cfg.contains("cudaUseFusedFFN") ? cfg.getEnabled("cudaUseFusedFFN") : enabled_t::Auto;
+  context->useCudaGraphsMode =
+    cfg.contains("cudaUseCudaGraphs") ? cfg.getEnabled("cudaUseCudaGraphs") : enabled_t::Auto;
+  context->mmaAttentionFP16Accum =
+    cfg.contains("cudaMmaAttentionFP16Accum") ? cfg.getBool("cudaMmaAttentionFP16Accum") : true;
   return context;
 }
 #else  // KATAGO_GPU_HIP
@@ -4917,6 +5888,14 @@ ComputeContext* NeuralNet::createComputeContext(
   context->fuseResidualNorm =
     cfg.contains("rocmFuseResidualNorm") ? cfg.getBool("rocmFuseResidualNorm") : true;
   context->use1x1MatmulMode = use1x1MatmulMode;
+  context->useDot2AttentionMode =
+    cfg.contains("rocmUseDot2Attention") ? cfg.getEnabled("rocmUseDot2Attention") : enabled_t::Auto;
+  context->useCkGemmMode =
+    cfg.contains("rocmUseCkGemm") ? cfg.getEnabled("rocmUseCkGemm") : enabled_t::Auto;
+  context->useMmaGemmMode =
+    cfg.contains("rocmUseMmaGemm") ? cfg.getEnabled("rocmUseMmaGemm") : enabled_t::Auto;
+  context->useGraphs =
+    cfg.contains("rocmUseGraphs") ? cfg.getBool("rocmUseGraphs") : true;
   return context;
 }
 #endif
@@ -4927,23 +5906,108 @@ void NeuralNet::freeComputeContext(ComputeContext* computeContext) {
 
 //------------------------------------------------------------------------------
 
+// Per-batch-size CUDA graphs (HIP graphs on ROCm) of the device side of a forward pass (FP16
+// input conversion plus Model::apply).
+//
+// The graph for a batch size up to MAX_CAPTURED_BATCH_SIZE is captured the second time that batch
+// size is used, and larger batch sizes always run uncaptured. The first use
+// does one-time setup for that batch size, such as scratch allocation and lazy initialization
+// inside the GPU libraries, and that setup must not be recorded. A warmup pass counts as a use.
+// A warmup pass is never captured itself, because in warmup mode a pass can still change which
+// kernels the handle uses.
+//
+// A graph replays the captured kernels with the captured arguments. So the forward pass must
+// not branch on anything that can differ between two calls with the same batch size. The
+// captured pointers into the handle's buffers and scratch pool stay valid because the scratch
+// allocator never frees a buffer before the handle is destroyed.
+//
+// If any thread synchronizes a whole GPU while a stream on that GPU is capturing, the capture is
+// invalidated and the driver can crash the process. cublasDestroy synchronizes the device
+// internally, so destroying a handle while another handle on the same GPU is capturing or
+// instantiating a graph can segfault inside the driver. So destroying a compute handle holds a lock
+// exclusively (cudaGraphCaptureMutex on CUDA, per GPU, and rocmGraphCaptureMutex on ROCm,
+// process-wide, where creating a handle holds it too), and a capture holds it shared and is skipped
+// when it is not immediately available (see runForwardMaybeGraph). Other code that can run while
+// another handle is serving queries, such as handle creation on CUDA, must not synchronize the
+// whole device.
+struct ForwardGraphCache {
+  // Set once at handle creation. Only FP16 handles use graphs. Graphs were also tried for FP32 on
+  // CUDA and gave no speedup on the GPUs that normally run FP32, so FP32 was left without them.
+  bool enabled = false;
+  static constexpr int MAX_CAPTURE_ATTEMPTS = 3;
+  // Larger batch sizes always run uncaptured. A graph saves per-kernel launch overhead, which is
+  // small at large batch sizes (measured 0-2% at 128 and 0-1% at 256 on CUDA GPUs from RTX 3060
+  // to 5090 and A100, and no gain at 256 on RDNA2 to RDNA4 GPUs), while each captured graph holds
+  // about 4 MiB of GPU memory on CUDA, for each batch size and server thread, whatever the net.
+  static constexpr int MAX_CAPTURED_BATCH_SIZE = 128;
+  // A new batch size is not captured while the GPU has less free memory than this, so that graphs
+  // do not use up memory that later allocations, such as loading another net, need.
+  static constexpr size_t MIN_FREE_BYTES_TO_CAPTURE = (size_t)1 << 30;
+  bool loggedLowMemory = false;
+  std::vector<cudaGraphExec_t> execs;
+  std::vector<int> calls;
+  std::vector<int> failedCaptures;
+  ~ForwardGraphCache() {
+    destroyAll();
+  }
+  void destroyAll() {
+    for(cudaGraphExec_t e: execs)
+      if(e != nullptr) (void)cudaGraphExecDestroy(e);
+    execs.clear();
+  }
+};
+
+#ifdef KATAGO_GPU_HIP
+// HIP rejects operations on the legacy default stream, such as the synchronous weight uploads and
+// the default-stream synchronize of handle creation, while any stream in the process is capturing
+// a graph, and the capture then fails too. CUDA allows them while a non-blocking stream captures.
+// GPU library setup and teardown may also do this internally. So on ROCm, creating and destroying
+// a compute handle holds this lock exclusively, and a capture holds it shared and is skipped when
+// it is not immediately available (see runForwardMaybeGraph).
+static std::shared_mutex& rocmGraphCaptureMutex() {
+  static std::shared_mutex mutex;
+  return mutex;
+}
+#else
+// See ForwardGraphCache. One lock per GPU, since a device synchronize only affects captures on its
+// own GPU. Devices beyond the array size share locks, which is still safe.
+static std::shared_mutex& cudaGraphCaptureMutex(int gpuIdx) {
+  static std::shared_mutex mutexes[64];
+  return mutexes[(unsigned int)gpuIdx % 64];
+}
+
+// Whether CUDA graphs are used when cudaUseCudaGraphs is auto. Off on compute capability 8.6 (RTX
+// 30xx, RTX A2000-A6000, A10, A40). There, graph replays can fail with an illegal memory access
+// (Xid 31, an instruction or constant fetch from an unmapped address) when a process has two or
+// more server threads on a GPU, their graph work overlaps on the GPU, and another process also
+// uses that GPU. During testing, not seen on compute capability 7.5, 8.0 or 8.9 GPUs.
+// Other compute capabilities, or rocm, are not well tested.
+static bool cudaGraphsOnByDefault(int majorComputeCapability, int minorComputeCapability) {
+  return !(majorComputeCapability == 8 && minorComputeCapability == 6);
+}
+#endif
+
 struct ComputeHandle {
   std::unique_ptr<CudaHandles> cudaHandles;
   std::unique_ptr<Model> model;
   std::unique_ptr<ScratchBuffers> scratch;
   std::unique_ptr<Buffers> buffers;
+  ForwardGraphCache graphCache;
   const bool usingFP16;
   const int nnXLen;
   const int nnYLen;
   const bool requireExactNNLen;
   const bool inputsUseNHWC;
   const bool usingNHWC;
+  // The GPU this handle runs on. Only set and used on CUDA, to pick cudaGraphCaptureMutex.
+  const int gpuIdx = 0;
 
 #ifdef KATAGO_GPU_CUDA
   ComputeHandle(
     const ComputeContext* context,
     const LoadedModel* loadedModel,
     Logger* logger,
+    int gpuIdx_,
     int majorComputeCapability,
     int minorComputeCapability,
     int maxBatchSize,
@@ -4957,8 +6021,25 @@ struct ComputeHandle {
     nnYLen(context->nnYLen),
     requireExactNNLen(requireExactNNLen_),
     inputsUseNHWC(inputsUseNHWC_),
-    usingNHWC(useNHWC)
+    usingNHWC(useNHWC),
+    gpuIdx(gpuIdx_)
   {
+    // See ForwardGraphCache. On CUDA, building a handle does not synchronize the whole device, so
+    // construction runs without the lock. Only the release of a partly built handle after an
+    // exception takes it, since that destroys the cuBLAS handle.
+    struct ReleaseOnFailure {
+      ComputeHandle* handle;
+      bool armed;
+      ~ReleaseOnFailure() {
+        if(armed) {
+          std::unique_lock<std::shared_mutex> captureExclusion(cudaGraphCaptureMutex(handle->gpuIdx));
+          handle->buffers.reset();
+          handle->scratch.reset();
+          handle->model.reset();
+          handle->cudaHandles.reset();
+        }
+      }
+    } releaseOnFailure{this, true};
     cudaHandles = std::make_unique<CudaHandles>(majorComputeCapability,minorComputeCapability);
     // Must be set before building the model: ConvLayer reads it at construction to pick the 1x1 conv path,
     // and the weight-owning layers read shareModelWeights at construction.
@@ -4968,6 +6049,15 @@ struct ComputeHandle {
     cudaHandles->shareModelWeights = context->shareModelWeights;
     cudaHandles->fuseResidualNorm = context->fuseResidualNorm;
     cudaHandles->combineQKV = context->combineQKV;
+    graphCache.enabled =
+      useFP16 &&
+      (context->useCudaGraphsMode == enabled_t::True ||
+       (context->useCudaGraphsMode == enabled_t::Auto && cudaGraphsOnByDefault(majorComputeCapability, minorComputeCapability)));
+#ifdef DEBUG_INTERMEDIATE_VALUES
+    // The debug prints synchronize the device, which must not happen while a graph is being captured.
+    graphCache.enabled = false;
+#endif
+    cudaHandles->mmaAttentionFP16Accum = context->mmaAttentionFP16Accum;
     // Decided before Model construction: TransformerAttentionBlock commits to the combined
     // QKV weight layout at construction when the mma attention path will handle its shapes.
     {
@@ -5019,8 +6109,13 @@ struct ComputeHandle {
     scratch = std::make_unique<ScratchBuffers>(maxBatchSize, nnXLen, nnYLen, useFP16);
     buffers = std::make_unique<Buffers>(cudaHandles.get(), *model, *scratch);
 
-    //Synchronize after creating buffers and copying all the weights, just in case
-    CUDA_ERR("ComputeHandle", cudaDeviceSynchronize());
+    //Synchronize after creating buffers and copying all the weights, just in case. Only this
+    //handle's stream and the default stream are synchronized, not the whole device. A device-wide
+    //synchronize can crash the process if another handle on this GPU is capturing a CUDA graph at
+    //the time (see ForwardGraphCache).
+    CUDA_ERR("ComputeHandle", cudaStreamSynchronize(cudaHandles->stream));
+    CUDA_ERR("ComputeHandle", cudaStreamSynchronize(0));
+    releaseOnFailure.armed = false;
   }
 #else  // KATAGO_GPU_HIP
   ComputeHandle(
@@ -5031,6 +6126,12 @@ struct ComputeHandle {
     int minorComputeCapability,
     bool ckFmhaArchSupported,
     bool preferMiopen1x1Conv,
+    bool archHasDot2,
+    bool archDot2AttentionPreferred,
+    bool archHasCkGemm,
+    RocmMmaFamily mmaFamily,
+    int numMultiprocessors,
+    int waveSize,
     int maxBatchSize,
     bool requireExactNNLen_,
     bool inputsUseNHWC_,
@@ -5044,6 +6145,22 @@ struct ComputeHandle {
     inputsUseNHWC(inputsUseNHWC_),
     usingNHWC(useNHWC)
   {
+    // See rocmGraphCaptureMutex.
+    std::unique_lock<std::shared_mutex> captureExclusion(rocmGraphCaptureMutex());
+    // If construction throws partway, this releases what was already built while the lock above is
+    // still held, rather than leaving it to the member destructors after the lock is released.
+    struct ReleaseOnFailure {
+      ComputeHandle* handle;
+      bool armed;
+      ~ReleaseOnFailure() {
+        if(armed) {
+          handle->buffers.reset();
+          handle->scratch.reset();
+          handle->model.reset();
+          handle->cudaHandles.reset();
+        }
+      }
+    } releaseOnFailure{this, true};
     cudaHandles = std::make_unique<CudaHandles>(
       majorComputeCapability,minorComputeCapability,logger,ckFmhaArchSupported,context->disableFusedAttention);
     // Must be set before building the model: the weight-owning layers and ConvLayer read them
@@ -5057,6 +6174,40 @@ struct ComputeHandle {
     cudaHandles->use1x1MatmulMode =
       (context->use1x1MatmulMode == enabled_t::Auto && preferMiopen1x1Conv)
       ? enabled_t::False : context->use1x1MatmulMode;
+    if(context->useDot2AttentionMode == enabled_t::True && !archHasDot2)
+      throw StringError("rocmUseDot2Attention = true, but this GPU does not support the dot2 attention kernels (it has no v_dot2_f32_f16 instruction); set rocmUseDot2Attention = auto");
+    cudaHandles->dot2AttentionEnabled = archHasDot2 && context->useDot2AttentionMode != enabled_t::False;
+    cudaHandles->dot2AttentionPreferred =
+      cudaHandles->dot2AttentionEnabled &&
+      (context->useDot2AttentionMode == enabled_t::True || archDot2AttentionPreferred);
+    cudaHandles->dot2AttentionForced = cudaHandles->dot2AttentionEnabled && context->useDot2AttentionMode == enabled_t::True;
+    cudaHandles->numMultiprocessors = numMultiprocessors;
+    cudaHandles->waveSize = waveSize;
+    if(context->useCkGemmMode == enabled_t::True && !archHasCkGemm)
+      throw StringError("rocmUseCkGemm = true, but this build has no CK GEMM kernels for this GPU architecture (only gfx103x is supported)");
+    // Only the FP16 GEMMs have CK kernels; must be set before building the model, whose layers
+    // choose their weight layout by it.
+    cudaHandles->ckGemmEnabled = useFP16 && archHasCkGemm && context->useCkGemmMode != enabled_t::False;
+    if(context->useMmaGemmMode == enabled_t::True && mmaFamily == RocmMmaFamily::NONE)
+      throw StringError("rocmUseMmaGemm = true, but this GPU architecture has no matrix core instructions the backend supports (only CDNA, RDNA3 and RDNA4 GPUs)");
+    cudaHandles->mmaFamily = mmaFamily;
+    cudaHandles->mmaGemmEnabled = useFP16 && mmaFamily != RocmMmaFamily::NONE && context->useMmaGemmMode != enabled_t::False;
+#if !(defined(hipblasVersionMajor) && hipblasVersionMajor >= 2)
+    // The fused paths' hipBLAS candidates need hipblasGemmEx with FP32 compute and a row sums of
+    // squares output (hipBLAS 2.0, ROCm 6.0); older hipBLAS is below the documented minimum anyway.
+    cudaHandles->ckGemmEnabled = false;
+    cudaHandles->mmaGemmEnabled = false;
+#endif
+    cudaHandles->fusedGemmEnabled = cudaHandles->ckGemmEnabled || cudaHandles->mmaGemmEnabled;
+    graphCache.enabled = context->useGraphs && useFP16;
+#ifdef DEBUG_INTERMEDIATE_VALUES
+    // The debug prints synchronize the device, which must not happen while a graph is being captured.
+    graphCache.enabled = false;
+#endif
+    if(cudaHandles->ckGemmEnabled && logger != NULL)
+      logger->write("ROCm backend: CK DPP GEMM kernels enabled for FP16 token GEMMs, used per shape where faster than hipBLAS");
+    if(cudaHandles->mmaGemmEnabled && logger != NULL)
+      logger->write("ROCm backend: matrix core GEMM kernels enabled for FP16 token GEMMs, used per shape where faster than hipBLAS");
     model = std::make_unique<Model>(
       cudaHandles.get(), &(loadedModel->modelDesc), maxBatchSize,
       nnXLen, nnYLen, inputsUseNHWC, useFP16, useNHWC
@@ -5064,22 +6215,54 @@ struct ComputeHandle {
     scratch = std::make_unique<ScratchBuffers>(maxBatchSize, nnXLen, nnYLen, useFP16);
     buffers = std::make_unique<Buffers>(cudaHandles.get(), *model, *scratch);
 
-    //Synchronize after creating buffers and copying all the weights, just in case
-    CUDA_ERR("ComputeHandle", hipDeviceSynchronize());
+    //Synchronize after creating buffers and copying all the weights, just in case. As in the CUDA
+    //variant, only this handle's stream and the default stream, not the whole device, since
+    //another handle on this GPU may be capturing a graph (see ForwardGraphCache).
+    CUDA_ERR("ComputeHandle", hipStreamSynchronize(cudaHandles->stream.stream));
+    CUDA_ERR("ComputeHandle", hipStreamSynchronize(0));
+    releaseOnFailure.armed = false;
   }
 #endif
   ~ComputeHandle() {
-    // The member destructors below free device and host buffers without waiting for pending
-    // stream work. Normal paths are safe because getOutput ends with a stream synchronize, but
-    // teardown after an error partway through getOutput could otherwise free memory that async
-    // copies or kernels still reference.
+    // See ForwardGraphCache. The GPU resources are released below under the lock, rather than by
+    // the member destructors after this body returns.
+#ifdef KATAGO_GPU_HIP
+    std::unique_lock<std::shared_mutex> captureExclusion(rocmGraphCaptureMutex());
+#else
+    std::unique_lock<std::shared_mutex> captureExclusion(cudaGraphCaptureMutex(gpuIdx));
+#endif
+    // The resources freed below are released without waiting for pending stream work. Normal
+    // paths are safe because getOutput ends with a stream synchronize, but teardown after an error
+    // partway through getOutput could otherwise free memory that async copies or kernels still
+    // reference.
     (void)cudaStreamSynchronize(cudaHandles->stream.stream);
+    graphCache.destroyAll();
+    buffers.reset();
+    scratch.reset();
+    model.reset();
+    cudaHandles.reset();
   }
 
   ComputeHandle() = delete;
   ComputeHandle(const ComputeHandle&) = delete;
   ComputeHandle& operator=(const ComputeHandle&) = delete;
 };
+
+// Refuses at load an nnMaxBatchSize whose tensors the kernels cannot index. Most custom kernels index
+// with 32-bit ints over batch * board positions * channels of one tensor, with the same limit as the
+// run-time guards, and the attention bias that
+// cudnn SDPA and CK fused attention take has batch * positions^2 elements. Runs before the handle builds
+// anything, since cuDNN and MIOpen setup for every batch size up to the max can take minutes.
+static void checkMaxBatchSizeForKernels(const ComputeContext* context, const LoadedModel* loadedModel, int maxBatchSize) {
+  const ModelDesc& desc = loadedModel->modelDesc;
+  const int64_t numPositions = (int64_t)context->nnXLen * context->nnYLen;
+  int64_t maxChannels = desc.maxChannelsPerPosition();
+  if(desc.maxAttentionHeads() > 0)
+    maxChannels = std::max(maxChannels, numPositions);
+  ModelDesc::checkMaxBatchSizeFits(
+    KATAGO_GPU_BACKEND_NAME, "its widest activation tensor, with " + Global::int64ToString(maxChannels) + " values per board position,",
+    maxBatchSize, numPositions * maxChannels, TensorLimits::MAX_ELEMENTS_INT32_INDEXED);
+}
 
 #ifdef KATAGO_GPU_CUDA
 ComputeHandle* NeuralNet::createComputeHandle(
@@ -5092,6 +6275,7 @@ ComputeHandle* NeuralNet::createComputeHandle(
   int gpuIdxForThisThread,
   int serverThreadIdx
 ) {
+  checkMaxBatchSizeForKernels(context, loadedModel, maxBatchSize);
   //Use whatever CUDA believes GPU 0 to be.
   if(gpuIdxForThisThread == -1)
     gpuIdxForThisThread = 0;
@@ -5167,8 +6351,18 @@ ComputeHandle* NeuralNet::createComputeHandle(
   // removed (see git history): it measured -10% to -30% on H100 and slightly negative on
   // 4090/Blackwell convnets, since the L2 set-aside starves everything else.
   ComputeHandle* gpuHandle = new ComputeHandle(
-    context,loadedModel,logger,prop.major,prop.minor,maxBatchSize,requireExactNNLen,inputsUseNHWC,useFP16,useNHWC
+    context,loadedModel,logger,gpuIdxForThisThread,prop.major,prop.minor,maxBatchSize,requireExactNNLen,inputsUseNHWC,useFP16,useNHWC
   );
+  // Graphs are captured lazily, one batch size at a time, so this is logged here at startup and
+  // not at the first capture. Only capture failures are logged later.
+  if(logger != NULL && gpuHandle->graphCache.enabled)
+    logger->write(
+      "Cuda backend thread " + Global::intToString(serverThreadIdx) + ": using CUDA graphs for forward passes at batch sizes up to " +
+      Global::intToString(ForwardGraphCache::MAX_CAPTURED_BATCH_SIZE));
+  else if(logger != NULL && gpuHandle->usingFP16 && context->useCudaGraphsMode == enabled_t::Auto && !cudaGraphsOnByDefault(prop.major, prop.minor))
+    logger->write(
+      "Cuda backend thread " + Global::intToString(serverThreadIdx) +
+      ": not using CUDA graphs, off by default on RTX 30xx or other compute capability 8.6 GPUs due to rare crashes when running concurrently with other GPU use (set cudaUseCudaGraphs = true to use)");
   return gpuHandle;
 }
 #else  // KATAGO_GPU_HIP
@@ -5182,6 +6376,7 @@ ComputeHandle* NeuralNet::createComputeHandle(
   int gpuIdxForThisThread,
   int serverThreadIdx
 ) {
+  checkMaxBatchSizeForKernels(context, loadedModel, maxBatchSize);
   //Use whatever HIP believes GPU 0 to be.
   if(gpuIdxForThisThread == -1)
     gpuIdxForThisThread = 0;
@@ -5246,13 +6441,28 @@ ComputeHandle* NeuralNet::createComputeHandle(
     );
   }
 
+#if KATAGO_ROCM_HAS_CK_GEMM
+  const bool archHasCkGemm = rocmCkGemmSupportsArch(prop.gcnArchName);
+#else
+  const bool archHasCkGemm = false;
+#endif
   // Reusing the NHWC predicate: the archs that prefer MIOpen's NHWC 1x1 conv over a GEMM are the
   // same ones that prefer NHWC at all.
   ComputeHandle* gpuHandle = new ComputeHandle(
     context,loadedModel,logger,prop.major,prop.minor,isCkFmhaSupportedArch(prop),
-    isNhwcFp16PreferredArch(prop),
+    isNhwcFp16PreferredArch(prop), rocmArchHasDot2(prop.gcnArchName), rocmDot2AttentionPreferredArch(prop.gcnArchName),
+    archHasCkGemm, rocmMmaGemmFamily(prop.gcnArchName),
+    prop.multiProcessorCount, prop.warpSize,
     maxBatchSize,requireExactNNLen,inputsUseNHWC,useFP16,useNHWC
   );
+  // Clear any sticky HIP error left behind by MIOpen/rocBLAS internal kernel probing
+  // (e.g. hipFuncGetAttributes returning hipErrorInvalidImage before falling back)
+  // so the first cudaPeekAtLastError() in getOutput() does not spuriously fail.
+  (void)cudaGetLastError();
+  if(logger != NULL && gpuHandle->graphCache.enabled)
+    logger->write(
+      "ROCm backend thread " + Global::intToString(serverThreadIdx) + ": using HIP graphs for forward passes at batch sizes up to " +
+      Global::intToString(ForwardGraphCache::MAX_CAPTURED_BATCH_SIZE));
   return gpuHandle;
 }
 #endif
@@ -5265,18 +6475,51 @@ bool NeuralNet::isUsingFP16(const ComputeHandle* handle) {
   return handle->usingFP16;
 }
 
-#ifdef KATAGO_GPU_CUDA
 bool NeuralNet::setIsWarmup(const ComputeHandle* handle, bool isWarmup) {
   CudaHandles* cudaHandles = handle->cudaHandles.get();
   bool prev = cudaHandles->isWarmup;
   cudaHandles->isWarmup = isWarmup;
   return prev;
 }
+
+#ifdef KATAGO_GPU_CUDA
+NeuralNet::WarmupConfig NeuralNet::getWarmupConfig(const ComputeHandle* handle) {
+  // cuDNN builds an SDPA execution plan for each batch size the first time that batch size is used,
+  // so a handle with an attention block that may use cudnn graph SDPA warms up every batch size.
+  // The mma and scalar attention kernels need no per-batch-size setup.
+  // A CUDA graph is captured the second time a batch size is used, and a warmup-mode query counts
+  // as a use (see ForwardGraphCache). For timing, the two passes get every graph captured before
+  // the first timed query. Graphs are only captured up to MAX_CAPTURED_BATCH_SIZE, so for graphs
+  // the passes need not go further.
+  const int all = WarmupConfig::ALL_BATCH_SIZES;
+  const bool mayUseSDPA = handle->cudaHandles->attentionMayUseCudnnSDPA;
+  const int graphMax = handle->graphCache.enabled ? ForwardGraphCache::MAX_CAPTURED_BATCH_SIZE : 0;
+  WarmupConfig config;
+  config.normal.warmupModeMaxBatchSize = mayUseSDPA ? all : 1;
+  config.forTiming.warmupModeMaxBatchSize = mayUseSDPA ? all : std::max(1, graphMax);
+  config.forTiming.ordinaryMaxBatchSize = graphMax;
+  return config;
+}
 #else  // KATAGO_GPU_HIP
-bool NeuralNet::setIsWarmup(const ComputeHandle* handle, bool isWarmup) {
-  (void)handle;
-  (void)isWarmup;
-  return false;
+NeuralNet::WarmupConfig NeuralNet::getWarmupConfig(const ComputeHandle* handle) {
+  // Nothing here needs a pass at every batch size before the first query, unlike cuDNN's SDPA
+  // on CUDA. Such a warmup took 30 seconds at nnMaxBatchSize = 256 for a large transformer on an
+  // RX 7900 XTX, so normal startup runs only the default single query.
+  // For timing: as on CUDA, a HIP graph is captured the second time a batch size is used, up to
+  // MAX_CAPTURED_BATCH_SIZE. With the fused GEMM kernels, each GEMM shape is timed over its first
+  // several uses before its kernel choice settles, at every batch size, and a batch size is only
+  // captured once its choices have settled (see rocmTokenGemmFusedOrHipblas). So with fused GEMM
+  // kernels both passes cover every batch size. Two passes do not settle every choice, though: a
+  // GEMM that runs once per forward pass, such as a head 1x1 convolution, takes one pass per timing
+  // sample, which with hipBLAS and the 6 or 7 matrix core instances at 5 samples each is 35 to 40
+  // passes, so tuning and graph captures continue into the first timed queries.
+  const int all = WarmupConfig::ALL_BATCH_SIZES;
+  const int graphMax = handle->graphCache.enabled ? ForwardGraphCache::MAX_CAPTURED_BATCH_SIZE : 0;
+  const int timingMax = handle->cudaHandles->fusedGemmEnabled ? all : graphMax;
+  WarmupConfig config;
+  config.forTiming.warmupModeMaxBatchSize = std::max(1, timingMax);
+  config.forTiming.ordinaryMaxBatchSize = timingMax;
+  return config;
 }
 #endif
 
@@ -5309,7 +6552,10 @@ NeuralNet::BatchPolicy NeuralNet::getBatchPolicy(ConfigParser& cfg) {
 
 int NeuralNet::getNumEffectiveDevices(ConfigParser& cfg, const std::vector<int>& gpuIdxByServerThread) {
   (void)cfg;
-  std::set<int> distinctDevices(gpuIdxByServerThread.begin(), gpuIdxByServerThread.end());
+  // -1 (no device configured) selects device 0 in createComputeHandle.
+  std::set<int> distinctDevices;
+  for(int gpuIdx : gpuIdxByServerThread)
+    distinctDevices.insert(gpuIdx == -1 ? 0 : gpuIdx);
   return std::max(1, (int)distinctDevices.size());
 }
 
@@ -5464,14 +6710,164 @@ struct InputBuffers {
 };
 
 InputBuffers* NeuralNet::createInputBuffers(const LoadedModel* loadedModel, int maxBatchSize, int nnXLen, int nnYLen) {
+#ifdef KATAGO_GPU_HIP
+  // Pinned host allocation, see rocmGraphCaptureMutex.
+  std::unique_lock<std::shared_mutex> captureExclusion(rocmGraphCaptureMutex());
+#endif
   return new InputBuffers(loadedModel,maxBatchSize,nnXLen,nnYLen);
 }
 void NeuralNet::freeInputBuffers(InputBuffers* inputBuffers) {
+#ifdef KATAGO_GPU_HIP
+  std::unique_lock<std::shared_mutex> captureExclusion(rocmGraphCaptureMutex());
+#endif
   delete inputBuffers;
 }
 
 //---------------------------------------------------------------------------------------
 
+
+template<class F>
+static void runForwardMaybeGraph(ComputeHandle* gpuHandle, int batchSize, cudaStream_t stream, F&& runDeviceForward) {
+  CudaHandles* cudaHandles = gpuHandle->cudaHandles.get();
+  ForwardGraphCache& gc = gpuHandle->graphCache;
+  if(!gc.enabled || batchSize > ForwardGraphCache::MAX_CAPTURED_BATCH_SIZE) {
+    runDeviceForward();
+    return;
+  }
+  if((int)gc.execs.size() <= batchSize) {
+    gc.execs.resize(batchSize + 1, nullptr);
+    gc.calls.resize(batchSize + 1, 0);
+    gc.failedCaptures.resize(batchSize + 1, 0);
+  }
+  // An uncaptured pass. On ROCm, a pass during which a fused GEMM choice was still being timed or
+  // decided does not count as a use, since the next pass may still take different kernels.
+  auto runUncaptured = [&]() {
+#ifdef KATAGO_GPU_HIP
+    cudaHandles->fusedGemmTuningActive = false;
+    runDeviceForward();
+    if(cudaHandles->fusedGemmTuningActive)
+      gc.calls[batchSize] = 0;
+#else
+    runDeviceForward();
+#endif
+  };
+  if(cudaHandles->isWarmup) {
+    if(gc.calls[batchSize] < 1)
+      gc.calls[batchSize] = 1;
+    runUncaptured();
+    return;
+  }
+  if(gc.execs[batchSize] != nullptr) {
+    CUDA_ERR("getOutput graph launch", cudaGraphLaunch(gc.execs[batchSize], stream));
+    return;
+  }
+  if(gc.failedCaptures[batchSize] >= ForwardGraphCache::MAX_CAPTURE_ATTEMPTS || ++gc.calls[batchSize] < 2) {
+    runUncaptured();
+    return;
+  }
+  auto giveUp = [&](const string& why) {
+    (void)cudaGetLastError();
+    gc.failedCaptures[batchSize]++;
+    if(cudaHandles->logger != NULL)
+      cudaHandles->logger->write(
+#ifdef KATAGO_GPU_HIP
+        "ROCm backend: HIP graph capture failed for batch size " + Global::intToString(batchSize) + " (" + why + "), " +
+#else
+        "Cuda backend: CUDA graph capture failed for batch size " + Global::intToString(batchSize) + " (" + why + "), " +
+#endif
+        (gc.failedCaptures[batchSize] >= ForwardGraphCache::MAX_CAPTURE_ATTEMPTS ?
+         "this batch size will run uncaptured from now on" : "running this batch uncaptured and retrying the capture later"));
+    runUncaptured();
+  };
+  // See ForwardGraphCache. While another handle holds the lock exclusively, run this pass uncaptured
+  // and capture on a later use of this batch size.
+#ifdef KATAGO_GPU_HIP
+  std::shared_lock<std::shared_mutex> captureLock(rocmGraphCaptureMutex(), std::try_to_lock);
+#else
+  std::shared_lock<std::shared_mutex> captureLock(cudaGraphCaptureMutex(gpuHandle->gpuIdx), std::try_to_lock);
+#endif
+  if(!captureLock.owns_lock()) {
+    gc.calls[batchSize] = 1;
+    runUncaptured();
+    return;
+  }
+  size_t freeBytes = 0;
+  size_t totalBytes = 0;
+  if(cudaMemGetInfo(&freeBytes, &totalBytes) != cudaSuccess || freeBytes < ForwardGraphCache::MIN_FREE_BYTES_TO_CAPTURE) {
+    (void)cudaGetLastError();
+    gc.failedCaptures[batchSize] = ForwardGraphCache::MAX_CAPTURE_ATTEMPTS;
+    if(!gc.loggedLowMemory && cudaHandles->logger != NULL) {
+      gc.loggedLowMemory = true;
+      cudaHandles->logger->write(
+#ifdef KATAGO_GPU_HIP
+        "ROCm backend: less than 1 GiB of GPU memory was free, so some batch sizes will run without a HIP graph"
+#else
+        "Cuda backend: less than 1 GiB of GPU memory was free, so some batch sizes will run without a CUDA graph"
+#endif
+      );
+    }
+    runUncaptured();
+    return;
+  }
+  if(cudaStreamBeginCapture(stream, cudaStreamCaptureModeRelaxed) != cudaSuccess) {
+    giveUp("begin capture");
+    return;
+  }
+  bool threw = false;
+#ifdef KATAGO_GPU_HIP
+  cudaHandles->fusedGemmTuningActive = false;
+#endif
+  try {
+    runDeviceForward();
+  }
+  catch(const std::exception&) {
+    threw = true;
+  }
+  cudaGraph_t graph = nullptr;
+  cudaError_t endErr = cudaStreamEndCapture(stream, &graph);
+#ifdef KATAGO_GPU_HIP
+  // Should not happen, since the previous pass of this batch size had no tuning activity and
+  // takes the same GEMM shapes, but a capture that recorded event operations is not reusable.
+  const bool tuningDuringCapture = cudaHandles->fusedGemmTuningActive;
+#else
+  const bool tuningDuringCapture = false;
+#endif
+  if(threw || endErr != cudaSuccess || graph == nullptr || tuningDuringCapture) {
+    if(graph != nullptr) (void)cudaGraphDestroy(graph);
+#ifdef KATAGO_GPU_HIP
+    // Events recorded during the failed capture cannot be queried, so restart the timing of any
+    // GEMM choice that was still undecided.
+    for(auto it = cudaHandles->fusedGemmChoices.begin(); it != cudaHandles->fusedGemmChoices.end();) {
+      if(!it->second.decided)
+        it = cudaHandles->fusedGemmChoices.erase(it);
+      else
+        ++it;
+    }
+#endif
+    giveUp(threw ? "exception during capture" : tuningDuringCapture ? "GEMM tuning during capture" : cudaGetErrorString(endErr));
+    return;
+  }
+  cudaGraphExec_t exec = nullptr;
+  // CUDA 12 replaced the error-node and log-buffer arguments with a flags argument.
+#if CUDART_VERSION >= 12000
+  cudaError_t instErr = cudaGraphInstantiate(&exec, graph, 0);
+#else
+  cudaError_t instErr = cudaGraphInstantiate(&exec, graph, NULL, NULL, 0);
+#endif
+  (void)cudaGraphDestroy(graph);
+  if(instErr != cudaSuccess || exec == nullptr) {
+    giveUp(string("instantiate: ") + cudaGetErrorString(instErr));
+    return;
+  }
+  // A failed first launch is treated like a failed capture rather than as a fatal error.
+  cudaError_t launchErr = cudaGraphLaunch(exec, stream);
+  if(launchErr != cudaSuccess) {
+    (void)cudaGraphExecDestroy(exec);
+    giveUp(string("first launch: ") + cudaGetErrorString(launchErr));
+    return;
+  }
+  gc.execs[batchSize] = exec;
+}
 
 void NeuralNet::getOutput(
   ComputeHandle* gpuHandle,
@@ -5577,6 +6973,10 @@ void NeuralNet::getOutput(
       CUDA_ERR("getOutput",cudaMemcpyAsync(buffers->inputMetaBufFloat, inputBuffers->userInputMetaBuffer, inputBuffers->singleInputMetaBytes*batchSize, cudaMemcpyHostToDevice, stream));
     }
 
+  }
+
+  auto runDeviceForward = [&]() {
+  if(gpuHandle->usingFP16) {
     customCudaCopyToHalf((const float*)buffers->inputBufFloat,(half*)buffers->inputBuf,inputBuffers->singleInputElts*batchSize,cudaHandles->stream);
     CUDA_ERR("getOutput",cudaPeekAtLastError());
     customCudaCopyToHalf((const float*)buffers->inputGlobalBufFloat,(half*)buffers->inputGlobalBuf,inputBuffers->singleInputGlobalElts*batchSize,cudaHandles->stream);
@@ -5607,6 +7007,9 @@ void NeuralNet::getOutput(
     buffers->workspaceBuf,
     buffers->workspaceBytes
   );
+  };
+
+  runForwardMaybeGraph(gpuHandle, batchSize, stream, runDeviceForward);
 
   CUDA_ERR("getOutput",cudaMemcpyAsync(inputBuffers->policyPassResults, buffers->policyPassBuf, inputBuffers->singlePolicyPassResultBytes*batchSize, cudaMemcpyDeviceToHost, stream));
   CUDA_ERR("getOutput",cudaMemcpyAsync(inputBuffers->policyResults, buffers->policyBuf, inputBuffers->singlePolicyResultBytes*batchSize, cudaMemcpyDeviceToHost, stream));

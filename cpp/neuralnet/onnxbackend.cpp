@@ -18,6 +18,7 @@
 
 #ifdef USE_ONNX_BACKEND
 
+#include "../core/timer.h"
 #include "../neuralnet/nninterface.h"
 #include "../neuralnet/nneval.h"
 #include "../neuralnet/nninputs.h"
@@ -39,6 +40,7 @@
 #endif
 #endif
 
+#include <cmath>
 #include <unordered_map>
 #include <fstream>
 #include <cstdlib>
@@ -156,43 +158,75 @@ static string getRequiredProviderLowercase(ConfigParser& cfg) {
 
 //--------------------------------------------------------------
 
+// One evaluation in the startup check (see "Startup check" below), reduced to the values it compares,
+// decoded with the same output scaling as NNEvaluator.
+struct StartupCheckOutput {
+  bool allFinite = true;
+  double winMinusLoss = 0.0;      // from the perspective of the player to move
+  vector<double> policy;          // probabilities, over StartupCheckCase::legalPolicyIdxs
+  vector<double> ownership;       // in [-1,1], over StartupCheckCase::boardPosIdxs
+};
+
+struct StartupCheckCase {
+  std::unique_ptr<NNResultBuf> input;
+  vector<int> legalPolicyIdxs;    // policy indices of the legal moves, including pass
+  vector<int> boardPosIdxs;       // net positions of the board's points
+  StartupCheckOutput reference;   // computed on ONNX Runtime's CPU provider
+};
+
 struct ComputeContext {
   Ort::Env env;
   int nnXLen;
   int nnYLen;
   string providerName;
+  // onnxUseFP16 after applying the deprecated onnxOpenVINOPrecision. Auto is the provider default.
+  enabled_t fp16Mode;
   string openvinoDeviceType;
   string openvinoCacheDir;
   // Optional OpenVINO provider options (empty = not passed to ORT)
-  string openvinoPrecision;   // FP16 / FP32 / ACCURACY (GPU only; the NPU is FP16-only)
   string openvinoNumStreams;  // 1-8
   bool transformerNHWC;         // run the trunk block stack channel-last (NHWC)
+  bool transformerNHWCWasSet;   // onnxTransformerNHWC is in the config, rather than defaulted
   bool skipScale8;              // skip the scale8 FP16-range workaround (see createComputeContext)
   // Pad every inference up to the max batch size so the graph only ever sees one input shape.
   // Auto resolves per handle in shouldPadBatch(), since it depends on the provider and, for
   // OpenVINO, on that thread's device.
   enabled_t padBatchMode;
+  bool startupCheck;            // onnxStartupCheck, see createComputeHandle
 
   // Per-thread device type (index = serverThreadIdx). Filled with openvinoDeviceType
   // by default, and individual entries are replaced by onnxOpenVINODeviceTypeThread<N>.
   std::vector<std::string> perThreadDeviceType;
+
+  // Startup check state shared by all handles, guarded by startupCheckMutex. The first handle to
+  // run the check fills startupCheckCases, which are read-only from then on.
+  std::mutex startupCheckMutex;
+  bool startupCheckCasesComputed;
+  vector<StartupCheckCase> startupCheckCases;  // stays empty if the CPU reference could not be computed
+  // An NHWC handle failed the check, so later handles start out NCHW instead of failing it again.
+  bool nhwcFailedStartupCheck;
 
   ComputeContext(int xLen, int yLen)
     : env(ORT_LOGGING_LEVEL_WARNING, "KataGoOnnx"),
       nnXLen(xLen),
       nnYLen(yLen),
       providerName("cpu"),
+      fp16Mode(enabled_t::Auto),
       openvinoDeviceType("GPU"),
       openvinoCacheDir(""),
-      openvinoPrecision(""),
       openvinoNumStreams(""),
       transformerNHWC(true),
+      transformerNHWCWasSet(false),
       skipScale8(false),
-      padBatchMode(enabled_t::Auto)
+      padBatchMode(enabled_t::Auto),
+      startupCheck(true),
+      startupCheckCasesComputed(false),
+      nhwcFailedStartupCheck(false)
   {}
 };
 
 static std::vector<std::string> parseDeviceNames(const std::string& deviceType);
+static bool deviceListIncludesNpu(const std::string& deviceType);
 
 ComputeContext* NeuralNet::createComputeContext(
   const std::vector<int>& gpuIdxs,
@@ -206,44 +240,77 @@ ComputeContext* NeuralNet::createComputeContext(
 ) {
   (void)gpuIdxs;
   (void)homeDataDirOverride;
-  // The emitted ONNX graph is fp32, and inference precision is chosen internally by the
-  // execution provider (e.g. OpenVINO downcasts to FP16 per onnxOpenVINOPrecision). KataGo's
-  // global useFP16 flag therefore cannot force FP16 here, so fail loudly instead of silently
-  // ignoring a request. useFP16 = false is honored, though: for the OpenVINO provider it
-  // forces precision = FP32 below.
-  if(useFP16Mode == enabled_t::True)
-    throw StringError(
-      "ONNX backend: useFP16 = true is not supported and cannot be honored. "
-      "Precision is controlled by the execution provider; for the OpenVINO provider set "
-      "onnxOpenVINOPrecision (e.g. FP16/FP32/ACCURACY). Leave useFP16 unset/auto, or set it "
-      "to false to force full FP32.");
-
+  // Logged before any config check can throw, since provider behavior varies across ORT versions.
+  if(logger != NULL)
+    logger->write("ONNX backend: ONNX Runtime version " + Ort::GetVersionString());
   ComputeContext* ctx = new ComputeContext(nnXLen, nnYLen);
 
   // Provider selection. OpenVINO is the EP used for Intel Arc GPUs.
   ctx->providerName = getRequiredProviderLowercase(cfg);
 
+  {
+    bool knownProvider = false;
+    for(const char* p : kKnownProviders) {
+      if(ctx->providerName == p) {
+        knownProvider = true;
+        break;
+      }
+    }
+    if(!knownProvider)
+      throw StringError(
+        "ONNX backend: unknown onnxProvider '" + ctx->providerName +
+        "'. Known providers: cpu, openvino, cuda, tensorrt, migraphx, coreml, directml.");
+  }
+
   // OpenVINO EP options.
   ctx->openvinoDeviceType = cfg.contains("onnxOpenVINODeviceType") ? cfg.getString("onnxOpenVINODeviceType") : "GPU";
   ctx->openvinoCacheDir = cfg.contains("onnxOpenVINOCacheDir") ? cfg.getString("onnxOpenVINOCacheDir") : "";
-  ctx->openvinoPrecision = cfg.contains("onnxOpenVINOPrecision") ? cfg.getString("onnxOpenVINOPrecision") : "";
   ctx->openvinoNumStreams = cfg.contains("onnxOpenVINONumStreams") ? cfg.getString("onnxOpenVINONumStreams") : "";
   ctx->padBatchMode = cfg.contains("onnxPadBatch") ? cfg.getEnabled("onnxPadBatch") : enabled_t::Auto;
 
-  // useFP16 = false is an explicit request for full FP32 on every other backend. The only
-  // provider here that downcasts an fp32 graph by default is OpenVINO (GPU/NPU run FP16
-  // unless told otherwise), so honor the request by forcing its precision option to FP32
-  // when the user has not explicitly set onnxOpenVINOPrecision themselves.
-  if(useFP16Mode == enabled_t::False && ctx->providerName == "openvino" && ctx->openvinoPrecision.empty()) {
-    ctx->openvinoPrecision = "FP32";
-    if(logger != NULL)
-      logger->write("ONNX backend: useFP16 = false, forcing OpenVINO precision = FP32");
+  // Precision works as on other backends. Auto is the provider's default, which is FP16 for
+  // OpenVINO and FP32 for every other provider. True is FP16, which only OpenVINO supports. False
+  // is FP32, which on an NPU is done by running that thread on the CPU, see usesCpuFallback.
+  ctx->fp16Mode = useFP16Mode;
+  if(ctx->providerName == "openvino" && cfg.contains("onnxOpenVINOPrecision")) {
+    // Deprecated in favor of onnxUseFP16. FP16 and FP32 are accepted since they mean exactly
+    // onnxUseFP16 = true and false. The provider's ACCURACY value keeps whatever precision the
+    // graph has. That is FP32 for the graph built from a .bin.gz model, so it is accepted there
+    // as onnxUseFP16 = false, but not for a .onnx file, which may contain FP16 operations.
+    const string precision = Global::toUpper(Global::trim(cfg.getString("onnxOpenVINOPrecision")));
+    const bool accuracyAsFP32 = precision == "ACCURACY" && !loadedModel->isExternalOnnx;
+    if(precision != "FP16" && precision != "FP32" && !accuracyAsFP32)
+      throw StringError(
+        "ONNX backend: onnxOpenVINOPrecision = " + cfg.getString("onnxOpenVINOPrecision") + " is not supported" +
+        string(precision == "ACCURACY" ? " for .onnx model files" : "") + ". "
+        "onnxOpenVINOPrecision is deprecated, use onnxUseFP16 = false for FP32 or onnxUseFP16 = true for FP16.");
+    const enabled_t precisionMode = precision == "FP16" ? enabled_t::True : enabled_t::False;
+    // onnxUseFP16 takes precedence. This is also how an FP32 reference evaluator, created with
+    // useFP16 forced to false, overrides the config.
+    if(ctx->fp16Mode == enabled_t::Auto)
+      ctx->fp16Mode = precisionMode;
+    if(logger != NULL) {
+      if(ctx->fp16Mode == precisionMode)
+        logger->write(
+          "ONNX backend: WARNING - onnxOpenVINOPrecision is deprecated, use onnxUseFP16 = " +
+          string(precisionMode == enabled_t::True ? "true" : "false") + " instead");
+      else
+        logger->write(
+          "ONNX backend: WARNING - onnxOpenVINOPrecision is deprecated. Ignoring it, since precision is "
+          "set by useFP16, or this is an FP32 evaluator created for testing.");
+    }
   }
+  if(ctx->fp16Mode == enabled_t::True && ctx->providerName != "openvino")
+    throw StringError(
+      "ONNX backend: FP16 (onnxUseFP16 or useFP16 = true) is not supported with onnxProvider = " + ctx->providerName +
+      ", which runs the neural net in FP32. Only the openvino provider supports FP16.");
 
   // Trunk layout for transformer models. Default NHWC (channel-last), matching the TensorRT
-  // backend's trtTransformerNHWC default. NHWC is markedly faster for transformer trunks on
-  // OpenVINO GPU/NPU, and is ignored entirely for models without transformer blocks.
-  ctx->transformerNHWC = cfg.contains("onnxTransformerNHWC") ? cfg.getBool("onnxTransformerNHWC") : true;
+  // backend's trtTransformerNHWC default. NHWC is markedly faster for transformer trunks on some
+  // OpenVINO GPUs, but was measured 3x slower on an Intel NPU. It is ignored entirely for models
+  // without transformer blocks. See createComputeHandle for when it switches to NCHW by itself.
+  ctx->transformerNHWCWasSet = cfg.contains("onnxTransformerNHWC");
+  ctx->transformerNHWC = ctx->transformerNHWCWasSet ? cfg.getBool("onnxTransformerNHWC") : true;
   if(loadedModel->isExternalOnnx && logger != NULL && cfg.contains("onnxTransformerNHWC") &&
      ctx->transformerNHWC != loadedModel->externalOnnx.buildParams.transformerNHWC &&
      loadedModel->modelDesc.hasAnyTransformerBlocks())
@@ -258,6 +325,8 @@ ComputeContext* NeuralNet::createComputeContext(
 
   // Must happen here rather than at compute-handle creation. See LoadedModel::scale8Resolved.
   loadedModel->maybeApplyScale8(ctx->skipScale8, cfg.contains("onnxSkipScale8"), logger);
+
+  ctx->startupCheck = cfg.contains("onnxStartupCheck") ? cfg.getBool("onnxStartupCheck") : true;
 
   // --- Per-thread device type assignment ---
   // Pre-parse onnxOpenVINODeviceTypeThread<N> keys so ComputeHandle can look up
@@ -281,6 +350,13 @@ ComputeContext* NeuralNet::createComputeContext(
   // and are allowed.
   if(ctx->providerName == "openvino") {
     for(int t = 0; t < (int)ctx->perThreadDeviceType.size(); t++) {
+      // The provider still accepts an old device_type form with a precision suffix, such as
+      // GPU_FP16, which would set precision in a second place. OpenVINO device names never
+      // contain an underscore.
+      if(ctx->perThreadDeviceType[t].find('_') != string::npos)
+        throw StringError(
+          "ONNX backend: OpenVINO device_type " + ctx->perThreadDeviceType[t] + " is not supported. "
+          "Remove the precision suffix and set onnxUseFP16 instead.");
       std::vector<std::string> deviceNames = parseDeviceNames(ctx->perThreadDeviceType[t]);
       bool allCpu = !deviceNames.empty();
       for(const std::string& name : deviceNames) {
@@ -293,40 +369,6 @@ ComputeContext* NeuralNet::createComputeContext(
           " is not supported. For CPU inference use onnxProvider = cpu (or the Eigen backend); "
           "the OpenVINO provider is for GPU/NPU acceleration only.");
     }
-  }
-
-  // The NPU runs FP16 only, so an FP32 request (useFP16 = false, or an explicit
-  // onnxOpenVINOPrecision = FP32) cannot be honored on an NPU-only device. Fail loudly like
-  // other backends do for impossible precision requests, rather than letting the EP quietly
-  // run FP16 anyway. Mixed composite strings (e.g. AUTO:GPU,NPU) are left to the EP.
-  if(ctx->providerName == "openvino" && Global::toUpper(Global::trim(ctx->openvinoPrecision)) == "FP32") {
-    for(int t = 0; t < (int)ctx->perThreadDeviceType.size(); t++) {
-      std::vector<std::string> deviceNames = parseDeviceNames(ctx->perThreadDeviceType[t]);
-      bool allNpu = !deviceNames.empty();
-      for(const std::string& name : deviceNames) {
-        if(name != "NPU")
-          allNpu = false;
-      }
-      if(allNpu)
-        throw StringError(
-          "ONNX backend: FP32 precision was requested (useFP16 = false or onnxOpenVINOPrecision = FP32) "
-          "but device_type " + ctx->perThreadDeviceType[t] + " is an NPU, which only supports FP16 "
-          "inference. Unset useFP16 and onnxOpenVINOPrecision, or use a GPU device for this thread.");
-    }
-  }
-
-  {
-    bool knownProvider = false;
-    for(const char* p : kKnownProviders) {
-      if(ctx->providerName == p) {
-        knownProvider = true;
-        break;
-      }
-    }
-    if(!knownProvider)
-      throw StringError(
-        "ONNX backend: unknown onnxProvider '" + ctx->providerName +
-        "'. Known providers: cpu, openvino, cuda, tensorrt, migraphx, coreml, directml.");
   }
 
   if(logger != NULL)
@@ -373,6 +415,12 @@ static std::vector<std::string> parseDeviceNames(const std::string& deviceType) 
   return names;
 }
 
+// True if an OpenVINO device_type string can select an NPU. Matches NPU anywhere in the string,
+// so that composite prefixes parseDeviceNames does not know, such as BATCH:, still count.
+static bool deviceListIncludesNpu(const std::string& deviceType) {
+  return Global::toUpper(deviceType).find("NPU") != string::npos;
+}
+
 //--------------------------------------------------------------
 // Helper: should this handle pad every inference up to the max batch size?
 //
@@ -402,19 +450,50 @@ static bool padsBatchForDevice(const string& providerName, enabled_t padBatchMod
   if(providerName == "directml")
     return true;
   if(providerName == "openvino") {
-    // Match NPU anywhere in the raw string rather than only in parsed device names, so that
-    // composite strings with prefixes other than AUTO/MULTI/HETERO (e.g. BATCH:NPU) still count.
-    if(Global::toUpper(deviceType).find("NPU") != string::npos)
+    if(deviceListIncludesNpu(deviceType))
       return true;
   }
   return false;
 }
 
-static bool shouldPadBatch(const ComputeContext* ctx, int serverThreadIdx) {
-  string threadDeviceType = ctx->openvinoDeviceType;
+static string getThreadDeviceType(const ComputeContext* ctx, int serverThreadIdx) {
   if(serverThreadIdx >= 0 && serverThreadIdx < (int)ctx->perThreadDeviceType.size())
-    threadDeviceType = ctx->perThreadDeviceType[serverThreadIdx];
-  return padsBatchForDevice(ctx->providerName, ctx->padBatchMode, threadDeviceType);
+    return ctx->perThreadDeviceType[serverThreadIdx];
+  return ctx->openvinoDeviceType;
+}
+
+// OpenVINO's device string for a thread's device type and device index, e.g. GPU and 1 -> GPU.1. A
+// device type that already selects a device, such as GPU.1 or AUTO:GPU,CPU, is used as is.
+static string openvinoDeviceWithIndex(const string& deviceType, int deviceIdx) {
+  if(deviceIdx > 0 && deviceType.find('.') == string::npos && deviceType.find(':') == string::npos)
+    return deviceType + "." + Global::intToString(deviceIdx);
+  return deviceType;
+}
+
+// Whether this server thread runs on ONNX Runtime's CPU provider instead of OpenVINO. The NPU only
+// runs FP16, so in FP32 mode a thread whose device string can select an NPU runs on the CPU, as the
+// Metal backend does for the Neural Engine. The CPU provider ships in every ONNX package, unlike
+// OpenVINO's own CPU plugin.
+static bool usesCpuFallback(const ComputeContext* ctx, int serverThreadIdx) {
+  return ctx->providerName == "openvino" && ctx->fp16Mode == enabled_t::False &&
+    deviceListIncludesNpu(getThreadDeviceType(ctx, serverThreadIdx));
+}
+
+static string getThreadProvider(const ComputeContext* ctx, int serverThreadIdx) {
+  return usesCpuFallback(ctx, serverThreadIdx) ? string("cpu") : ctx->providerName;
+}
+
+static bool shouldPadBatch(const ComputeContext* ctx, int serverThreadIdx) {
+  return padsBatchForDevice(getThreadProvider(ctx, serverThreadIdx), ctx->padBatchMode, getThreadDeviceType(ctx, serverThreadIdx));
+}
+
+// Write a message to the log, and also to stderr if the log does not already go to the terminal,
+// as the Metal backend does, for messages the user should see even if they never read the log.
+static void logAndShow(Logger* logger, const string& msg) {
+  if(logger != NULL)
+    logger->write(msg);
+  if(logger == NULL || (!logger->isLoggingToStderr() && !logger->isLoggingToStdout()))
+    cerr << msg << endl;
 }
 
 //--------------------------------------------------------------
@@ -439,8 +518,14 @@ struct ComputeHandle {
 
   // Pad short batches out to a constant number of rows, see shouldPadBatch().
   bool padBatch;
+  // Only the OpenVINO provider runs the fp32 graph at FP16, which it does unless in FP32 mode.
+  bool usingFP16;
 
-  ComputeHandle(ComputeContext* context, const LoadedModel& loadedModel, Logger* logger, int deviceIdxForThread, int serverThreadIdx, bool requireExactNNLen)
+  // isCpuReference makes a handle on ONNX Runtime's CPU provider in FP32, whatever the config says,
+  // to compute the reference outputs of the startup check.
+  ComputeHandle(
+    ComputeContext* context, const LoadedModel& loadedModel, Logger* logger, int deviceIdxForThread, int serverThreadIdx,
+    bool requireExactNNLen, bool transformerNHWC, bool isCpuReference)
     : ctx(context),
       modelVersion(loadedModel.modelDesc.modelVersion),
       numInputChannels(loadedModel.modelDesc.numInputChannels),
@@ -450,7 +535,8 @@ struct ComputeHandle {
       numValueChannels(loadedModel.modelDesc.numValueChannels),
       numScoreValueChannels(loadedModel.modelDesc.numScoreValueChannels),
       numOwnershipChannels(loadedModel.modelDesc.numOwnershipChannels),
-      padBatch(shouldPadBatch(context, serverThreadIdx))
+      padBatch(!isCpuReference && shouldPadBatch(context, serverThreadIdx)),
+      usingFP16(!isCpuReference && getThreadProvider(context, serverThreadIdx) == "openvino" && context->fp16Mode != enabled_t::False)
   {
     // The graph either comes verbatim from a .onnx file, or is emitted here from the .bin.gz weights
     // by the same emitter the TensorRT backend uses. Either way Ort::Session parses it directly. The
@@ -495,7 +581,7 @@ struct ComputeHandle {
       buildParams.nnXLen = ctx->nnXLen;
       buildParams.nnYLen = ctx->nnYLen;
       buildParams.requireExactNNLen = requireExactNNLen;
-      buildParams.transformerNHWC = ctx->transformerNHWC;
+      buildParams.transformerNHWC = transformerNHWC;
       buildParams.scale8Applied = loadedModel.scale8Applied;
       onnxResult = OnnxModelBuilder::build(loadedModel.modelDesc, buildParams, logger);
       onnxBytesPtr = &onnxResult.serializedModel;
@@ -524,8 +610,15 @@ struct ComputeHandle {
 
     Ort::SessionOptions sessionOpts;
 
-    // Select execution provider based on providerName.
-    const string& provider = ctx->providerName;
+    const string provider = isCpuReference ? string("cpu") : getThreadProvider(ctx, serverThreadIdx);
+    if(!isCpuReference && usesCpuFallback(ctx, serverThreadIdx)) {
+      // A much slower engine with the explanation only in a log file would be confusing.
+      logAndShow(
+        logger,
+        "ONNX backend thread " + Global::intToString(serverThreadIdx) + ": device_type " +
+        getThreadDeviceType(ctx, serverThreadIdx) + " can use the NPU, which only runs FP16. FP16 is "
+        "disabled, so this thread runs on the CPU in FP32 instead, which is much slower.");
+    }
     if(provider == "coreml") {
 #ifdef __APPLE__
       uint32_t coremlFlags = COREML_FLAG_CREATE_MLPROGRAM;
@@ -544,11 +637,14 @@ struct ComputeHandle {
         logger->write("ONNX backend: CUDA execution provider enabled, device_id=" + Global::intToString((int)cudaOpts.device_id));
     }
     else if(provider == "tensorrt") {
-      OrtTensorRTProviderOptions trtOpts{};
-      trtOpts.device_id = (unsigned int)(deviceIdxForThread >= 0 ? deviceIdxForThread : 0);
-      sessionOpts.AppendExecutionProvider_TensorRT(trtOpts);
+      // The V2 options start from ORT's defaults. The legacy OrtTensorRTProviderOptions struct has no
+      // constructor, so zero-filling it sets some options to invalid values that ORT warns about.
+      const int deviceId = deviceIdxForThread >= 0 ? deviceIdxForThread : 0;
+      Ort::TensorRTProviderOptions trtOpts;
+      trtOpts.Update({{"device_id", Global::intToString(deviceId)}});
+      sessionOpts.AppendExecutionProvider_TensorRT_V2(*trtOpts);
       if(logger != NULL)
-        logger->write("ONNX backend: TensorRT execution provider enabled, device_id=" + Global::intToString((int)trtOpts.device_id));
+        logger->write("ONNX backend: TensorRT execution provider enabled, device_id=" + Global::intToString(deviceId));
     }
     else if(provider == "migraphx") {
       OrtMIGraphXProviderOptions migraphxOpts{};
@@ -564,10 +660,7 @@ struct ComputeHandle {
       // CPU with N x M worker pools. Pin it to 1 for this provider only.
       sessionOpts.SetIntraOpNumThreads(1);
 
-      // --- Determine this thread's device_type ---
-      string threadDeviceType = ctx->openvinoDeviceType;  // global default
-      if(serverThreadIdx >= 0 && serverThreadIdx < (int)ctx->perThreadDeviceType.size())
-        threadDeviceType = ctx->perThreadDeviceType[serverThreadIdx];
+      const string threadDeviceType = getThreadDeviceType(ctx, serverThreadIdx);
 
       // --- Build EP option map ---
       std::unordered_map<std::string, std::string> openvinoOpts;
@@ -576,10 +669,8 @@ struct ComputeHandle {
       // device_type suffix, e.g. GPU -> GPU.1. The OpenVINO EP selects devices via device_type
       // ("GPU.0", "GPU.1", ...). The legacy device_id provider option is deprecated and only accepts
       // a bare device name, so passing a numeric index there would throw at session creation.
-      string deviceType = threadDeviceType;
-      if(deviceIdxForThread > 0 && deviceType.find('.') == string::npos && deviceType.find(':') == string::npos)
-        deviceType += "." + Global::intToString(deviceIdxForThread);
-      else if(deviceIdxForThread > 0 && logger != NULL)
+      const string deviceType = openvinoDeviceWithIndex(threadDeviceType, deviceIdxForThread);
+      if(deviceIdxForThread > 0 && deviceType == threadDeviceType && logger != NULL)
         logger->write(
           "ONNX backend: device index " + Global::intToString(deviceIdxForThread) +
           " ignored for device_type '" + deviceType +
@@ -593,14 +684,14 @@ struct ComputeHandle {
           openvinoOpts[ortKey] = val;
       };
       setIfNotEmpty("cache_dir",   ctx->openvinoCacheDir);
-      setIfNotEmpty("precision",   ctx->openvinoPrecision);
+      setIfNotEmpty("precision",   ctx->fp16Mode == enabled_t::True ? "FP16" : ctx->fp16Mode == enabled_t::False ? "FP32" : "");
       setIfNotEmpty("num_streams", ctx->openvinoNumStreams);
 
       // Some ORT OpenVINO builds reject optional keys. cache_dir and num_streams are
       // tuning-only, so if the EP rejects the option set, retry without them and degrade
-      // gracefully. precision is never dropped: silently discarding a precision request
-      // (useFP16 = false or onnxOpenVINOPrecision) could run the net at a different precision
-      // than the user demanded, so a rejection with precision set stays fatal.
+      // gracefully. precision is never dropped: silently discarding a precision request from
+      // onnxUseFP16 could run the net at a different precision than the user demanded, so a
+      // rejection with precision set stays fatal.
       static const char* droppableKeys[] = {
         "cache_dir", "num_streams"
       };
@@ -611,7 +702,7 @@ struct ComputeHandle {
         if(openvinoOpts.count("precision") > 0)
           throw StringError(
             string("ONNX backend: OpenVINO provider rejected its options. The precision option "
-            "was kept because it was requested via useFP16 or onnxOpenVINOPrecision, and this "
+            "was kept because it comes from the FP16 setting, and this "
             "EP or device may not support it. Error: ") + err.what());
         throw;
       };
@@ -778,6 +869,293 @@ struct ComputeHandle {
   ComputeHandle& operator=(const ComputeHandle&) = delete;
 };
 
+//--------------------------------------------------------------
+// Startup check
+//
+// Execution providers and the drivers under them sometimes compute wrong results without any error,
+// on particular hardware only. For example, OpenVINO on one Intel integrated GPU computed transformer
+// nets in the NHWC layout correctly on the first evaluation after loading, and wrongly from then on.
+// So before a handle on any provider other than the CPU serves queries, createComputeHandle evaluates
+// a few positions on it through getOutput, the same as search does, and compares the results to the
+// same graph run on ONNX Runtime's CPU provider in FP32.
+//
+// The handle evaluates each position alone, then the first one again, then all of them in batches,
+// so that results that depend on earlier evaluations or on the batch size show up as errors too.
+// The positions come from short random games. They only need to be valid inputs, since both sides
+// evaluate exactly the same rows. The limits are many times larger than FP16 rounding error, so they
+// only catch results that are plainly wrong.
+//--------------------------------------------------------------
+
+// Limits on the averages over all evaluations of the check.
+static constexpr double STARTUP_CHECK_MAX_AVG_WINRATE_ERROR = 0.05;
+static constexpr double STARTUP_CHECK_MAX_AVG_POLICY_KL = 0.2;
+static constexpr double STARTUP_CHECK_MAX_AVG_OWNERSHIP_ERROR = 0.1;
+
+struct StartupCheckErrors {
+  int numEvals = 0;
+  int numNonFinite = 0;
+  double sumWinrateError = 0.0;
+  double sumPolicyKL = 0.0;
+  double sumOwnershipError = 0.0;
+
+  void add(const StartupCheckOutput& reference, const StartupCheckOutput& output) {
+    numEvals++;
+    if(!output.allFinite) {
+      numNonFinite++;
+      return;
+    }
+    sumWinrateError += 0.5 * std::fabs(output.winMinusLoss - reference.winMinusLoss);
+    assert(output.policy.size() == reference.policy.size());
+    for(size_t i = 0; i < reference.policy.size(); i++) {
+      if(reference.policy[i] > 0.0)
+        sumPolicyKL += reference.policy[i] * std::log(reference.policy[i] / std::max(output.policy[i], 1e-30));
+    }
+    assert(output.ownership.size() == reference.ownership.size());
+    double ownershipError = 0.0;
+    for(size_t i = 0; i < reference.ownership.size(); i++)
+      ownershipError += std::fabs(output.ownership[i] - reference.ownership[i]);
+    sumOwnershipError += ownershipError / reference.ownership.size();
+  }
+
+  // Averages are over the evaluations with finite results.
+  double avg(double sum) const {
+    return numEvals > numNonFinite ? sum / (numEvals - numNonFinite) : 0.0;
+  }
+  bool passed() const {
+    return numNonFinite == 0 &&
+      avg(sumWinrateError) <= STARTUP_CHECK_MAX_AVG_WINRATE_ERROR &&
+      avg(sumPolicyKL) <= STARTUP_CHECK_MAX_AVG_POLICY_KL &&
+      avg(sumOwnershipError) <= STARTUP_CHECK_MAX_AVG_OWNERSHIP_ERROR;
+  }
+  string toString() const {
+    if(numNonFinite == numEvals)
+      return Global::strprintf("all %d evaluations had NaN or infinite values", numEvals);
+    string s = Global::strprintf(
+      "over %d evaluations, average winrate difference %.4f (limit %.2f), average policy KL divergence %.4f "
+      "(limit %.2f), average ownership difference %.4f (limit %.2f)",
+      numEvals,
+      avg(sumWinrateError), STARTUP_CHECK_MAX_AVG_WINRATE_ERROR,
+      avg(sumPolicyKL), STARTUP_CHECK_MAX_AVG_POLICY_KL,
+      avg(sumOwnershipError), STARTUP_CHECK_MAX_AVG_OWNERSHIP_ERROR);
+    if(numNonFinite > 0)
+      s += Global::strprintf(", and %d evaluations with NaN or infinite values", numNonFinite);
+    return s;
+  }
+};
+
+static vector<StartupCheckCase> makeStartupCheckCases(const ModelDesc& desc, int nnXLen, int nnYLen, bool requireExactNNLen) {
+  const int inputsVersion = NNModelVersion::getInputsVersion(desc.modelVersion);
+  const int area = nnXLen * nnYLen;
+  Rand rand("onnxStartupCheck");
+  // Board sizes and numbers of moves as fractions of the board area, so that every board size gets
+  // a similar range from nearly empty to fairly full. If boards smaller than the net are allowed,
+  // one smaller rectangular board also checks the masking of off-board positions.
+  struct BoardSpec { int xSize; int ySize; double moveFraction; };
+  vector<BoardSpec> specs = {{nnXLen, nnYLen, 0.03}, {nnXLen, nnYLen, 0.1}, {nnXLen, nnYLen, 0.2}, {nnXLen, nnYLen, 0.3}};
+  if(!requireExactNNLen && nnXLen >= 9 && nnYLen >= 9)
+    specs.push_back({nnXLen * 2 / 3, nnYLen * 3 / 5, 0.2});
+
+  vector<StartupCheckCase> cases;
+  for(const BoardSpec& spec : specs) {
+    Board board(spec.xSize, spec.ySize);
+    Player pla = P_BLACK;
+    BoardHistory hist(board, pla, Rules::getTrompTaylorish(), 0, BoardHistoryModes());
+    const int numMoves = (int)(spec.moveFraction * spec.xSize * spec.ySize);
+    for(int i = 0; i < numMoves; i++) {
+      for(int attempt = 0; attempt < 20; attempt++) {
+        Loc loc = Location::getLoc((int)rand.nextUInt(spec.xSize), (int)rand.nextUInt(spec.ySize), spec.xSize);
+        if(hist.isLegal(board, loc, pla)) {
+          hist.makeBoardMoveAssumeLegal(board, loc, pla, NULL);
+          pla = getOpp(pla);
+          break;
+        }
+      }
+    }
+
+    StartupCheckCase c;
+    c.input = std::make_unique<NNResultBuf>();
+    NNResultBuf& buf = *c.input;
+    buf.rowSpatialBuf.resize((size_t)NNModelVersion::getNumSpatialFeatures(desc.modelVersion) * area);
+    buf.rowGlobalBuf.resize(NNModelVersion::getNumGlobalFeatures(desc.modelVersion));
+    NNInputs::fillRow(
+      inputsVersion, board, hist, pla, MiscNNInputParams(), nnXLen, nnYLen, false,
+      buf.rowSpatialBuf.data(), buf.rowGlobalBuf.data());
+    if(desc.numInputMetaChannels > 0) {
+      SGFMetadata sgfMeta = SGFMetadata::makeDummyWarmupProfile();
+      buf.rowMetaBuf.resize(desc.numInputMetaChannels);
+      SGFMetadata::fillMetadataRow(&sgfMeta, buf.rowMetaBuf.data(), pla, spec.xSize * spec.ySize);
+      buf.hasRowMeta = true;
+    }
+    buf.symmetry = 0;
+    buf.policyOptimism = 0.0;
+
+    for(int y = 0; y < spec.ySize; y++) {
+      for(int x = 0; x < spec.xSize; x++) {
+        Loc loc = Location::getLoc(x, y, spec.xSize);
+        if(hist.isLegal(board, loc, pla))
+          c.legalPolicyIdxs.push_back(NNPos::locToPos(loc, spec.xSize, nnXLen, nnYLen));
+        c.boardPosIdxs.push_back(NNPos::xyToPos(x, y, nnXLen));
+      }
+    }
+    c.legalPolicyIdxs.push_back(NNPos::getPassPos(nnXLen, nnYLen));
+    cases.push_back(std::move(c));
+  }
+  return cases;
+}
+
+struct InputBuffersDeleter {
+  void operator()(InputBuffers* buffers) const { NeuralNet::freeInputBuffers(buffers); }
+};
+
+// Evaluate the cases as one batch on the handle.
+static vector<StartupCheckOutput> evalStartupCheckCases(
+  ComputeHandle* handle,
+  InputBuffers* inputBuffers,
+  const LoadedModel& loadedModel,
+  const vector<StartupCheckCase*>& cases
+) {
+  const int nnXLen = handle->ctx->nnXLen;
+  const int nnYLen = handle->ctx->nnYLen;
+  const int area = nnXLen * nnYLen;
+  // NNEvaluator scales every raw output by this before decoding it, see the scale8 workaround.
+  const double scale = loadedModel.modelDesc.postProcessParams.outputScaleMultiplier;
+
+  vector<NNResultBuf*> inputBufs;
+  vector<std::unique_ptr<NNOutput>> ownedOutputs;
+  vector<NNOutput*> outputs;
+  for(StartupCheckCase* c : cases) {
+    inputBufs.push_back(c->input.get());
+    ownedOutputs.push_back(std::make_unique<NNOutput>());
+    NNOutput* output = ownedOutputs.back().get();
+    output->nnXLen = nnXLen;
+    output->nnYLen = nnYLen;
+    output->whiteOwnerMap = new float[area];
+    outputs.push_back(output);
+  }
+  NeuralNet::getOutput(handle, inputBuffers, (int)cases.size(), inputBufs.data(), outputs);
+
+  vector<StartupCheckOutput> results(cases.size());
+  for(size_t row = 0; row < cases.size(); row++) {
+    const NNOutput& output = *outputs[row];
+    StartupCheckOutput& result = results[row];
+    // A raw output scaled as NNEvaluator does, noting any NaN or infinity.
+    auto scaled = [&](double x) {
+      if(!std::isfinite(x))
+        result.allFinite = false;
+      return x * scale;
+    };
+    // The score outputs are not compared, only checked for NaN and infinity.
+    for(double x : {
+          output.whiteScoreMean, output.whiteScoreMeanSq, output.whiteLead, output.varTimeLeft,
+          output.shorttermWinlossError, output.shorttermScoreError})
+      scaled(x);
+
+    const double valueLogits[3] = {
+      scaled(output.whiteWinProb), scaled(output.whiteLossProb), scaled(output.whiteNoResultProb)};
+    const double maxValueLogit = std::max(valueLogits[0], std::max(valueLogits[1], valueLogits[2]));
+    double valueProbs[3];
+    for(int i = 0; i < 3; i++)
+      valueProbs[i] = std::exp(valueLogits[i] - maxValueLogit);
+    result.winMinusLoss = (valueProbs[0] - valueProbs[1]) / (valueProbs[0] + valueProbs[1] + valueProbs[2]);
+
+    const vector<int>& legalPolicyIdxs = cases[row]->legalPolicyIdxs;
+    result.policy.resize(legalPolicyIdxs.size());
+    double maxPolicyLogit = -1e30;
+    for(size_t i = 0; i < legalPolicyIdxs.size(); i++) {
+      result.policy[i] = scaled(output.policyProbs[legalPolicyIdxs[i]]);
+      maxPolicyLogit = std::max(maxPolicyLogit, result.policy[i]);
+    }
+    double policySum = 0.0;
+    for(double& p : result.policy) {
+      p = std::exp(p - maxPolicyLogit);
+      policySum += p;
+    }
+    for(double& p : result.policy)
+      p /= policySum;
+
+    const vector<int>& boardPosIdxs = cases[row]->boardPosIdxs;
+    result.ownership.resize(boardPosIdxs.size());
+    for(size_t i = 0; i < boardPosIdxs.size(); i++)
+      result.ownership[i] = std::tanh(scaled(output.whiteOwnerMap[boardPosIdxs[i]]));
+  }
+  return results;
+}
+
+// Compute ctx->startupCheckCases and their reference outputs on the CPU provider. Must be called
+// with ctx->startupCheckMutex held. If this fails, it leaves the cases empty, which skips the check.
+static void computeStartupCheckReference(
+  ComputeContext* ctx,
+  const LoadedModel& loadedModel,
+  Logger* logger,
+  bool requireExactNNLen,
+  bool transformerNHWC
+) {
+  ctx->startupCheckCasesComputed = true;
+  ClockTimer timer;
+  try {
+    vector<StartupCheckCase> cases = makeStartupCheckCases(loadedModel.modelDesc, ctx->nnXLen, ctx->nnYLen, requireExactNNLen);
+    vector<StartupCheckCase*> casePtrs;
+    for(StartupCheckCase& c : cases)
+      casePtrs.push_back(&c);
+    // No logger, since the handle's messages about its provider and graph would read as if they
+    // described the handles that serve queries.
+    ComputeHandle reference(ctx, loadedModel, NULL, -1, -1, requireExactNNLen, transformerNHWC, true);
+    std::unique_ptr<InputBuffers, InputBuffersDeleter> inputBuffers(
+      NeuralNet::createInputBuffers(&loadedModel, (int)cases.size(), ctx->nnXLen, ctx->nnYLen));
+    vector<StartupCheckOutput> outputs = evalStartupCheckCases(&reference, inputBuffers.get(), loadedModel, casePtrs);
+    for(size_t i = 0; i < cases.size(); i++) {
+      if(!outputs[i].allFinite)
+        throw StringError("the neural net gave NaN or infinite values on the CPU");
+      cases[i].reference = std::move(outputs[i]);
+    }
+    ctx->startupCheckCases = std::move(cases);
+  }
+  catch(const std::exception& e) {
+    logAndShow(
+      logger,
+      string("ONNX backend: WARNING - skipping the startup check (onnxStartupCheck), since computing its "
+             "reference results on the CPU failed: ") + e.what());
+    return;
+  }
+  if(logger != NULL)
+    logger->write(Global::strprintf(
+      "ONNX backend: computed reference results on the CPU for the startup check in %.1f seconds",
+      timer.getSeconds()));
+}
+
+static StartupCheckErrors runStartupCheck(
+  ComputeHandle* handle,
+  const LoadedModel& loadedModel,
+  int maxBatchSize,
+  vector<StartupCheckCase>& cases
+) {
+  // Use the same input buffer size as NNEvaluator, since a handle that pads batches pads them to it.
+  std::unique_ptr<InputBuffers, InputBuffersDeleter> inputBuffers(
+    NeuralNet::createInputBuffers(&loadedModel, maxBatchSize, handle->ctx->nnXLen, handle->ctx->nnYLen));
+  StartupCheckErrors errors;
+  auto evalAndCompare = [&](const vector<StartupCheckCase*>& batch) {
+    vector<StartupCheckOutput> outputs = evalStartupCheckCases(handle, inputBuffers.get(), loadedModel, batch);
+    for(size_t i = 0; i < batch.size(); i++)
+      errors.add(batch[i]->reference, outputs[i]);
+  };
+
+  for(StartupCheckCase& c : cases)
+    evalAndCompare({&c});
+  evalAndCompare({&cases[0]});
+  // Reverse the order, so that each case also runs in a different batch row than before.
+  vector<StartupCheckCase*> batch;
+  for(int i = (int)cases.size() - 1; i >= 0; i--) {
+    batch.push_back(&cases[i]);
+    if((int)batch.size() == maxBatchSize || i == 0) {
+      evalAndCompare(batch);
+      batch.clear();
+    }
+  }
+  return errors;
+}
+
+//--------------------------------------------------------------
+
 ComputeHandle* NeuralNet::createComputeHandle(
   ComputeContext* context,
   const LoadedModel* loadedModel,
@@ -788,11 +1166,33 @@ ComputeHandle* NeuralNet::createComputeHandle(
   int gpuIdxForThisThread,
   int serverThreadIdx
 ) {
-  // ONNX Runtime sessions support dynamic batch sizes, but the InputBuffers maxBatchSize
-  // field still enforces the upper bound at inference time.
-  (void)maxBatchSize;
   if(inputsUseNHWC)
     throw StringError("ONNX backend: inputsUseNHWC = true not supported, must use NCHW");
+
+  // Bound the largest tensors of the graph at nnMaxBatchSize. The graph materializes the attention
+  // scores (batch * heads * positions^2), and the CUDA provider's Softmax fails past 2^31 elements.
+  // OpenVINO and CoreML likely limit single buffers to about 4 GB, and DirectML possibly to 2 GB, hence
+  // the smaller bounds for them. A model loaded from an .onnx file has no layer
+  // descriptions here, so this check passes trivially for it.
+  {
+    const ModelDesc& desc = loadedModel->modelDesc;
+    const string threadProvider = getThreadProvider(context, serverThreadIdx);
+    const int64_t maxElements =
+      threadProvider == "directml" ? TensorLimits::MAX_ELEMENTS_2GB_BUFFERS :
+      (threadProvider == "openvino" || threadProvider == "coreml") ? TensorLimits::MAX_ELEMENTS_4GB_BUFFERS :
+      TensorLimits::MAX_ELEMENTS_INT32_INDEXED;
+    const int64_t numPositions = (int64_t)context->nnXLen * context->nnYLen;
+    const int maxChannels = desc.maxChannelsPerPosition();
+    const int maxHeads = desc.maxAttentionHeads();
+    ModelDesc::checkMaxBatchSizeFits(
+      "ONNX (" + threadProvider + ")",
+      "its widest activation tensor, with " + Global::intToString(maxChannels) + " values per board position,",
+      maxBatchSize, numPositions * maxChannels, maxElements);
+    ModelDesc::checkMaxBatchSizeFits(
+      "ONNX (" + threadProvider + ")",
+      "its attention scores, with " + Global::intToString(maxHeads) + " heads over every pair of board positions,",
+      maxBatchSize, (int64_t)maxHeads * numPositions * numPositions, maxElements);
+  }
 
   if(logger != NULL) {
     logger->write("ONNX backend thread " + Global::intToString(serverThreadIdx) +
@@ -800,17 +1200,87 @@ ComputeHandle* NeuralNet::createComputeHandle(
     logger->write("ONNX backend thread " + Global::intToString(serverThreadIdx) +
                   ": Model name: " + loadedModel->modelDesc.name +
                   " (" + loadedModel->modelDesc.getShortInfoString() + ")");
+    const string threadProvider = getThreadProvider(context, serverThreadIdx);
     string deviceInfo =
-      context->providerName == "openvino"
-      ? (serverThreadIdx >= 0 && serverThreadIdx < (int)context->perThreadDeviceType.size()
-         ? context->perThreadDeviceType[serverThreadIdx]
-         : context->openvinoDeviceType)
-      : Global::intToString(gpuIdxForThisThread);
+      threadProvider == "openvino" ? getThreadDeviceType(context, serverThreadIdx) : Global::intToString(gpuIdxForThisThread);
     logger->write("ONNX backend thread " + Global::intToString(serverThreadIdx) +
-                  ": provider=" + context->providerName + " deviceIdx=" + deviceInfo);
+                  ": provider=" + threadProvider + " deviceIdx=" + deviceInfo);
   }
 
-  return new ComputeHandle(context, *loadedModel, logger, gpuIdxForThisThread, serverThreadIdx, requireExactNNLen);
+  // Build the handle and run the startup check on it, see "Startup check" above.
+  const string threadLabel = "ONNX backend thread " + Global::intToString(serverThreadIdx);
+  const string threadProvider = getThreadProvider(context, serverThreadIdx);
+  const bool runCheck = context->startupCheck && threadProvider != "cpu";
+  bool transformerNHWC;
+  {
+    std::lock_guard<std::mutex> lock(context->startupCheckMutex);
+    transformerNHWC = context->transformerNHWC && !context->nhwcFailedStartupCheck;
+    if(runCheck && !context->startupCheckCasesComputed)
+      computeStartupCheckReference(context, *loadedModel, logger, requireExactNNLen, transformerNHWC);
+  }
+  auto makeHandle = [&](bool nhwc) {
+    return std::unique_ptr<ComputeHandle>(new ComputeHandle(
+      context, *loadedModel, logger, gpuIdxForThisThread, serverThreadIdx, requireExactNNLen, nhwc, false));
+  };
+  std::unique_ptr<ComputeHandle> handle = makeHandle(transformerNHWC);
+  if(!runCheck || context->startupCheckCases.empty())
+    return handle.release();
+
+  StartupCheckErrors errors = runStartupCheck(handle.get(), *loadedModel, maxBatchSize, context->startupCheckCases);
+  if(errors.passed()) {
+    if(logger != NULL)
+      logger->write(threadLabel + ": startup check passed, compared to the CPU " + errors.toString());
+    return handle.release();
+  }
+
+  // The layout of a graph from a .onnx file is fixed, and nets without transformer blocks ignore it.
+  const bool nhwcCouldBeTheCause =
+    transformerNHWC && loadedModel->modelDesc.hasAnyTransformerBlocks() && !loadedModel->isExternalOnnx;
+  if(nhwcCouldBeTheCause && !context->transformerNHWCWasSet) {
+    logAndShow(
+      logger,
+      threadLabel + ": WARNING - the neural net gives wrong results on this device with onnxTransformerNHWC = true, "
+      "the default. Compared to the CPU, " + errors.toString() + ". Retrying with onnxTransformerNHWC = false.");
+    {
+      std::lock_guard<std::mutex> lock(context->startupCheckMutex);
+      context->nhwcFailedStartupCheck = true;
+    }
+    handle.reset();
+    handle = makeHandle(false);
+    errors = runStartupCheck(handle.get(), *loadedModel, maxBatchSize, context->startupCheckCases);
+    if(errors.passed()) {
+      logAndShow(
+        logger,
+        threadLabel + ": the neural net gives correct results with onnxTransformerNHWC = false, so KataGo will use "
+        "that. Set onnxTransformerNHWC = false in the config to skip the first attempt at startup.");
+      return handle.release();
+    }
+  }
+
+  string deviceDescription = "onnxProvider = " + threadProvider;
+  if(threadProvider == "openvino")
+    deviceDescription += " on device " + openvinoDeviceWithIndex(getThreadDeviceType(context, serverThreadIdx), gpuIdxForThisThread);
+  else if(threadProvider != "cpu")
+    deviceDescription += " on device " + Global::intToString(std::max(gpuIdxForThisThread, 0));
+  string hints;
+  if(nhwcCouldBeTheCause && context->transformerNHWCWasSet)
+    hints += " For this net, onnxTransformerNHWC = false may also help.";
+  // NaN or infinity in FP16 can mean the activations overflowed, which the scale8 workaround prevents. But on
+  // at least one Intel GPU the graph with the workaround gave NaN and the one without it did not, so suggest
+  // switching it either way. It has no effect on a graph from a .onnx file or on a net it cannot apply to.
+  if(errors.numNonFinite > 0 && handle->usingFP16) {
+    string scale8Hint;
+    if(!loadedModel->isExternalOnnx && loadedModel->scale8Applied)
+      scale8Hint = "onnxSkipScale8 = true or ";
+    else if(!loadedModel->isExternalOnnx && loadedModel->modelDesc.canApplyScale8ToReduceActivations())
+      scale8Hint = "onnxSkipScale8 = false or ";
+    hints += " Some results were NaN or infinite, so setting " + scale8Hint + "onnxUseFP16 = false may also help.";
+  }
+  throw StringError(
+    threadLabel + ": the neural net gives wrong results with " + deviceDescription + ". Compared to the CPU, " +
+    errors.toString() + ". This is most likely a bug in the execution provider or the GPU driver. Updating the "
+    "GPU driver, or using a different onnxProvider or KataGo backend, may help." + hints +
+    " If you are sure that the results are fine, set onnxStartupCheck = false to skip this check.");
 }
 
 void NeuralNet::freeComputeHandle(ComputeHandle* computeHandle) {
@@ -818,16 +1288,18 @@ void NeuralNet::freeComputeHandle(ComputeHandle* computeHandle) {
 }
 
 bool NeuralNet::isUsingFP16(const ComputeHandle* handle) {
-  (void)handle;
-  // The emitted ONNX graph is fp32, and precision is delegated to the execution provider,
-  // which may downcast internally, so from KataGo's perspective this is fp32.
-  return false;
+  return handle->usingFP16;
 }
 
 bool NeuralNet::setIsWarmup(const ComputeHandle* handle, bool isWarmup) {
   (void)handle;
   (void)isWarmup;
   return false;
+}
+
+NeuralNet::WarmupConfig NeuralNet::getWarmupConfig(const ComputeHandle* handle) {
+  (void)handle;
+  return WarmupConfig();
 }
 
 //--------------------------------------------------------------
@@ -1067,6 +1539,24 @@ void NeuralNet::getOutput(
       "ONNX backend: graph is missing expected outputs "
       "(OutputPolicyPass/OutputPolicy/OutputValue/OutputScoreValue/OutputOwnership)");
 
+  // The graph's declared output shapes are checked at load, but ONNX Runtime does not enforce them, so
+  // a .onnx file whose computed outputs differ from what it declares would otherwise be read out of
+  // bounds below.
+  auto checkOutputSize = [&](int idx, size_t singleElts) {
+    const size_t expected = singleElts * (size_t)runBatchSize;
+    const size_t actual = outputTensors[idx].GetTensorTypeAndShapeInfo().GetElementCount();
+    if(actual != expected)
+      throw StringError(
+        "ONNX backend: output " + gpuHandle->outputNames[idx] + " has " + Global::uint64ToString(actual) +
+        " elements, expected " + Global::uint64ToString(expected) + " for batch size " +
+        Global::intToString(runBatchSize));
+  };
+  checkOutputSize(policyPassIdx, inputBuffers->singlePolicyPassResultElts);
+  checkOutputSize(policyIdx, inputBuffers->singlePolicyResultElts);
+  checkOutputSize(valueIdx, inputBuffers->singleValueResultElts);
+  checkOutputSize(scoreValueIdx, inputBuffers->singleScoreValueResultElts);
+  checkOutputSize(ownershipIdx, inputBuffers->singleOwnershipResultElts);
+
   const float* policyPassData = outputTensors[policyPassIdx].GetTensorData<float>();
   const float* policyData = outputTensors[policyIdx].GetTensorData<float>();
   const float* valueData = outputTensors[valueIdx].GetTensorData<float>();
@@ -1255,7 +1745,10 @@ int NeuralNet::getNumEffectiveDevices(ConfigParser& cfg, const std::vector<int>&
   // test evaluators that never select a provider at all.
   string provider = Global::toLower(cfg.contains("onnxProvider") ? cfg.getString("onnxProvider") : "cpu");
   if(provider != "openvino") {
-    std::set<int> distinctDevices(gpuIdxByServerThread.begin(), gpuIdxByServerThread.end());
+    // -1 (no device configured) selects device 0 in the ComputeHandle constructor.
+    std::set<int> distinctDevices;
+    for(int gpuIdx : gpuIdxByServerThread)
+      distinctDevices.insert(gpuIdx == -1 ? 0 : gpuIdx);
     return std::max(1, (int)distinctDevices.size());
   }
   // OpenVINO selects devices by device-type string, with the thread's gpu index only refining it
@@ -1265,11 +1758,8 @@ int NeuralNet::getNumEffectiveDevices(ConfigParser& cfg, const std::vector<int>&
   std::set<string> distinctDevices;
   for(int t = 0; t < (int)gpuIdxByServerThread.size(); t++) {
     string key = "onnxOpenVINODeviceTypeThread" + Global::intToString(t);
-    string deviceType = Global::toUpper(cfg.contains(key) ? cfg.getString(key) : defaultDeviceType);
-    const int deviceIdx = gpuIdxByServerThread[t];
-    if(deviceIdx > 0 && deviceType.find('.') == string::npos && deviceType.find(':') == string::npos)
-      deviceType += "." + Global::intToString(deviceIdx);
-    distinctDevices.insert(deviceType);
+    const string deviceType = Global::toUpper(cfg.contains(key) ? cfg.getString(key) : defaultDeviceType);
+    distinctDevices.insert(openvinoDeviceWithIndex(deviceType, gpuIdxByServerThread[t]));
   }
   return std::max(1, (int)distinctDevices.size());
 }
@@ -1314,9 +1804,11 @@ void NeuralNet::printDevices() {
   cout << "    onnxOpenVINODeviceTypeThread0 = NPU" << endl;
   cout << "    onnxOpenVINODeviceTypeThread1 = GPU" << endl;
   cout << endl;
+  cout << "  Precision (all providers):" << endl;
+  cout << "    onnxUseFP16 = auto                    (FP16 with openvino, FP32 otherwise; false forces FP32)" << endl;
+  cout << endl;
   cout << "  Optional tuning:" << endl;
   cout << "    onnxOpenVINOCacheDir = katago_ov_cache" << endl;
-  cout << "    onnxOpenVINOPrecision = FP16" << endl;
   cout << "    onnxOpenVINONumStreams = 2" << endl;
 }
 

@@ -4437,6 +4437,17 @@ void OpenCLTuner::tune(
     std::ref(dummyShouldStopFlag)
   );
   dummyInitializedOrDeadFlag.waitUntilTrue();
+  // Stops and joins the dummy thread on every exit path. A tuning error throws out of this function,
+  // and destroying a still-joinable std::thread would terminate the process instead of reporting it.
+  struct DummyThreadStopper {
+    WaitableFlag& shouldStop;
+    std::thread& thread;
+    ~DummyThreadStopper() {
+      shouldStop.setPermanently(true);
+      if(thread.joinable())
+        thread.join();
+    }
+  } dummyThreadStopper{dummyShouldStopFlag, dummyThread};
 
   OpenCLTuneParams untunedConfig = OpenCLTuneParams();
   OpenCLTuneParams currentConfig = initialConfig;
@@ -4542,7 +4553,11 @@ void OpenCLTuner::tune(
       static constexpr double FP16_TENSORCORE_REQUIRED_SPEEDUP = 0.9;
       bool foundGoodFP16 = false;
 
-      bool shouldTestFP16TensorCores = testFP16TensorCoresMode == enabled_t::True || (testFP16TensorCoresMode == enabled_t::Auto && !foundGoodFP16);
+      //The tensor core kernels are NVIDIA PTX inline assembly, so no other vendor's compiler can build them.
+      //Some compilers crash the whole process on them instead of reporting a build failure.
+      bool shouldTestFP16TensorCores = testFP16TensorCoresMode == enabled_t::True || (testFP16TensorCoresMode == enabled_t::Auto && !foundGoodFP16 && device->info.isNvidia);
+      if(testFP16TensorCoresMode == enabled_t::Auto && !device->info.isNvidia)
+        out << "Skipping FP16 tensor core tuning since this is not an NVIDIA device" << endl;
       if(shouldTestFP16TensorCores) {
         {
           OpenCLTuneParams result16;
@@ -4611,8 +4626,9 @@ void OpenCLTuner::tune(
             currentConfig.shouldUseFP16TensorCoresFor1x1 = false;
           }
           // If we're using tensor cores normally, AND they're fast enough, then use them for 1x1 convs.
-          // Require 120% speedup for 1x1 to be conservative against the overhead of the extra
-          // pad-copy kernel launch that the NCHW WMMA path needs.
+          // Require a 20% speedup to be conservative: using tensor cores for 1x1 convs pads every
+          // spatial plane to a multiple of 16 or of MWARP, whichever is larger, so all other spatial
+          // kernels also run on the padded length, a cost that this GEMM-only timing does not include.
           else if(currentConfig.shouldUseFP16TensorCores && bestKernelsPerSecond16 / 1.2 >= bestXGemmDirectKernelsPerSecond) {
             out << "FP16 tensor cores enabled for 1x1 convs" << endl;
             currentConfig = result16;
@@ -4672,6 +4688,7 @@ void OpenCLTuner::tune(
           currentConfig.shouldUseFP16Storage = true;
           currentConfig.shouldUseFP16Compute = true;
           currentConfig.shouldUseFP16TensorCores = false;
+          currentConfig.shouldUseFP16TensorCoresFor1x1 = false;
           bestKernelsPerSecond = bestKernelsPerSecond16 / FP16_REQUIRED_SPEEDUP;
           foundGoodFP16 = true;
           out << "Enabling FP16 compute due to better performance" << endl;
@@ -4715,6 +4732,7 @@ void OpenCLTuner::tune(
           currentConfig.shouldUseFP16Storage = true;
           currentConfig.shouldUseFP16Compute = false;
           currentConfig.shouldUseFP16TensorCores = false;
+          currentConfig.shouldUseFP16TensorCoresFor1x1 = false;
           bestKernelsPerSecond = bestKernelsPerSecond16 / FP16_REQUIRED_SPEEDUP;
           foundGoodFP16 = true;
           out << "Enabling FP16 storage due to better performance" << endl;
@@ -4929,9 +4947,6 @@ void OpenCLTuner::tune(
   currentConfig.conv5x5.untransLocalSize1 = currentConfig.conv3x3.untransLocalSize1;
   currentConfig.conv5x5.untransLocalSize2 = currentConfig.conv3x3.untransLocalSize2;
 
-  dummyShouldStopFlag.setPermanently(true);
-  dummyThread.join();
-
   out << "Done tuning" << endl;
   out << "------------------------------------------------------" << endl;
   tunedConfig = currentConfig;
@@ -4985,7 +5000,7 @@ string OpenCLTuner::defaultFileName(const string& gpuName, int nnXLen, int nnYLe
 static OpenCLTuneParams loadFromTunerFile(const string& fileName, Logger* logger) {
   OpenCLTuneParams loadedParams = OpenCLTuneParams::load(fileName);
   if(!loadedParams.isValid())
-    throw StringError("Loaded parmameters in " + fileName + " were not valid!");
+    throw StringError("Loaded parameters in " + fileName + " were not valid!");
   if(logger != NULL) {
     string message = "Loaded tuning parameters from: " + fileName;
     logger->write(message);
@@ -5253,6 +5268,26 @@ void OpenCLTuner::autoTuneEverything(
     modelInfo.modelVersion = 16;
     modelInfos.push_back(modelInfo);
   }
+  //Transformers: tf2-b10c384, tf3-b10c512, tf3-b11c768.
+  auto addTransformer = [&](int trunkChannels, int midChannels, int regularChannels, int gpoolChannels, int numHeads, int ffnChannels) {
+    ModelInfoForTuning modelInfo;
+    modelInfo.maxConvChannels1x1 = trunkChannels;
+    modelInfo.maxConvChannels3x3 = trunkChannels;
+    modelInfo.trunkNumChannels = trunkChannels;
+    modelInfo.midNumChannels = midChannels;
+    modelInfo.regularNumChannels = regularChannels;
+    modelInfo.gpoolNumChannels = gpoolChannels;
+    modelInfo.modelVersion = 17;
+    modelInfo.transformerHeadDim = 32;
+    modelInfo.transformerVHeadDim = 32;
+    modelInfo.transformerNumHeads = numHeads;
+    modelInfo.transformerNumKVHeads = numHeads;
+    modelInfo.transformerFFNChannels = ffnChannels;
+    modelInfos.push_back(modelInfo);
+  };
+  addTransformer(384, 192, 144, 48, 6, 512);
+  addTransformer(512, 256, 192, 64, 8, 768);
+  addTransformer(768, 384, 288, 96, 12, 1152);
 
   for(ModelInfoForTuning modelInfo : modelInfos) {
     int nnXLen = NNPos::MAX_BOARD_LEN;

@@ -55,13 +55,13 @@ taxRules = NONE
 : After dedups: nnModelFile0 = MODELB useFP16 auto
 : Initializing neural net buffer to be size 9 * 9 exactly
 : nnRandSeed = ###
-: After dedups: nnModelFile1 = MODELA useFP16 auto
+: After dedups: nnModelFile1,2,4 = MODELA useFP16 auto
 : Initializing neural net buffer to be size 9 * 9 exactly
 : nnRandSeed = ###
-: After dedups: nnModelFile2 = MODELC useFP16 auto
+: After dedups: nnModelFile3,5 = MODELC useFP16 auto
 : Initializing neural net buffer to be size 9 * 9 exactly
 : nnRandSeed = ###
-: After dedups: nnModelFile3 = MODELE useFP16 auto
+: After dedups: nnModelFile7 = MODELE useFP16 auto
 : Initializing neural net buffer to be size 9 * 9 exactly
 : Loaded neural net
 : Loaded all config stuff, starting matches
@@ -71,22 +71,22 @@ taxRules = NONE
 : MODELB
 : NN rows: 0
 : NN batches: 0
-: NN avg batch size: -nan
+: NN avg batch size: 0
 : GPU -1 finishing, processed 0 rows 0 batches
 : MODELA
 : NN rows: 0
 : NN batches: 0
-: NN avg batch size: -nan
+: NN avg batch size: 0
 : GPU -1 finishing, processed 0 rows 0 batches
 : MODELC
 : NN rows: 0
 : NN batches: 0
-: NN avg batch size: -nan
+: NN avg batch size: 0
 : GPU -1 finishing, processed 0 rows 0 batches
 : MODELE
 : NN rows: 0
 : NN batches: 0
-: NN avg batch size: -nan
+: NN avg batch size: 0
 : GPU -1 finishing, processed 0 rows 0 batches
 : All cleaned up, quitting
 : Running with following config:
@@ -147,13 +147,13 @@ taxRules = NONE
 : After dedups: nnModelFile0 = MODELB useFP16 auto
 : Initializing neural net buffer to be size 9 * 9 exactly
 : nnRandSeed = ###
-: After dedups: nnModelFile1 = MODELA useFP16 auto
+: After dedups: nnModelFile1,2,4 = MODELA useFP16 auto
 : Initializing neural net buffer to be size 9 * 9 exactly
 : nnRandSeed = ###
-: After dedups: nnModelFile2 = MODELC useFP16 auto
+: After dedups: nnModelFile3,5 = MODELC useFP16 auto
 : Initializing neural net buffer to be size 9 * 9 exactly
 : nnRandSeed = ###
-: After dedups: nnModelFile3 = MODELE useFP16 auto
+: After dedups: nnModelFile7 = MODELE useFP16 auto
 : Initializing neural net buffer to be size 9 * 9 exactly
 : Loaded neural net
 : Loaded all config stuff, starting matches
@@ -162,22 +162,22 @@ taxRules = NONE
 : MODELB
 : NN rows: 0
 : NN batches: 0
-: NN avg batch size: -nan
+: NN avg batch size: 0
 : GPU -1 finishing, processed 0 rows 0 batches
 : MODELA
 : NN rows: 0
 : NN batches: 0
-: NN avg batch size: -nan
+: NN avg batch size: 0
 : GPU -1 finishing, processed 0 rows 0 batches
 : MODELC
 : NN rows: 0
 : NN batches: 0
-: NN avg batch size: -nan
+: NN avg batch size: 0
 : GPU -1 finishing, processed 0 rows 0 batches
 : MODELE
 : NN rows: 0
 : NN batches: 0
-: NN avg batch size: -nan
+: NN avg batch size: 0
 : GPU -1 finishing, processed 0 rows 0 batches
 : All cleaned up, quitting
 tests/results/matchsgfs/games.sgfs

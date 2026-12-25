@@ -87,7 +87,9 @@ def get_pass_alive(gs):
     nonPassAliveStones = False
     safeBigTerritories = True
     unsafeBigTerritories = False
-    board.calculateArea(area,nonPassAliveStones,safeBigTerritories,unsafeBigTerritories,rules["multiStoneSuicideLegal"])
+    #Pass-alive area is always computed as if multi-stone suicide were legal, matching the net's area features.
+    passAliveSuicideLegal = True
+    board.calculateArea(area,nonPassAliveStones,safeBigTerritories,unsafeBigTerritories,passAliveSuicideLegal)
 
     locs_and_values = []
     for y in range(board.y_size):

@@ -1,0 +1,1 @@
+{"board":"........./........./........./........./........./........./........./........./........./","hintLoc":"null","initialTurnNumber":0,"moveLocs":["E5"],"movePlas":["B"],"nextPla":"B","weight":1.0,"xSize":9,"ySize":9,"rules":"tromp-taylor","encorePhase":1}

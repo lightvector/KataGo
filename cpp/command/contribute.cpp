@@ -142,12 +142,33 @@ static void runAndUploadSingleGame(
     );
   }
 
+  //Make sure not to fork games in the middle for rating games!
+  if(gameTask.task.isRatingGame)
+    forkData = NULL;
+
   istringstream taskCfgIn(gameTask.task.config);
-  ConfigParser taskCfg(taskCfgIn);
+  const bool allowIncludes = false; //Task configs come from the server
+  ConfigParser taskCfg(taskCfgIn, false, true, allowIncludes);
   //Consumed at model load time by the backend reference output check rather than here, so just
   //suppress the unused key warning.
   taskCfg.markKeyUsed("backendRefTestLenienceFactor");
-  const std::string overrides = gameTask.repIdx < gameTask.task.overrides.size() ? gameTask.task.overrides[gameTask.repIdx] : std::string();
+  const bool isDistributed = true;
+
+  //Choose the fork to play, if any, here rather than in runGame, using only the task-level config.
+  //A locally queued fork takes priority over the server's start position for this game, and forks
+  //are always played with the task-level config, without this game's per-rep overrides.
+  const InitialPosition* chosenFork = NULL;
+  if(forkData != NULL) {
+    const PlaySettings taskPlaySettings = PlaySettings::loadForSelfplay(taskCfg, isDistributed);
+    chosenFork = forkData->get(rand);
+    if(chosenFork == NULL && taskPlaySettings.sekiForkHackProb > 0 && rand.nextBool(taskPlaySettings.sekiForkHackProb))
+      chosenFork = forkData->getSeki(rand);
+  }
+
+  const std::string overrides =
+    chosenFork != NULL ? std::string() :
+    gameTask.repIdx < gameTask.task.overrides.size() ? gameTask.task.overrides[gameTask.repIdx] :
+    std::string();
   try {
     if(overrides.size() > 0) {
       map<string,string> newkvs = ConfigParser::parseCommaSeparated(overrides);
@@ -165,7 +186,6 @@ static void runAndUploadSingleGame(
 
   SearchParams baseParams;
   PlaySettings playSettings;
-  const bool isDistributed = true;
   try {
     baseParams = Setup::loadSingleParams(taskCfg,Setup::SETUP_FOR_DISTRIBUTED);
     if(gameTask.task.isRatingGame)
@@ -201,10 +221,6 @@ static void runAndUploadSingleGame(
   //Check for unused config keys
   if(warnTaskUnusedKeys)
     taskCfg.warnUnusedKeys(cerr,&logger);
-
-  //Make sure not to fork games in the middle for rating games!
-  if(gameTask.task.isRatingGame)
-    forkData = NULL;
 
   const string gameIdString = Global::uint64ToHexString(rand.nextUInt64());
 
@@ -284,7 +300,10 @@ static void runAndUploadSingleGame(
 
   };
 
-  const Sgf::PositionSample* posSample = gameTask.repIdx < gameTask.task.startPoses.size() ? &(gameTask.task.startPoses[gameTask.repIdx]) : NULL;
+  const Sgf::PositionSample* posSample =
+    chosenFork != NULL ? NULL :
+    gameTask.repIdx < gameTask.task.startPoses.size() ? &(gameTask.task.startPoses[gameTask.repIdx]) :
+    NULL;
   std::function<void(const MatchPairer::BotSpec&, Search*)> afterInitialization = [alwaysIncludeOwnership](const MatchPairer::BotSpec& spec, Search* search) {
     (void)spec;
     if(alwaysIncludeOwnership)
@@ -292,7 +311,8 @@ static void runAndUploadSingleGame(
   };
   FinishedGameData* gameData = gameRunner->runGame(
     seed, botSpecB, botSpecW, forkData, posSample,
-    logger, shouldStopFunc, shouldPause, nullptr, afterInitialization, onEachMove
+    logger, shouldStopFunc, shouldPause, nullptr, afterInitialization, onEachMove,
+    true, chosenFork
   );
 
   if(gameData != NULL && !shouldStopFunc()) {
@@ -451,6 +471,14 @@ int MainCmds::contribute(const vector<string>& args) {
     vector<pair<set<string>,set<string>>> mutexKeySets = Setup::getMutexKeySets();
     userCfg->overrideKeys(newkvs,mutexKeySets);
   }
+  // CUDA and ROCm graphs are always off for contribute, whatever the user config says. On CUDA,
+  // graph replays can crash the process on compute capability 8.6 GPUs when the GPU is shared
+  // (see cudaGraphsOnByDefault in the CUDA backend). ROCm has not been tested for similar bugs
+  // or instability. Marked as used so backends that never read these keys don't warn about them.
+  userCfg->overrideKey("cudaUseCudaGraphs","false");
+  userCfg->overrideKey("rocmUseGraphs","false");
+  userCfg->markAllKeysUsedWithPrefix("cudaUseCudaGraphs");
+  userCfg->markAllKeysUsedWithPrefix("rocmUseGraphs");
 
   if(caCertsFile == "") {
     vector<string> defaultFilesDirs = HomeData::getDefaultFilesDirs();
@@ -533,19 +561,28 @@ int MainCmds::contribute(const vector<string>& args) {
     }
   }
   else {
+    //The proxy value can contain a password, so neither log it nor include it in errors. The connection setup logs
+    //the parsed proxy host, port, and username.
     const char* proxy = NULL;
-    if(proxy == NULL) {
-      proxy = std::getenv("https_proxy");
-      if(proxy != NULL)
-        logger.write(string("Using proxy from environment variable https_proxy: ") + proxy);
-    }
-    if(proxy == NULL) {
-      proxy = std::getenv("http_proxy");
-      if(proxy != NULL)
-        logger.write(string("Using proxy from environment variable http_proxy: ") + proxy);
+    string proxyEnvVar;
+    for(const char* envVar: {"https_proxy", "http_proxy"}) {
+      proxy = std::getenv(envVar);
+      if(proxy != NULL) {
+        proxyEnvVar = envVar;
+        break;
+      }
     }
     if(proxy != NULL) {
-      proxyUrl = Url::parse(proxy,true);
+      logger.write("Using proxy from environment variable " + proxyEnvVar);
+      try {
+        proxyUrl = Url::parse(proxy,true);
+      }
+      catch(const StringError&) {
+        throw StringError(
+          "Could not parse the proxy in environment variable " + proxyEnvVar +
+          ", expected the form http://host:port or http://username:password@host:port"
+        );
+      }
     }
   }
 
@@ -947,6 +984,10 @@ int MainCmds::contribute(const vector<string>& args) {
       bool fp32BatchSuccessBuf = true;
       bool fp32BatchSuccessBufRect = true;
       const string referenceFileName = "";
+      const bool saveReference = false;
+      const string positionsFileName = "";
+      const double fp32ToleranceFactor = 1.0;
+      const double fp16ToleranceFactor = 1.0;
       const double policyOptimismForTest = 0.25;
       const double pdaForTest = 0.0;
       const double nnPolicyTemperatureForTest = 1.0;
@@ -954,12 +995,12 @@ int MainCmds::contribute(const vector<string>& args) {
       bool success = Tests::runBackendErrorTest(
         nnEval,nnEval32,logger,"19",maxBatchSizeCap,verbose,quickTest,
         policyOptimismForTest,pdaForTest,nnPolicyTemperatureForTest,
-        fp32BatchSuccessBuf,referenceFileName
+        fp32BatchSuccessBuf,referenceFileName,saveReference,positionsFileName,fp32ToleranceFactor,fp16ToleranceFactor
       );
       bool successRect = Tests::runBackendErrorTest(
         nnEval,nnEval32,logger,"rectangle",maxBatchSizeCap,verbose,quickTest,
         policyOptimismForTest,pdaForTest,nnPolicyTemperatureForTest,
-        fp32BatchSuccessBufRect,referenceFileName
+        fp32BatchSuccessBufRect,referenceFileName,saveReference,positionsFileName,fp32ToleranceFactor,fp16ToleranceFactor
       );
 
       fp32BatchSuccessBuf = fp32BatchSuccessBuf && fp32BatchSuccessBufRect;
@@ -1173,16 +1214,26 @@ int MainCmds::contribute(const vector<string>& args) {
       bool allowSelfplayTask = !onlyPlayRatingMatches;
 
       Client::Task task;
-      bool suc = connection->getNextTask(task,baseDir,retryOnFailure,allowSelfplayTask,allowRatingTask,taskRepFactor,shouldStopGracefullyFunc);
+      bool suc = connection->getNextTask(task,baseDir,retryOnFailure,allowSelfplayTask,allowRatingTask,taskRepFactor,runParams.dataBoardLen,shouldStopGracefullyFunc);
       if(!suc)
         continue;
       lastTaskQueryTime = timer.getSeconds();
 
       if(task.runName != runParams.runName) {
         throw StringError(
-          "This self-play client was started with the run \"" + task.runName +
-          "\" but the server now appears to be hosting a new run \"" + runParams.runName +
+          "This self-play client was started with the run \"" + runParams.runName +
+          "\" but the server now appears to be hosting a new run \"" + task.runName +
           "\", you may need to re-start this client."
+        );
+      }
+      //Selfplay with a randomly initialized network is not supported, since the client checks the net with
+      //tests before uploading training data, and netless clients would also greatly outrun the server training loop.
+      //Rating games may still use such a network.
+      if(task.doWriteTrainingData && (task.modelBlack.isRandom || task.modelWhite.isRandom)) {
+        throw StringError(
+          "The server sent a selfplay task that uses a randomly initialized network (" +
+          (task.modelBlack.isRandom ? task.modelBlack.name : task.modelWhite.name) +
+          "), but this client only supports selfplay with trained networks."
         );
       }
 
@@ -1280,7 +1331,8 @@ int MainCmds::contribute(const vector<string>& args) {
       double backendRefLenienceFactor = 1.0;
       try {
         istringstream taskCfgIn(task.config);
-        ConfigParser taskCfg(taskCfgIn);
+        const bool allowIncludes = false; //Task configs come from the server
+        ConfigParser taskCfg(taskCfgIn, false, true, allowIncludes);
         if(taskCfg.contains("backendRefTestLenienceFactor"))
           backendRefLenienceFactor = taskCfg.getDouble("backendRefTestLenienceFactor", 0.01, 10000.0);
       }

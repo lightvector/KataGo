@@ -1,0 +1,2 @@
+{"id":"phaseendjapanese","moves":[["B","D4"],["W","pass"]],"rules":"japanese","komi":6.5,"boardXSize":9,"boardYSize":9,"allowMoves":[{"player":"B","moves":["pass"],"untilDepth":1}],"includePVVisits":true}
+{"id":"phaseendchinese","moves":[["B","D4"],["W","pass"]],"rules":"chinese","komi":6.5,"boardXSize":9,"boardYSize":9,"allowMoves":[{"player":"B","moves":["pass"],"untilDepth":1}],"includePVVisits":true}

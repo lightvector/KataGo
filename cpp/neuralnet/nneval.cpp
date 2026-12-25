@@ -9,6 +9,66 @@ using namespace std;
 
 //-------------------------------------------------------------------------------------
 
+// GPU libraries do process-global setup the first time they see a model's shapes, such as filling
+// algorithm heuristic caches or compiling and caching kernels, and that setup is not always safe
+// to run from several threads at once (see gpuLibraryPlanningMutex in the CUDA/ROCm backend for a
+// real case). Instead of trusting every library, the first server thread to arrive builds and warms
+// up its compute handle alone while the rest wait, and then the rest proceed concurrently. By then
+// the one-time setup for this model is done, so the later handles mostly only read it.
+// This does not cover setup that a backend defers past warmup, or handles on different kinds of
+// GPU that need setup the first handle never triggered.
+class ComputeHandleStartupLatch {
+ public:
+  // Held by one server thread while it builds and warms up its handle. The constructor blocks
+  // until it is this thread's turn. finish() (or destruction, including during exception
+  // unwinding) lets the waiting threads go.
+  class Turn {
+   public:
+    explicit Turn(ComputeHandleStartupLatch& l) : latch(l), isLeader(l.arrive()) {}
+    ~Turn() { finish(); }
+    void finish() {
+      if(isLeader)
+        latch.leaderFinished();
+      isLeader = false;
+    }
+    Turn(const Turn&) = delete;
+    Turn& operator=(const Turn&) = delete;
+   private:
+    ComputeHandleStartupLatch& latch;
+    bool isLeader;
+  };
+
+  ComputeHandleStartupLatch() : mutex(), leaderDoneCV(), leaderClaimed(false), leaderDone(false) {}
+  ComputeHandleStartupLatch(const ComputeHandleStartupLatch&) = delete;
+  ComputeHandleStartupLatch& operator=(const ComputeHandleStartupLatch&) = delete;
+
+ private:
+  // Returns true for the first caller, who must later call leaderFinished(). Later callers block
+  // until that happens and return false.
+  bool arrive() {
+    std::unique_lock<std::mutex> lock(mutex);
+    if(!leaderClaimed) {
+      leaderClaimed = true;
+      return true;
+    }
+    while(!leaderDone)
+      leaderDoneCV.wait(lock);
+    return false;
+  }
+  void leaderFinished() {
+    std::lock_guard<std::mutex> lock(mutex);
+    leaderDone = true;
+    leaderDoneCV.notify_all();
+  }
+
+  std::mutex mutex;
+  std::condition_variable leaderDoneCV;
+  bool leaderClaimed;
+  bool leaderDone;
+};
+
+//-------------------------------------------------------------------------------------
+
 NNResultBuf::NNResultBuf()
   : clientWaitingForResult(),
     resultMutex(),
@@ -82,6 +142,7 @@ NNEvaluator::NNEvaluator(
    gpuIdxByServerThread(gpuIdxByServerThr),
    randSeed(rSeed),
    debugSkipNeuralNet(skipNeuralNet),
+   warmupForTiming(false),
    computeContext(NULL),
    loadedModel(NULL),
    nnCacheTable(NULL),
@@ -109,7 +170,8 @@ NNEvaluator::NNEvaluator(
    currentDoRandomize(doRandomize),
    currentDefaultSymmetry(defaultSymmetry),
    maxRowsToSendPerBatch(maxBatchSz),
-   queryQueue()
+   queryQueue(),
+   handleStartupLatch()
 {
   if(nnXLen > NNPos::MAX_BOARD_LEN)
     throw StringError("Maximum supported nnEval board size is " + Global::intToString(NNPos::MAX_BOARD_LEN));
@@ -201,8 +263,6 @@ static bool tryAbbreviateStepString(const string& input, string& buf) {
   if(!suc)
     return false;
 
-  if(number >= 10000000000LL)
-    buf = prefix + std::to_string(number / 1000000000LL) + "G";
   if(number >= 10000000)
     buf = prefix + std::to_string(number / 1000000) + "M";
   else if(number >= 10000)
@@ -314,13 +374,13 @@ bool NNEvaluator::supportsShorttermError() const {
 
 bool NNEvaluator::modelPreferPassAliveUnderSuicideRules() const {
   if(loadedModel == NULL)
-    return false;
+    return true;
   return NeuralNet::getModelDesc(loadedModel).preferPassAliveUnderSuicideRules;
 }
 
 bool NNEvaluator::modelPreferExcludeTerritoryAdjacentToAtari() const {
   if(loadedModel == NULL)
-    return false;
+    return true;
   return NeuralNet::getModelDesc(loadedModel).preferExcludeTerritoryAdjacentToAtari;
 }
 
@@ -352,7 +412,10 @@ uint64_t NNEvaluator::numBatchesProcessed() const {
   return m_numBatchesProcessed.load(std::memory_order_relaxed);
 }
 double NNEvaluator::averageProcessedBatchSize() const {
-  return (double)numRowsProcessed() / (double)numBatchesProcessed();
+  uint64_t numBatches = numBatchesProcessed();
+  if(numBatches == 0)
+    return 0.0;
+  return (double)numRowsProcessed() / (double)numBatches;
 }
 uint64_t NNEvaluator::numCacheHits() const {
   return m_numCacheHits.load(std::memory_order_relaxed);
@@ -419,6 +482,12 @@ void NNEvaluator::setNumThreads(const vector<int>& gpuIdxByServerThr) {
   gpuIdxByServerThread = gpuIdxByServerThr;
 }
 
+void NNEvaluator::setWarmupForTiming(bool b) {
+  if(serverThreads.size() != 0)
+    throw StringError("NNEvaluator::setWarmupForTiming called when threads were already running!");
+  warmupForTiming = b;
+}
+
 void NNEvaluator::spawnServerThreads() {
   if(serverThreads.size() != 0)
     throw StringError("NNEvaluator::spawnServerThreads called when threads were already running!");
@@ -429,6 +498,10 @@ void NNEvaluator::spawnServerThreads() {
   }
 
   queryQueue.unsetReadOnly();
+
+  // Fresh each spawn, since a respawn may be for different batch sizes or settings that need
+  // their own one-time library setup.
+  handleStartupLatch = std::make_unique<ComputeHandleStartupLatch>();
 
   numServerThreadsStartingUp = numThreads;
   for(int i = 0; i<numThreads; i++) {
@@ -487,19 +560,9 @@ void NNEvaluator::fillRowBufs(
   if(buf.rowMetaBuf.size() < rowMetaLen)
     buf.rowMetaBuf.resize(rowMetaLen);
 
-  static_assert(NNModelVersion::latestInputsVersionImplemented == 7, "");
-  if(inputsVersion == 3)
-    NNInputs::fillRowV3(board, history, nextPlayer, nnInputParams, nnXLen, nnYLen, inputsUseNHWC, buf.rowSpatialBuf.data(), buf.rowGlobalBuf.data());
-  else if(inputsVersion == 4)
-    NNInputs::fillRowV4(board, history, nextPlayer, nnInputParams, nnXLen, nnYLen, inputsUseNHWC, buf.rowSpatialBuf.data(), buf.rowGlobalBuf.data());
-  else if(inputsVersion == 5)
-    NNInputs::fillRowV5(board, history, nextPlayer, nnInputParams, nnXLen, nnYLen, inputsUseNHWC, buf.rowSpatialBuf.data(), buf.rowGlobalBuf.data());
-  else if(inputsVersion == 6)
-    NNInputs::fillRowV6(board, history, nextPlayer, nnInputParams, nnXLen, nnYLen, inputsUseNHWC, buf.rowSpatialBuf.data(), buf.rowGlobalBuf.data());
-  else if(inputsVersion == 7)
-    NNInputs::fillRowV7(board, history, nextPlayer, nnInputParams, nnXLen, nnYLen, inputsUseNHWC, buf.rowSpatialBuf.data(), buf.rowGlobalBuf.data());
-  else
-    ASSERT_UNREACHABLE;
+  NNInputs::fillRow(
+    inputsVersion, board, history, nextPlayer, nnInputParams, nnXLen, nnYLen, inputsUseNHWC,
+    buf.rowSpatialBuf.data(), buf.rowGlobalBuf.data());
 
   if(rowMetaLen > 0) {
     if(sgfMeta == NULL)
@@ -522,26 +585,26 @@ void NNEvaluator::fillRowBufs(
 void NNEvaluator::maybeWarmupComputeHandle(ComputeHandle* gpuHandle, int serverThreadIdx) {
   if(gpuHandle == NULL || debugSkipNeuralNet || loadedModel == NULL)
     return;
-  // Warmup currently only matters on CUDA, where cuDNN lazily compiles an SDPA execution plan per
-  // batch size on first use. Other backends: nothing to warm up for now.
-#if !defined(USE_CUDA_BACKEND)
-  (void)serverThreadIdx;
-  return;
-#else
-  // Only transformer models build the lazy SDPA graphs; skip the (otherwise harmless but wasteful)
-  // warmup passes for plain convnets.
-  if(!NeuralNet::getModelDesc(loadedModel).hasAnyTransformerBlocks())
-    return;
 
-  if(logger != NULL) {
+  // The backend reports which warmup it needs (see NeuralNet::WarmupConfig). Every backend gets at
+  // least one forward pass at batch size 1. GPU libraries defer some one-time setup to the first
+  // run, and this pass makes that setup happen while this thread still holds its
+  // ComputeHandleStartupLatch turn.
+  const NeuralNet::WarmupConfig warmupConfig = NeuralNet::getWarmupConfig(gpuHandle);
+  const NeuralNet::WarmupConfig::Passes& passes = warmupForTiming ? warmupConfig.forTiming : warmupConfig.normal;
+  const int warmupModeMaxBatchSize = std::max(1, std::min(passes.warmupModeMaxBatchSize, maxBatchSize));
+  const int ordinaryMaxBatchSize = std::max(0, std::min(passes.ordinaryMaxBatchSize, maxBatchSize));
+  const int warmupMaxBatchSize = std::max(warmupModeMaxBatchSize, ordinaryMaxBatchSize);
+  if(warmupMaxBatchSize > 1 && logger != NULL) {
     logger->write(
-      "Cuda backend thread " + Global::intToString(serverThreadIdx) +
-      ": warming up transformer graphs for batch sizes 1.." + Global::intToString(maxBatchSize)
+      "NN server thread " + Global::intToString(serverThreadIdx) +
+      ": warming up batch sizes 1.." + Global::intToString(warmupModeMaxBatchSize) +
+      (ordinaryMaxBatchSize > 0 ? ", then a second pass over 1.." + Global::intToString(ordinaryMaxBatchSize) : "")
     );
   }
 
-  // Empty board of the configured size, default rules/params. Outputs are discarded; we only want
-  // the forward passes to trigger graph compilation for every batch size that will be seen.
+  // Empty board of the configured size, default rules/params. Outputs are discarded, only the
+  // forward passes matter.
   Board board(nnXLen, nnYLen);
   //Featurize the way this model expects (a no-op under Tromp-Taylorish rules, but robust if the
   //warmup rules ever change).
@@ -566,9 +629,9 @@ void NNEvaluator::maybeWarmupComputeHandle(ComputeHandle* gpuHandle, int serverT
   // Reusable per-row input; identical for every row since it's an empty board.
   std::vector<std::unique_ptr<NNResultBuf>> ownedBufs;
   std::vector<NNResultBuf*> resultBufs;
-  ownedBufs.reserve(maxBatchSize);
-  resultBufs.reserve(maxBatchSize);
-  for(int i = 0; i < maxBatchSize; i++) {
+  ownedBufs.reserve(warmupMaxBatchSize);
+  resultBufs.reserve(warmupMaxBatchSize);
+  for(int i = 0; i < warmupMaxBatchSize; i++) {
     ownedBufs.push_back(std::make_unique<NNResultBuf>());
     NNResultBuf* buf = ownedBufs.back().get();
     fillRowBufs(board, history, P_BLACK, sgfMetaPtr, nnInputParams, *buf);
@@ -577,7 +640,7 @@ void NNEvaluator::maybeWarmupComputeHandle(ComputeHandle* gpuHandle, int serverT
     resultBufs.push_back(buf);
   }
 
-  for(int batchSize = 1; batchSize <= maxBatchSize; batchSize++) {
+  auto runBatch = [&](int batchSize) {
     std::vector<NNOutput*> outputs;
     outputs.reserve(batchSize);
     for(int row = 0; row < batchSize; row++) {
@@ -590,11 +653,17 @@ void NNEvaluator::maybeWarmupComputeHandle(ComputeHandle* gpuHandle, int serverT
     NeuralNet::getOutput(gpuHandle, inputBuffers, batchSize, resultBufs.data(), outputs);
     for(NNOutput* out : outputs)
       delete out;
-  }
+  };
+
+  for(int batchSize = 1; batchSize <= warmupModeMaxBatchSize; batchSize++)
+    runBatch(batchSize);
+
+  NeuralNet::setIsWarmup(gpuHandle, prevIsWarmup);
+
+  for(int batchSize = 1; batchSize <= ordinaryMaxBatchSize; batchSize++)
+    runBatch(batchSize);
 
   NeuralNet::freeInputBuffers(inputBuffers);
-  NeuralNet::setIsWarmup(gpuHandle, prevIsWarmup);
-#endif
 }
 
 NNEvalBenchmarkResult NNEvaluator::benchmarkPureForward(
@@ -653,11 +722,15 @@ NNEvalBenchmarkResult NNEvaluator::benchmarkPureForward(
   // other threads' tail iterations, but that perturbation is at least visible in samples).
   std::vector<std::chrono::steady_clock::time_point> threadEndTimes(numThreadsToUse);
 
+  ComputeHandleStartupLatch startupLatch;
+
   std::vector<std::thread> threads;
   threads.reserve(numThreadsToUse);
   for(int threadIdx = 0; threadIdx < numThreadsToUse; threadIdx++) {
     threads.emplace_back([&,threadIdx]() {
       try {
+        // Same startup ordering as serve().
+        ComputeHandleStartupLatch::Turn startupTurn(startupLatch);
         ComputeHandle* gpuHandle = NeuralNet::createComputeHandle(
           computeContext,
           loadedModel,
@@ -677,6 +750,7 @@ NNEvalBenchmarkResult NNEvaluator::benchmarkPureForward(
           // its GPU (see serve() for why the order matters).
           serverBuf = std::make_unique<NNServerBuf>(*this, loadedModel);
           maybeWarmupComputeHandle(gpuHandle, threadIdx);
+          startupTurn.finish();
           {
             std::lock_guard<std::mutex> lock(bufferMutex);
             if((size_t)threadIdx < serverThreadsIsUsingFP16.size())
@@ -798,6 +872,7 @@ void NNEvaluator::serve(
 
   ComputeHandle* gpuHandle = NULL;
   if(loadedModel != NULL) {
+    ComputeHandleStartupLatch::Turn startupTurn(*handleStartupLatch);
     gpuHandle = NeuralNet::createComputeHandle(
       computeContext,
       loadedModel,
@@ -1224,6 +1299,13 @@ void NNEvaluator::evaluate(
       if(isLegal[i]) {
         legalCount += 1;
         policyValue = policy[i] * policyOutputScaling;
+        // Checked per move because the passing hack below clamps the pass term, which would hide a
+        // nonfinite pass logit from the policy sum check.
+        if(!isfinite(policyValue)) {
+          cerr << "Got nonfinite for policy" << endl;
+          history.printDebugInfo(cerr,board);
+          throw StringError("Got nonfinite for policy");
+        }
       }
       else
         policyValue = -1e30f;
@@ -1259,8 +1341,8 @@ void NNEvaluator::evaluate(
     }
 
     if(!isfinite(policySum)) {
-      cout << "Got nonfinite for policy sum" << endl;
-      history.printDebugInfo(cout,board);
+      cerr << "Got nonfinite for policy sum" << endl;
+      history.printDebugInfo(cerr,board);
       throw StringError("Got nonfinite for policy sum");
     }
 
@@ -1314,8 +1396,8 @@ void NNEvaluator::evaluate(
         noResultProb /= probSum;
 
         if(!isfinite(probSum) || !isfinite(scoreValue)) {
-          cout << "Got nonfinite for nneval value" << endl;
-          cout << winLogits << " " << lossLogits << " " << noResultLogits << " " << scoreValue << endl;
+          cerr << "Got nonfinite for nneval value" << endl;
+          cerr << winLogits << " " << lossLogits << " " << noResultLogits << " " << scoreValue << endl;
           throw StringError("Got nonfinite for nneval value");
         }
       }
@@ -1422,8 +1504,8 @@ void NNEvaluator::evaluate(
           !isfinite(shorttermWinlossError) ||
           !isfinite(shorttermScoreError)
         ) {
-          cout << "Got nonfinite for nneval value" << endl;
-          cout << winLogits << " " << lossLogits << " " << noResultLogits
+          cerr << "Got nonfinite for nneval value" << endl;
+          cerr << winLogits << " " << lossLogits << " " << noResultLogits
                << " " << scoreMean << " " << scoreMeanSq
                << " " << lead << " " << varTimeLeft
                << " " << shorttermWinlossError << " " << shorttermScoreError
@@ -1474,6 +1556,11 @@ void NNEvaluator::evaluate(
         if(y >= board.y_size || x >= board.x_size)
           buf.result->whiteOwnerMap[pos] = 0.0f;
         else {
+          if(!isfinite(buf.result->whiteOwnerMap[pos])) {
+            cerr << "Got nonfinite for ownership" << endl;
+            history.printDebugInfo(cerr,board);
+            throw StringError("Got nonfinite for ownership");
+          }
           // Similarly as mentioned above, the result we get back from the net is actually not from white's perspective,
           // but from the player to move, so we need to flip it to make it white at the same time as we tanh it.
           if(nextPlayer == P_WHITE)
@@ -1499,11 +1586,31 @@ void NNEvaluator::evaluate(
 // Uncomment this to lower the effective hash size down to one where we get true collisions
 // #define SIMULATE_TRUE_HASH_COLLISIONS
 
-NNCacheTable::Entry::Entry()
-  :ptr(nullptr)
+NNCacheTable::Bucket::Bucket()
+  :clock(0)
+{
+  for(int i = 0; i<BUCKET_SIZE; i++) {
+    tags[i] = 0;
+    lastUsed[i] = 0;
+  }
+}
+NNCacheTable::Bucket::~Bucket()
 {}
-NNCacheTable::Entry::~Entry()
-{}
+
+static inline uint32_t nnCacheTag(Hash128 nnHash) {
+#if defined(SIMULATE_TRUE_HASH_COLLISIONS)
+  return (uint32_t)(nnHash.hash0 & 0xFFF);
+#else
+  return (uint32_t)nnHash.hash1;
+#endif
+}
+static inline bool nnCacheSameKey(const NNOutput& output, Hash128 nnHash) {
+#if defined(SIMULATE_TRUE_HASH_COLLISIONS)
+  return ((output.nnHash.hash0 ^ nnHash.hash0) & 0xFFF) == 0;
+#else
+  return output.nnHash == nnHash;
+#endif
+}
 
 NNCacheTable::NNCacheTable(int sizePowerOfTwo, int mutexPoolSizePowerOfTwo) {
   if(sizePowerOfTwo < 0 || sizePowerOfTwo > 63)
@@ -1513,18 +1620,23 @@ NNCacheTable::NNCacheTable(int sizePowerOfTwo, int mutexPoolSizePowerOfTwo) {
 #if defined(SIMULATE_TRUE_HASH_COLLISIONS)
   sizePowerOfTwo = sizePowerOfTwo > 12 ? 12 : sizePowerOfTwo;
 #endif
-  if(mutexPoolSizePowerOfTwo > sizePowerOfTwo)
-    mutexPoolSizePowerOfTwo = sizePowerOfTwo;
+  static_assert((BUCKET_SIZE & (BUCKET_SIZE-1)) == 0, "BUCKET_SIZE must be a power of two");
+  int bucketSizePowerOfTwo = 0;
+  while((1 << bucketSizePowerOfTwo) < BUCKET_SIZE)
+    bucketSizePowerOfTwo++;
+  int numBucketsPowerOfTwo = sizePowerOfTwo > bucketSizePowerOfTwo ? sizePowerOfTwo - bucketSizePowerOfTwo : 0;
+  if(mutexPoolSizePowerOfTwo > numBucketsPowerOfTwo)
+    mutexPoolSizePowerOfTwo = numBucketsPowerOfTwo;
 
-  tableSize = ((uint64_t)1) << sizePowerOfTwo;
-  tableMask = tableSize-1;
-  entries = new Entry[tableSize];
+  numBuckets = ((uint64_t)1) << numBucketsPowerOfTwo;
+  bucketMask = numBuckets-1;
+  buckets = new Bucket[numBuckets];
   uint32_t mutexPoolSize = ((uint32_t)1) << mutexPoolSizePowerOfTwo;
   mutexPoolMask = mutexPoolSize-1;
   mutexPool = new MutexPool(mutexPoolSize);
 }
 NNCacheTable::~NNCacheTable() {
-  delete[] entries;
+  delete[] buckets;
   delete mutexPool;
 }
 
@@ -1533,56 +1645,89 @@ bool NNCacheTable::get(Hash128 nnHash, shared_ptr<NNOutput>& ret) {
   if(ret != nullptr)
     ret.reset();
 
-  uint64_t idx = nnHash.hash0 & tableMask;
-  uint32_t mutexIdx = (uint32_t)idx & mutexPoolMask;
-  Entry& entry = entries[idx];
+  uint64_t bucketIdx = nnHash.hash0 & bucketMask;
+  uint32_t mutexIdx = (uint32_t)bucketIdx & mutexPoolMask;
+  Bucket& bucket = buckets[bucketIdx];
+  const uint32_t tag = nnCacheTag(nnHash);
   std::mutex& mutex = mutexPool->getMutex(mutexIdx);
 
   std::lock_guard<std::mutex> lock(mutex);
 
-  bool found = false;
-#if defined(SIMULATE_TRUE_HASH_COLLISIONS)
-  if(entry.ptr != nullptr && ((entry.ptr->nnHash.hash0 ^ nnHash.hash0) & 0xFFF) == 0) {
-    ret = entry.ptr;
-    found = true;
+  for(int i = 0; i<BUCKET_SIZE; i++) {
+    if(bucket.tags[i] != tag || bucket.ptrs[i] == nullptr)
+      continue;
+    if(nnCacheSameKey(*bucket.ptrs[i], nnHash)) {
+      ret = bucket.ptrs[i];
+      bucket.lastUsed[i] = ++bucket.clock;
+      return true;
+    }
   }
-#else
-  if(entry.ptr != nullptr && entry.ptr->nnHash == nnHash) {
-    ret = entry.ptr;
-    found = true;
-  }
-#endif
-  return found;
+  return false;
 }
 
 void NNCacheTable::set(const shared_ptr<NNOutput>& p) {
   // Immediately copy p right now, before locking, to avoid any expensive operations while locked.
   shared_ptr<NNOutput> buf(p);
 
-  uint64_t idx = p->nnHash.hash0 & tableMask;
-  uint32_t mutexIdx = (uint32_t)idx & mutexPoolMask;
-  Entry& entry = entries[idx];
+  const Hash128 nnHash = p->nnHash;
+  uint64_t bucketIdx = nnHash.hash0 & bucketMask;
+  uint32_t mutexIdx = (uint32_t)bucketIdx & mutexPoolMask;
+  Bucket& bucket = buckets[bucketIdx];
+  const uint32_t tag = nnCacheTag(nnHash);
   std::mutex& mutex = mutexPool->getMutex(mutexIdx);
 
   {
     std::lock_guard<std::mutex> lock(mutex);
+    // Reuse the slot already holding this position if there is one, else the first empty slot, else the least
+    // recently used slot.
+    int target = -1;
+    int empty = -1;
+    int oldest = 0;
+    uint32_t oldestAge = 0;
+    for(int i = 0; i<BUCKET_SIZE; i++) {
+      if(bucket.ptrs[i] == nullptr) {
+        if(empty < 0)
+          empty = i;
+        continue;
+      }
+      if(bucket.tags[i] == tag && nnCacheSameKey(*bucket.ptrs[i], nnHash)) {
+        target = i;
+        break;
+      }
+      uint32_t age = bucket.clock - bucket.lastUsed[i];
+      if(age >= oldestAge) {
+        oldestAge = age;
+        oldest = i;
+      }
+    }
+    if(target < 0)
+      target = empty >= 0 ? empty : oldest;
+
     // Perform a swap, to avoid any expensive free under the mutex.
-    entry.ptr.swap(buf);
+    bucket.ptrs[target].swap(buf);
+    bucket.tags[target] = tag;
+    bucket.lastUsed[target] = ++bucket.clock;
   }
 
   // No longer locked, allow buf to fall out of scope now, will free whatever used to be present in the table.
 }
 
 void NNCacheTable::clear() {
-  shared_ptr<NNOutput> buf;
-  for(size_t idx = 0; idx<tableSize; idx++) {
-    Entry& entry = entries[idx];
-    uint32_t mutexIdx = (uint32_t)idx & mutexPoolMask;
+  shared_ptr<NNOutput> bufs[BUCKET_SIZE];
+  for(uint64_t bucketIdx = 0; bucketIdx<numBuckets; bucketIdx++) {
+    Bucket& bucket = buckets[bucketIdx];
+    uint32_t mutexIdx = (uint32_t)bucketIdx & mutexPoolMask;
     std::mutex& mutex = mutexPool->getMutex(mutexIdx);
     {
       std::lock_guard<std::mutex> lock(mutex);
-      entry.ptr.swap(buf);
+      for(int i = 0; i<BUCKET_SIZE; i++) {
+        bucket.ptrs[i].swap(bufs[i]);
+        bucket.tags[i] = 0;
+        bucket.lastUsed[i] = 0;
+      }
     }
-    buf.reset();
+    // Free the old entries outside the lock.
+    for(int i = 0; i<BUCKET_SIZE; i++)
+      bufs[i].reset();
   }
 }

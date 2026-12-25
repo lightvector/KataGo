@@ -376,7 +376,8 @@ int MainCmds::searchentropyanalysis(const vector<string>& args) {
     Player pla;
     BoardHistory hist;
     Rules initialRules;
-    sgfObj->setupInitialBoardAndHist(initialRules, board, pla, hist, bot->getRootHist().modes);
+    const bool useBeganInEncorePhase = false;
+    sgfObj->setupInitialBoardAndHist(initialRules, board, pla, hist, bot->getRootHist().modes, useBeganInEncorePhase);
 
     for(int i = 0; i < turnIdx; i++) {
       Loc moveLoc = sgfObj->moves[i].loc;

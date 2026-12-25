@@ -3,6 +3,7 @@
 #include "../core/fileutils.h"
 #include "../core/test.h"
 #include "../neuralnet/modelversion.h"
+#include "../main.h"
 
 using namespace std;
 
@@ -674,7 +675,11 @@ void TrainingWriteBuffers::addRow(
   if(!isSidePosition) {
     //Possibly this should count whiteHandicapBonusScore too, but in selfplay this never changes
     //after the start of a game
-    float whiteBonusPoints = actualGameEndHist.whiteBonusScore - hist.whiteBonusScore;
+    float whiteBonusPoints = actualGameEndHist.scoringState.whiteBonusScore - hist.scoringState.whiteBonusScore;
+    //A game that hit the turn limit is scored after actualGameEndHist was recorded, and that scoring gives an untaken
+    //button to the player to move. The final score target includes it, so count it here too.
+    if(hitTurnLimit && actualGameEndHist.scoringState.hasButton)
+      whiteBonusPoints += (actualGameEndHist.presumedNextMovePla == P_WHITE ? 0.5f : -0.5f);
     float selfBonusPoints = (nextPlayer == P_WHITE ? whiteBonusPoints : -whiteBonusPoints);
     //Note: we have a lot of data where this isn't reliable for side positions
     rowGlobal[61] = selfBonusPoints != 0 ? selfBonusPoints : 0.0f; //Conditional avoids negative zero
@@ -705,8 +710,13 @@ void TrainingWriteBuffers::addRow(
   //excluding empty points adjacent to chains in atari (rules version 3).
   rowGlobal[69] = hist.modes.excludeTerritoryAdjacentToAtari ? 1.0f : 0.0f;
 
+  //KataGo version and backend that wrote this row. Zero in data from versions before 1.19.0, which left these
+  //channels unused.
+  rowGlobal[70] = (float)Version::getKataGoVersionNumberForTrainingData();
+  rowGlobal[71] = (float)Version::getBackendCodeForTrainingData();
+
   //Unused
-  for(int i = 70; i<80; i++)
+  for(int i = 72; i<80; i++)
     rowGlobal[i] = 0.0f;
 
   testAssert(80 == GLOBAL_TARGET_NUM_CHANNELS);
@@ -889,7 +899,7 @@ void TrainingWriteBuffers::writeToZipFile(const string& fileName) {
   zipFile.close();
 }
 
-void TrainingWriteBuffers::writeToTextOstream(ostream& out) {
+void TrainingWriteBuffers::writeToTextOstream(ostream& out, bool maskBackendCode) {
   int64_t len;
 
   auto printHeader = [&out](const char* dataIncludingHeader) {
@@ -938,7 +948,10 @@ void TrainingWriteBuffers::writeToTextOstream(ostream& out) {
   printHeader((const char*)globalTargetsNC.dataIncludingHeader);
   len = globalTargetsNC.getActualDataLen(curRows);
   for(int i = 0; i<len; i++) {
-    out << globalTargetsNC.data[i] << " ";
+    if(maskBackendCode && i % GLOBAL_TARGET_NUM_CHANNELS == 71)
+      out << "*" << " ";
+    else
+      out << globalTargetsNC.data[i] << " ";
     if((i+1) % (len/curRows) == 0) out << endl;
   }
   out << endl;
@@ -989,14 +1002,14 @@ void TrainingWriteBuffers::writeToTextOstream(ostream& out) {
 //-------------------------------------------------------------------------------------
 
 TrainingDataWriter::TrainingDataWriter(const string& outDir, int iVersion, int maxRowsPerFile, double firstFileMinRandProp, int dataXLen, int dataYLen, const string& randSeed)
-  : TrainingDataWriter(outDir,NULL,iVersion,maxRowsPerFile,firstFileMinRandProp,dataXLen,dataYLen,1,randSeed)
+  : TrainingDataWriter(outDir,NULL,false,iVersion,maxRowsPerFile,firstFileMinRandProp,dataXLen,dataYLen,1,randSeed)
 {}
-TrainingDataWriter::TrainingDataWriter(ostream* dbgOut, int iVersion, int maxRowsPerFile, double firstFileMinRandProp, int dataXLen, int dataYLen, int onlyEvery, const string& randSeed)
-  : TrainingDataWriter(string(),dbgOut,iVersion,maxRowsPerFile,firstFileMinRandProp,dataXLen,dataYLen,onlyEvery,randSeed)
+TrainingDataWriter::TrainingDataWriter(ostream* dbgOut, bool dbgMaskBackendCode, int iVersion, int maxRowsPerFile, double firstFileMinRandProp, int dataXLen, int dataYLen, int onlyEvery, const string& randSeed)
+  : TrainingDataWriter(string(),dbgOut,dbgMaskBackendCode,iVersion,maxRowsPerFile,firstFileMinRandProp,dataXLen,dataYLen,onlyEvery,randSeed)
 {}
 
-TrainingDataWriter::TrainingDataWriter(const string& outDir, ostream* dbgOut, int iVersion, int maxRowsPerFile, double firstFileMinRandProp, int dataXLen, int dataYLen, int onlyEvery, const string& randSeed)
-  :outputDir(outDir),inputsVersion(iVersion),rand(randSeed),writeBuffers(NULL),debugOut(dbgOut),debugOnlyWriteEvery(onlyEvery),rowCount(0)
+TrainingDataWriter::TrainingDataWriter(const string& outDir, ostream* dbgOut, bool dbgMaskBackendCode, int iVersion, int maxRowsPerFile, double firstFileMinRandProp, int dataXLen, int dataYLen, int onlyEvery, const string& randSeed)
+  :outputDir(outDir),inputsVersion(iVersion),rand(randSeed),writeBuffers(NULL),debugOut(dbgOut),debugMaskBackendCode(dbgMaskBackendCode),debugOnlyWriteEvery(onlyEvery),rowCount(0)
 {
   int numBinaryChannels;
   int numGlobalChannels;
@@ -1084,7 +1097,7 @@ bool TrainingDataWriter::flushIfNonempty(string& resultingFilename) {
   isFirstFile = false;
 
   if(debugOut != NULL) {
-    writeBuffers->writeToTextOstream(*debugOut);
+    writeBuffers->writeToTextOstream(*debugOut,debugMaskBackendCode);
     writeBuffers->clear();
     resultingFilename = "";
   }

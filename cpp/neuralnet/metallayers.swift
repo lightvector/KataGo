@@ -1,23 +1,58 @@
 // MPSGraph layer implementations shared between Metal and CoreML backends
 // Extracted from metalbackend.swift to enable hybrid CoreML + MPSGraph execution
 
+import Accelerate
 import Foundation
 import MetalPerformanceShaders
 import MetalPerformanceShadersGraph
 
 // MARK: - Helper Extensions
 
-/// An extension to the Data struct for handling float data with optional FP16 conversion.
-extension Data {
-    /// Initializes a new Data instance using an UnsafeMutablePointer<Float32>, with optional conversion to FP16 format.
-    init(
-        floatsNoCopy: UnsafeMutablePointer<Float32>,
-        shape: [NSNumber]
-    ) {
-        self.init(
-            bytesNoCopy: floatsNoCopy,
-            count: shape.countBytesOfFloat32(),
-            deallocator: .none)
+extension MPSGraph {
+    /// A constant tensor of the given shape and dataType (.float32 or .float16), from the Float32
+    /// values at floats. For .float32 the values are not copied, so they must outlive the graph,
+    /// as the model descriptor weights do. For .float16 they are converted into a new buffer.
+    func floatConstant(
+        _ floats: UnsafePointer<Float32>,
+        shape: [NSNumber],
+        dataType: MPSDataType
+    ) -> MPSGraphTensor {
+        let count = shape.countElements()
+        if dataType == .float32 {
+            let data = Data(
+                bytesNoCopy: UnsafeMutableRawPointer(mutating: floats),
+                count: count * MemoryLayout<Float32>.size,
+                deallocator: .none)
+            return constant(data, shape: shape, dataType: .float32)
+        }
+        precondition(dataType == .float16, "unsupported constant data type \(dataType)")
+        var halfData = Data(count: count * 2)
+        halfData.withUnsafeMutableBytes { (dst: UnsafeMutableRawBufferPointer) in
+            var srcBuffer = vImage_Buffer(
+                data: UnsafeMutableRawPointer(mutating: floats), height: 1,
+                width: vImagePixelCount(count), rowBytes: count * 4)
+            var dstBuffer = vImage_Buffer(
+                data: dst.baseAddress, height: 1,
+                width: vImagePixelCount(count), rowBytes: count * 2)
+            let err = vImageConvert_PlanarFtoPlanar16F(&srcBuffer, &dstBuffer, vImage_Flags(kvImageNoFlags))
+            precondition(err == kvImageNoError, "FP16 weight conversion failed: \(err)")
+        }
+        return constant(halfData, shape: shape, dataType: .float16)
+    }
+
+    /// Like floatConstant, for values held in a Swift array, which is always copied.
+    func floatConstant(_ floats: [Float32], shape: [NSNumber], dataType: MPSDataType) -> MPSGraphTensor {
+        precondition(floats.count == shape.countElements())
+        if dataType == .float32 {
+            let data = floats.withUnsafeBufferPointer { Data(buffer: $0) }
+            return constant(data, shape: shape, dataType: .float32)
+        }
+        return floats.withUnsafeBufferPointer { floatConstant($0.baseAddress!, shape: shape, dataType: dataType) }
+    }
+
+    /// Cast x to dataType, or return x unchanged if it already has that type.
+    func castIfNeeded(_ x: MPSGraphTensor, to dataType: MPSDataType) -> MPSGraphTensor {
+        return x.dataType == dataType ? x : cast(x, to: dataType, name: nil)
     }
 }
 
@@ -34,33 +69,31 @@ extension MPSNDArray {
     }
 }
 
-/// Extension to Array to count number of elements and bytes
+/// Extension to Array to count number of elements
 extension Array where Element == NSNumber {
     /// Count number of elements
     func countElements() -> Int {
         return reduce(1, { $0 * $1.intValue })
     }
-
-    /// Count number of bytes
-    func countBytesOfFloat32() -> Int {
-        return countElements() * MemoryLayout<Float32>.size
-    }
 }
 
 /// Extension to MPSGraph to the mish activation function
 extension MPSGraph {
-    /// Mish activation: x * tanh(softplus(x))
-    /// NOTE: The threshold of 20.0 below assumes float32. exp(20) overflows
-    /// fp16 (max ~65504, log = ~11.09), so if this graph is ever migrated to
-    /// fp16 the threshold must drop to roughly 10.39 (the largest x where
-    /// exp(x) still fits in fp16) AND the upstream model must use the
-    /// MISH_SCALE8 variant, since plain Mish activations themselves can also
-    /// blow past fp16 range on deeper networks. The C++ side currently rejects
-    /// MISH_SCALE8 outright (metalbackend.cpp activationLayerDescToSwift).
+    /// Mish activation: x * tanh(softplus(x)). Always computed in FP32: in FP16, log(1 + exp(x))
+    /// loses most of its precision for negative x, which measurably hurts accuracy on small boards.
+    /// Elementwise work costs about the same in either precision here, so the casts are nearly free.
     func mish(tensor: MPSGraphTensor) -> MPSGraphTensor {
+        if tensor.dataType == .float32 {
+            return mishFP32(tensor: tensor)
+        }
+        return cast(mishFP32(tensor: cast(tensor, to: .float32, name: nil)), to: tensor.dataType, name: nil)
+    }
+
+    private func mishFP32(tensor: MPSGraphTensor) -> MPSGraphTensor {
         assert(tensor.dataType == .float32)
 
         let one = 1.0
+        // Above the threshold, mish(x) is x to within FP32 rounding.
         let threshold = 20.0
         let thresholdTensor = constant(threshold, dataType: tensor.dataType)
         let minimumTensor = minimum(tensor, thresholdTensor, name: nil)
@@ -581,12 +614,8 @@ class ConvLayer {
             descriptor.convXSize,
         ]
 
-        let weightsData = Data(
-            floatsNoCopy: descriptor.weights,
-            shape: weightsShape)
-
-        let weightsTensor = graph.constant(
-            weightsData,
+        let weightsTensor = graph.floatConstant(
+            descriptor.weights,
             shape: weightsShape,
             dataType: sourceTensor.dataType)
 
@@ -619,21 +648,13 @@ class BatchNormLayer {
             nnYLen: 1,
             nnXLen: 1)
 
-        let mergedScaleData = Data(
-            floatsNoCopy: descriptor.mergedScale,
-            shape: scaleBiasShape)
-
-        let mergedBiasData = Data(
-            floatsNoCopy: descriptor.mergedBias,
-            shape: scaleBiasShape)
-
-        let scaleTensor = graph.constant(
-            mergedScaleData,
+        let scaleTensor = graph.floatConstant(
+            descriptor.mergedScale,
             shape: scaleBiasShape,
             dataType: sourceTensor.dataType)
 
-        let biasTensor = graph.constant(
-            mergedBiasData,
+        let biasTensor = graph.floatConstant(
+            descriptor.mergedBias,
             shape: scaleBiasShape,
             dataType: sourceTensor.dataType)
 
@@ -699,12 +720,8 @@ struct MatMulLayer {
             descriptor.outChannels,
         ]
 
-        let weightsData = Data(
-            floatsNoCopy: descriptor.weights,
-            shape: weightsShape)
-
-        let weightsTensor = graph.constant(
-            weightsData,
+        let weightsTensor = graph.floatConstant(
+            descriptor.weights,
             shape: weightsShape,
             dataType: sourceTensor.dataType)
 
@@ -738,12 +755,8 @@ struct MatBiasLayer {
 
         let weightsShape = [1, descriptor.numChannels]
 
-        let weightsData = Data(
-            floatsNoCopy: descriptor.weights,
-            shape: weightsShape)
-
-        let weightsTensor = graph.constant(
-            weightsData,
+        let weightsTensor = graph.floatConstant(
+            descriptor.weights,
             shape: weightsShape,
             dataType: sourceTensor.dataType)
 
@@ -800,8 +813,12 @@ struct GlobalPoolingLayer {
         let hwAxes = InputShape.getHWAxes()
         let channelAxis = InputShape.getChannelAxis()
 
+        // Pool in FP32 even when the source is FP16, since a sum over the board can lose
+        // precision or overflow in FP16. The mask sum tensors are always FP32.
+        let source32 = graph.castIfNeeded(sourceTensor, to: .float32)
+
         let sumTensor = graph.reductionSum(
-            with: sourceTensor,
+            with: source32,
             axes: hwAxes,
             name: nil)
 
@@ -816,14 +833,14 @@ struct GlobalPoolingLayer {
         if optimizeIdentityMask {
             // When all mask values are 1, directly compute max without mask adjustment
             maxTensor = graph.reductionMaximum(
-                with: sourceTensor,
+                with: source32,
                 axes: hwAxes,
                 name: nil)
         } else {
             // Mask out invalid positions by subtracting 1 (making them very negative)
-            let oneTensor = graph.constant(1.0, dataType: sourceTensor.dataType)
-            let maskM1Tensor = graph.subtraction(maskTensor, oneTensor, name: nil)
-            let addition = graph.addition(sourceTensor, maskM1Tensor, name: nil)
+            let oneTensor = graph.constant(1.0, dataType: .float32)
+            let maskM1Tensor = graph.subtraction(graph.castIfNeeded(maskTensor, to: .float32), oneTensor, name: nil)
+            let addition = graph.addition(source32, maskM1Tensor, name: nil)
 
             maxTensor = graph.reductionMaximum(
                 with: addition,
@@ -831,7 +848,7 @@ struct GlobalPoolingLayer {
                 name: nil)
         }
 
-        resultTensor = graph.concatTensors(
+        let concat = graph.concatTensors(
             [
                 meanTensor,
                 meanMaskTensor,
@@ -839,6 +856,7 @@ struct GlobalPoolingLayer {
             ],
             dimension: channelAxis,
             name: nil)
+        resultTensor = graph.castIfNeeded(concat, to: sourceTensor.dataType)
 
         assert(resultTensor.shape?.count == 4)
         assert(resultTensor.shape?[2] == 1)
@@ -859,6 +877,9 @@ struct GlobalPoolingValueLayer {
     ) {
         let hwAxes = InputShape.getHWAxes()
         let channelAxis = InputShape.getChannelAxis()
+
+        // The value head runs in FP32, so no casting is needed here.
+        precondition(sourceTensor.dataType == .float32)
 
         let sumTensor = graph.reductionSum(
             with: sourceTensor,
@@ -1202,43 +1223,6 @@ public func createBlockDescriptorBuilder() -> BlockDescriptorBuilder {
 
 // MARK: - Transformer Layers
 
-/// Lightweight RMSNorm used inside transformer blocks (weight only, no bias).
-/// Input/output are NCHW [B, C, H, W]. Normalizes across channels per spatial position,
-/// scales by per-channel weight, and masks the output.
-struct TransformerRMSNormLayer {
-    let resultTensor: MPSGraphTensor
-
-    init(
-        graph: MPSGraph,
-        sourceTensor: MPSGraphTensor,
-        maskTensor: MPSGraphTensor,
-        descriptor: SWTransformerRMSNormDesc
-    ) {
-        let numChannels = descriptor.numChannels
-        let dataType = sourceTensor.dataType
-
-        // meanSq over channel axis (1): [B,1,H,W]
-        let sq = graph.square(with: sourceTensor, name: nil)
-        let sumSq = graph.reductionSum(with: sq, axis: 1, name: nil)
-        let invC = graph.constant(1.0 / numChannels.doubleValue, dataType: dataType)
-        let meanSq = graph.multiplication(sumSq, invC, name: nil)
-        let epsTensor = graph.constant(Double(descriptor.epsilon), dataType: dataType)
-        let denom = graph.squareRoot(with: graph.addition(meanSq, epsTensor, name: nil), name: nil)
-        let normalized = graph.division(sourceTensor, denom, name: nil)
-
-        // scale by per-channel weight [1, C, 1, 1]
-        // Data-backed constants hold Float32 bytes, so their dataType must stay .float32 even if
-        // the surrounding graph ever switches to FP16 (a dtype mismatch fails loudly; reinterpreting
-        // the bytes would silently produce garbage).
-        let weightShape: [NSNumber] = [1, numChannels, 1, 1]
-        let weightData = Data(floatsNoCopy: descriptor.weight, shape: weightShape)
-        let weightTensor = graph.constant(weightData, shape: weightShape, dataType: .float32)
-        let scaled = graph.multiplication(normalized, weightTensor, name: nil)
-
-        resultTensor = graph.multiplication(scaled, maskTensor, name: nil)
-    }
-}
-
 /// Full-featured RMSNorm for the trunk tip: gamma/beta, spatial or per-position mode, and a
 /// fused activation. Input/output are NCHW [B, C, H, W]. Mirrors the Eigen RMSNormLayer.
 struct TrunkRMSNormLayer {
@@ -1254,33 +1238,37 @@ struct TrunkRMSNormLayer {
         let dataType = sourceTensor.dataType
         let numChannels = descriptor.numChannels
 
-        // Zero invalid positions before accumulating sum of squares.
-        let masked = graph.multiplication(sourceTensor, maskTensor, name: nil)
+        // Zero invalid positions before accumulating sum of squares. Accumulated in FP32, since a
+        // sum of squares can overflow FP16.
+        let mask32 = graph.castIfNeeded(maskTensor, to: .float32)
+        let masked = graph.multiplication(graph.castIfNeeded(sourceTensor, to: .float32), mask32, name: nil)
         let sq = graph.square(with: masked, name: nil)
 
         let meanSq: MPSGraphTensor
         if descriptor.spatial {
             // Normalize over channels AND valid spatial positions per batch element.
             let sumSq = graph.reductionSum(with: sq, axes: [1, 2, 3], name: nil)      // [B,1,1,1]
-            let count = graph.reductionSum(with: maskTensor, axes: [1, 2, 3], name: nil)  // valid positions
-            let cTensor = graph.constant(numChannels.doubleValue, dataType: dataType)
+            let count = graph.reductionSum(with: mask32, axes: [1, 2, 3], name: nil)  // valid positions
+            let cTensor = graph.constant(numChannels.doubleValue, dataType: .float32)
             let totalElts = graph.multiplication(count, cTensor, name: nil)
             meanSq = graph.division(sumSq, totalElts, name: nil)
         } else {
             // Per-position normalization across channels.
             let sumSq = graph.reductionSum(with: sq, axes: [1], name: nil)            // [B,1,H,W]
-            let invC = graph.constant(1.0 / numChannels.doubleValue, dataType: dataType)
+            let invC = graph.constant(1.0 / numChannels.doubleValue, dataType: .float32)
             meanSq = graph.multiplication(sumSq, invC, name: nil)
         }
 
-        let epsTensor = graph.constant(Double(descriptor.epsilon), dataType: dataType)
+        let epsTensor = graph.constant(Double(descriptor.epsilon), dataType: .float32)
         let denom = graph.squareRoot(with: graph.addition(meanSq, epsTensor, name: nil), name: nil)
-        let normalized = graph.division(sourceTensor, denom, name: nil)
+        // Divide the masked FP32 values. In per-position mode, off-board positions have a zero sum
+        // of squares, so dividing their unmasked values by sqrt(epsilon) could overflow FP16 to
+        // infinity, which the final mask multiplication would turn into NaN.
+        let normalized = graph.castIfNeeded(graph.division(masked, denom, name: nil), to: dataType)
 
-        // Data-backed constants hold Float32 bytes; keep dataType .float32 (see TransformerRMSNormLayer).
         let gammaShape: [NSNumber] = [1, numChannels, 1, 1]
-        let gammaTensor = graph.constant(Data(floatsNoCopy: descriptor.gamma!, shape: gammaShape), shape: gammaShape, dataType: .float32)
-        let betaTensor = graph.constant(Data(floatsNoCopy: descriptor.beta!, shape: gammaShape), shape: gammaShape, dataType: .float32)
+        let gammaTensor = graph.floatConstant(descriptor.gamma!, shape: gammaShape, dataType: dataType)
+        let betaTensor = graph.floatConstant(descriptor.beta!, shape: gammaShape, dataType: dataType)
         let scaled = graph.addition(graph.multiplication(normalized, gammaTensor, name: nil), betaTensor, name: nil)
 
         let activated = ActivationLayer(graph: graph, sourceTensor: scaled, activationKind: activationKind).resultTensor
@@ -1288,181 +1276,293 @@ struct TrunkRMSNormLayer {
     }
 }
 
-/// A transformer self-attention block (pre-norm, multi-head, optional 2D RoPE, GQA).
-/// Mirrors the Eigen reference: RMSNorm -> Q/K/V projections -> RoPE -> scaled dot-product
-/// attention with masked softmax -> output projection -> masked residual.
-/// Tensors are NCHW [B, C, H, W]; spatial positions (H*W, ordered y*W+x) are the sequence.
-struct TransformerAttentionBlock {
+// MARK: - Token-major Layers
+
+/// Conversions between NCHW [B, C, H, W] and the token-major layout [B*H*W, C], where each row
+/// holds the channels of one board position (row order b, y, x). Transformer blocks run in the
+/// token-major layout, where every projection is a plain matrix multiplication, and a run of
+/// consecutive token-major blocks converts only at its two ends.
+struct TokenLayout {
+    static func fromNCHW(_ graph: MPSGraph, _ x: MPSGraphTensor) -> MPSGraphTensor {
+        let numChannels = x.shape![1]
+        let nhwc = graph.transpose(x, permutation: [0, 2, 3, 1], name: nil)
+        return graph.reshape(nhwc, shape: [-1, numChannels], name: nil)
+    }
+
+    static func toNCHW(_ graph: MPSGraph, _ x: MPSGraphTensor, nnXLen: NSNumber, nnYLen: NSNumber) -> MPSGraphTensor {
+        let numChannels = x.shape![1]
+        let nhwc = graph.reshape(x, shape: [-1, nnYLen, nnXLen, numChannels], name: nil)
+        return graph.transpose(nhwc, permutation: [0, 3, 1, 2], name: nil)
+    }
+
+    /// The NCHW mask [B, 1, H, W] as a token-major column [B*H*W, 1].
+    static func mask(_ graph: MPSGraph, _ maskTensor: MPSGraphTensor) -> MPSGraphTensor {
+        return graph.reshape(maskTensor, shape: [-1, 1], name: nil)
+    }
+
+    /// Whether this block (or every block inside it) has a token-major implementation.
+    static func supports(_ descriptor: BlockDescriptor) -> Bool {
+        switch descriptor {
+        case is SWTransformerAttentionBlockDesc, is SWTransformerFFNBlockDesc:
+            return true
+        case let nested as SWNestedBottleneckResidualBlockDesc:
+            return nested.preConv.convXSize == 1 && nested.preConv.convYSize == 1
+                && nested.postConv.convXSize == 1 && nested.postConv.convYSize == 1
+                && nested.blockDescriptors.allSatisfy { supports($0) }
+        default:
+            return false
+        }
+    }
+}
+
+/// Shared inputs of the token-major blocks.
+struct TokenContext {
+    let graph: MPSGraph
+    /// Mask [B*H*W, 1] in the compute data type, or nil when every position is on the board.
+    let tokenMask: MPSGraphTensor?
+    /// Additive attention key bias [B, 1, 1, H*W]: 0 on the board, a large negative value off it.
+    /// Nil when every position is on the board.
+    let keyBias: MPSGraphTensor?
+    let nnXLen: NSNumber
+    let nnYLen: NSNumber
+
+    var seqLen: Int { nnXLen.intValue * nnYLen.intValue }
+
+    init(graph: MPSGraph, maskTensor: MPSGraphTensor, nnXLen: NSNumber, nnYLen: NSNumber, optimizeIdentityMask: Bool) {
+        self.graph = graph
+        self.nnXLen = nnXLen
+        self.nnYLen = nnYLen
+        if optimizeIdentityMask {
+            tokenMask = nil
+            keyBias = nil
+        } else {
+            tokenMask = TokenLayout.mask(graph, maskTensor)
+            let dataType = maskTensor.dataType
+            let seq = nnXLen.intValue * nnYLen.intValue
+            let maskSeq = graph.reshape(maskTensor, shape: [-1, 1, 1, seq as NSNumber], name: nil)
+            let one = graph.constant(1.0, dataType: dataType)
+            // 1e9 overflows FP16 to +inf, and (mask - 1) * inf = 0 * inf = NaN at every valid key,
+            // so FP16 uses 3e4 as the CoreML MIL builder does.
+            let big = graph.constant(dataType == .float16 ? 3.0e4 : 1.0e9, dataType: dataType)
+            keyBias = graph.multiplication(graph.subtraction(maskSeq, one, name: nil), big, name: nil)
+        }
+    }
+
+    func applyMask(_ x: MPSGraphTensor) -> MPSGraphTensor {
+        guard let tokenMask else { return x }
+        return graph.multiplication(x, tokenMask, name: nil)
+    }
+
+    /// x [N, inChannels] times a weight matrix [inChannels, outChannels].
+    func matmul(_ x: MPSGraphTensor, _ weights: MPSGraphTensor) -> MPSGraphTensor {
+        return graph.matrixMultiplication(primary: x, secondary: weights, name: nil)
+    }
+
+    /// Weights [inChannels, outChannels] that are several matmul descriptors with the same
+    /// inChannels concatenated along outChannels, so that one multiplication computes them all.
+    /// If given, scales[i] multiplies the weights of descs[i], in FP32 before any FP16 conversion.
+    func concatenatedWeights(_ descs: [SWMatMulLayerDesc], dataType: MPSDataType, scales: [Float32]? = nil) -> MPSGraphTensor {
+        precondition(scales == nil || scales!.count == descs.count)
+        let inChannels = descs[0].inChannels.intValue
+        let outTotal = descs.reduce(0) { $0 + $1.outChannels.intValue }
+        if descs.count == 1 && scales == nil {
+            return graph.floatConstant(descs[0].weights, shape: [inChannels as NSNumber, outTotal as NSNumber], dataType: dataType)
+        }
+        var combined = [Float32](repeating: 0, count: inChannels * outTotal)
+        var colOffset = 0
+        for (i, desc) in descs.enumerated() {
+            precondition(desc.inChannels.intValue == inChannels)
+            let outChannels = desc.outChannels.intValue
+            let scale = scales?[i] ?? 1
+            for row in 0..<inChannels {
+                for col in 0..<outChannels {
+                    combined[row * outTotal + colOffset + col] = desc.weights[row * outChannels + col] * scale
+                }
+            }
+            colOffset += outChannels
+        }
+        return graph.floatConstant(combined, shape: [inChannels as NSNumber, outTotal as NSNumber], dataType: dataType)
+    }
+
+    /// A 1x1 convolution as weights [inChannels, outChannels] for matmul.
+    func conv1x1Weights(_ desc: SWConvLayerDesc, dataType: MPSDataType) -> MPSGraphTensor {
+        precondition(desc.convXSize == 1 && desc.convYSize == 1)
+        let inChannels = desc.inChannels.intValue
+        let outChannels = desc.outChannels.intValue
+        // Conv weights are OIHW, here [outChannels, inChannels], so transpose.
+        var transposed = [Float32](repeating: 0, count: inChannels * outChannels)
+        for o in 0..<outChannels {
+            for i in 0..<inChannels {
+                transposed[i * outChannels + o] = desc.weights[o * inChannels + i]
+            }
+        }
+        return graph.floatConstant(transposed, shape: [inChannels as NSNumber, outChannels as NSNumber], dataType: dataType)
+    }
+
+    /// Batch norm (per-channel scale and bias) followed by the mask.
+    func batchNorm(_ x: MPSGraphTensor, _ desc: SWBatchNormLayerDesc) -> MPSGraphTensor {
+        let shape: [NSNumber] = [1, desc.numChannels]
+        let scale = graph.floatConstant(desc.mergedScale, shape: shape, dataType: x.dataType)
+        let bias = graph.floatConstant(desc.mergedBias, shape: shape, dataType: x.dataType)
+        let normalized = graph.addition(graph.multiplication(x, scale, name: nil), bias, name: nil)
+        return applyMask(normalized)
+    }
+
+    /// RMSNorm across channels, scaled by a per-channel weight, followed by the mask. The sum of
+    /// squares is accumulated in FP32, since over all channels it can overflow FP16.
+    func rmsNorm(_ x: MPSGraphTensor, _ desc: SWTransformerRMSNormDesc) -> MPSGraphTensor {
+        let x32 = graph.castIfNeeded(x, to: .float32)
+        let sumSq = graph.reductionSum(with: graph.square(with: x32, name: nil), axis: 1, name: nil)
+        let invC = graph.constant(1.0 / desc.numChannels.doubleValue, dataType: .float32)
+        let eps = graph.constant(Double(desc.epsilon), dataType: .float32)
+        let meanSqPlusEps = graph.addition(graph.multiplication(sumSq, invC, name: nil), eps, name: nil)
+        let rms = graph.squareRoot(with: meanSqPlusEps, name: nil)
+        let normalized = graph.division(x, graph.castIfNeeded(rms, to: x.dataType), name: nil)
+        let weight = graph.floatConstant(desc.weight, shape: [1, desc.numChannels], dataType: x.dataType)
+        return applyMask(graph.multiplication(normalized, weight, name: nil))
+    }
+}
+
+/// Transformer self-attention block (pre-norm, multi-head, optional 2D RoPE, GQA) in the
+/// token-major layout. Mirrors the Eigen reference: RMSNorm -> Q/K/V projections -> RoPE ->
+/// scaled dot-product attention over the board positions, with off-board keys masked out ->
+/// output projection -> masked residual.
+struct TokenAttentionBlock {
     let resultTensor: MPSGraphTensor
 
-    init(
-        graph: MPSGraph,
-        sourceTensor: MPSGraphTensor,
-        maskTensor: MPSGraphTensor,
-        descriptor: SWTransformerAttentionBlockDesc,
-        nnXLen: NSNumber,
-        nnYLen: NSNumber
-    ) {
+    init(_ ctx: TokenContext, sourceTensor: MPSGraphTensor, descriptor: SWTransformerAttentionBlockDesc) {
+        let graph = ctx.graph
         let dataType = sourceTensor.dataType
         let numHeads = descriptor.numHeads
         let numKVHeads = descriptor.numKVHeads
         let qHeadDim = descriptor.qHeadDim
         let vHeadDim = descriptor.vHeadDim
-        let nnX = nnXLen.intValue
-        let nnY = nnYLen.intValue
-        let seq = nnX * nnY
+        let seq = ctx.seqLen
 
-        // 1. RMSNorm (NCHW)
-        let normed = TransformerRMSNormLayer(
-            graph: graph,
-            sourceTensor: sourceTensor,
-            maskTensor: maskTensor,
-            descriptor: descriptor.preLN).resultTensor
+        let normed = ctx.rmsNorm(sourceTensor, descriptor.preLN)
 
-        // To NHWC [B,H,W,C] so that reshape [-1, C] groups channels per position.
-        let normedNHWC = graph.transpose(normed, permutation: [0, 2, 3, 1], name: nil)
+        // One multiplication computes Q, K and V: [N, (numHeads + numKVHeads) * qHeadDim + numKVHeads * vHeadDim].
+        // The attention scale 1/sqrt(qHeadDim) is folded into the Q weights, which commutes with
+        // RoPE since RoPE is a rotation. Scaling Q before Q K^T, rather than the scores after it,
+        // keeps the FP16 scores away from overflow.
+        let scale = Float32(1.0 / Double(qHeadDim).squareRoot())
+        let qkvWeights = ctx.concatenatedWeights(
+            [descriptor.qProj, descriptor.kProj, descriptor.vProj], dataType: dataType, scales: [scale, 1, 1])
+        let qkv = ctx.matmul(normed, qkvWeights)
+        let qWidth = numHeads * qHeadDim
+        let kWidth = numKVHeads * qHeadDim
+        let vWidth = numKVHeads * vHeadDim
+        let split = graph.split(qkv, splitSizes: [qWidth as NSNumber, kWidth as NSNumber, vWidth as NSNumber], axis: 1, name: nil)
+        var q = split[0]
+        var k = split[1]
+        let v = split[2]
 
-        // 2. Q/K/V projections via matmul over channels -> [B*seq, heads*dim]
-        let q = MatMulLayer(graph: graph, descriptor: descriptor.qProj, sourceTensor: normedNHWC).resultTensor
-        let k = MatMulLayer(graph: graph, descriptor: descriptor.kProj, sourceTensor: normedNHWC).resultTensor
-        let v = MatMulLayer(graph: graph, descriptor: descriptor.vProj, sourceTensor: normedNHWC).resultTensor
-
-        // 3. reshape to [B, heads, seq, dim]
-        var qh = TransformerAttentionBlock.toHeads(graph, q, seq: seq, numHeads: numHeads, headDim: qHeadDim)
-        var kh = TransformerAttentionBlock.toHeads(graph, k, seq: seq, numHeads: numKVHeads, headDim: qHeadDim)
-        let vh = TransformerAttentionBlock.toHeads(graph, v, seq: seq, numHeads: numKVHeads, headDim: vHeadDim)
-
-        // 4. RoPE on Q and K
         if descriptor.useRope {
-            let numPairs = qHeadDim / 2
-            // Q heads map to KV heads via kvh = h * numKVHeads / numHeads (matches Eigen).
-            let (qCos, qSin) = TransformerAttentionBlock.makeRopeTables(
-                graph, descriptor: descriptor, nHeads: numHeads, seq: seq, numPairs: numPairs,
-                nnX: nnX, nnY: nnY, qHeadDim: qHeadDim,
+            // Query head h uses the frequencies of KV head h * numKVHeads / numHeads (matches Eigen).
+            // Without GQA that is KV head h, so Q and K share one pair of tables.
+            let nnX = ctx.nnXLen.intValue
+            let qTables = TokenAttentionBlock.makeRopeTables(
+                graph, descriptor: descriptor, numHeads: numHeads, seq: seq, nnX: nnX, dataType: dataType,
                 kvIndexForHead: { h in (h * numKVHeads) / numHeads })
-            let (kCos, kSin) = TransformerAttentionBlock.makeRopeTables(
-                graph, descriptor: descriptor, nHeads: numKVHeads, seq: seq, numPairs: numPairs,
-                nnX: nnX, nnY: nnY, qHeadDim: qHeadDim,
+            let kTables = numKVHeads == numHeads ? qTables : TokenAttentionBlock.makeRopeTables(
+                graph, descriptor: descriptor, numHeads: numKVHeads, seq: seq, nnX: nnX, dataType: dataType,
                 kvIndexForHead: { h in h })
-            qh = TransformerAttentionBlock.applyRope(graph, qh, cosT: qCos, sinT: qSin,
-                                                     numHeads: numHeads, seq: seq, numPairs: numPairs)
-            kh = TransformerAttentionBlock.applyRope(graph, kh, cosT: kCos, sinT: kSin,
-                                                     numHeads: numKVHeads, seq: seq, numPairs: numPairs)
+            q = TokenAttentionBlock.applyRope(ctx, q, tables: qTables, numHeads: numHeads, headDim: qHeadDim)
+            k = TokenAttentionBlock.applyRope(ctx, k, tables: kTables, numHeads: numKVHeads, headDim: qHeadDim)
         }
 
-        // GQA: if numKVHeads < numHeads, repeat KV heads so they align with query heads.
-        var khExp = kh
-        var vhExp = vh
+        // [N, heads * dim] -> [B, heads, seq, dim]
+        func toHeads(_ x: MPSGraphTensor, heads: Int, dim: Int) -> MPSGraphTensor {
+            let reshaped = graph.reshape(x, shape: [-1, seq as NSNumber, heads as NSNumber, dim as NSNumber], name: nil)
+            return graph.transpose(reshaped, permutation: [0, 2, 1, 3], name: nil)
+        }
+        let qh = toHeads(q, heads: numHeads, dim: qHeadDim)
+        var kh = toHeads(k, heads: numKVHeads, dim: qHeadDim)
+        var vh = toHeads(v, heads: numKVHeads, dim: vHeadDim)
         if numKVHeads != numHeads {
             let groupSize = numHeads / numKVHeads
-            khExp = TransformerAttentionBlock.repeatKVHeads(graph, kh, numKVHeads: numKVHeads, groupSize: groupSize)
-            vhExp = TransformerAttentionBlock.repeatKVHeads(graph, vh, numKVHeads: numKVHeads, groupSize: groupSize)
+            kh = TokenAttentionBlock.repeatKVHeads(graph, kh, numKVHeads: numKVHeads, groupSize: groupSize)
+            vh = TokenAttentionBlock.repeatKVHeads(graph, vh, numKVHeads: numKVHeads, groupSize: groupSize)
         }
 
-        // 5. scores = scale * Q @ K^T -> [B, heads, seq, seq]
-        let khT = graph.transpose(khExp, permutation: [0, 1, 3, 2], name: nil)
+        // Dot-product attention, with the scale already in Q. MPSGraph's fused
+        // scaledDotProductAttention op (macOS 15+) measured no faster than this on M1 and M4 Max.
+        let khT = graph.transpose(kh, permutation: [0, 1, 3, 2], name: nil)
         var scores = graph.matrixMultiplication(primary: qh, secondary: khT, name: nil)
-        let scale = graph.constant(1.0 / Double(qHeadDim).squareRoot(), dataType: dataType)
-        scores = graph.multiplication(scores, scale, name: nil)
-
-        // Mask keys: add (maskKey - 1) * BIG so masked key columns get ~ -inf before softmax.
-        // maskTensor [B,1,H,W] -> [B,1,1,seq]; the flat element order is already b, y, x so a
-        // direct reshape suffices.
-        let maskSeq = graph.reshape(maskTensor, shape: [-1, 1, 1, seq as NSNumber], name: nil)
-        let one = graph.constant(1.0, dataType: dataType)
-        // This graph is FP32-only, where 1e9 is safe. If this path ever gains an FP16 mode, this
-        // constant must shrink to an FP16-safe magnitude (e.g. 3e4, as the CoreML MIL builder
-        // uses): 1e9 overflows FP16 to +inf, and (mask - 1) * inf = 0 * inf = NaN at every
-        // valid key, poisoning the softmax. The precondition makes that switch fail loudly here.
-        precondition(dataType == .float32, "attention mask bias magnitude 1e9 is only safe in FP32")
-        let big = graph.constant(1.0e9, dataType: dataType)
-        let keyBias = graph.multiplication(graph.subtraction(maskSeq, one, name: nil), big, name: nil)
-        scores = graph.addition(scores, keyBias, name: nil)
-
-        // 6. softmax over key axis (last)
+        if let keyBias = ctx.keyBias {
+            scores = graph.addition(scores, keyBias, name: nil)
+        }
         let attn = graph.softMax(with: scores, axis: 3, name: nil)
+        let attnOut = graph.matrixMultiplication(primary: attn, secondary: vh, name: nil)  // [B, heads, seq, vHeadDim]
 
-        // 7. out = attn @ V -> [B, heads, seq, vHeadDim]
-        let attnOut = graph.matrixMultiplication(primary: attn, secondary: vhExp, name: nil)
-
-        // 8. back to [B*seq, heads*vHeadDim]
-        let outHeadsLast = graph.transpose(attnOut, permutation: [0, 2, 1, 3], name: nil)  // [B,seq,heads,vHeadDim]
+        // [B, heads, seq, vHeadDim] -> [N, heads * vHeadDim]
+        let outHeadsLast = graph.transpose(attnOut, permutation: [0, 2, 1, 3], name: nil)
         let outFlat = graph.reshape(outHeadsLast, shape: [-1, (numHeads * vHeadDim) as NSNumber], name: nil)
 
-        // 9. output projection -> [B*seq, C]
-        let proj = MatMulLayer(graph: graph, descriptor: descriptor.outProj, sourceTensor: outFlat).resultTensor
-
-        // 10. reshape to NHWC then NCHW
-        let outChannels = descriptor.outProj.outChannels
-        let projNHWC = graph.reshape(proj, shape: [-1, nnYLen, nnXLen, outChannels], name: nil)
-        let projNCHW = graph.transpose(projNHWC, permutation: [0, 3, 1, 2], name: nil)
-
-        // 11. masked residual
-        let masked = graph.multiplication(projNCHW, maskTensor, name: nil)
-        resultTensor = graph.addition(sourceTensor, masked, name: nil)
+        let outWeights = ctx.concatenatedWeights([descriptor.outProj], dataType: dataType)
+        let proj = ctx.matmul(outFlat, outWeights)
+        resultTensor = graph.addition(sourceTensor, ctx.applyMask(proj), name: nil)
     }
 
-    /// Reshape [B*seq, numHeads*headDim] -> [B, numHeads, seq, headDim].
-    static func toHeads(_ graph: MPSGraph, _ x: MPSGraphTensor, seq: Int, numHeads: Int, headDim: Int) -> MPSGraphTensor {
-        let reshaped = graph.reshape(x, shape: [-1, seq as NSNumber, numHeads as NSNumber, headDim as NSNumber], name: nil)
-        return graph.transpose(reshaped, permutation: [0, 2, 1, 3], name: nil)
-    }
-
-    /// Repeat each KV head groupSize times along the head axis: [B,numKVHeads,seq,dim] -> [B,numKVHeads*groupSize,seq,dim].
+    /// Repeat each KV head groupSize times consecutively along the head axis, so that query head h
+    /// uses KV head h / groupSize as in the Eigen reference: [B, numKVHeads, seq, dim] ->
+    /// [B, numKVHeads * groupSize, seq, dim]. Slice and concat avoids a broadcast with a dynamic
+    /// batch dimension, which MPSGraph cannot infer and which hits an NDArray INT_MAX assertion.
     static func repeatKVHeads(_ graph: MPSGraph, _ x: MPSGraphTensor, numKVHeads: Int, groupSize: Int) -> MPSGraphTensor {
-        // Repeat each KV head groupSize times consecutively so query head h uses kv = h / groupSize,
-        // matching the Eigen reference (kvh = h / kvGroupSize). We slice each KV head and concat the
-        // copies along the head axis. Note: MPSGraph.broadcast(_:shape:) does NOT infer -1, so a
-        // reshape+broadcast approach with a dynamic batch dim triggers an NDArray INT_MAX assertion;
-        // slice+concat is shape-safe with no -1 broadcast.
         var heads: [MPSGraphTensor] = []
         heads.reserveCapacity(numKVHeads * groupSize)
         for kv in 0..<numKVHeads {
+            let head = graph.sliceTensor(x, dimension: 1, start: kv, length: 1, name: nil)
             for _ in 0..<groupSize {
-                heads.append(graph.sliceTensor(x, dimension: 1, start: kv, length: 1, name: nil))  // [B,1,seq,dim]
+                heads.append(head)
             }
         }
         return graph.concatTensors(heads, dimension: 1, name: nil)
     }
 
-    /// Apply interleaved-pair RoPE to [B, nHeads, seq, headDim] using cos/sin tables [1,nHeads,seq,numPairs].
-    static func applyRope(_ graph: MPSGraph, _ x: MPSGraphTensor, cosT: MPSGraphTensor, sinT: MPSGraphTensor,
-                          numHeads: Int, seq: Int, numPairs: Int) -> MPSGraphTensor {
-        let pairsShape: [NSNumber] = [-1, numHeads as NSNumber, seq as NSNumber, numPairs as NSNumber, 2]
-        let xPairs = graph.reshape(x, shape: pairsShape, name: nil)
-        let evenShape: [NSNumber] = [-1, numHeads as NSNumber, seq as NSNumber, numPairs as NSNumber]
-        let xEven = graph.reshape(graph.sliceTensor(xPairs, dimension: 4, start: 0, length: 1, name: nil), shape: evenShape, name: nil)
-        let xOdd = graph.reshape(graph.sliceTensor(xPairs, dimension: 4, start: 1, length: 1, name: nil), shape: evenShape, name: nil)
-        let outEven = graph.subtraction(graph.multiplication(xEven, cosT, name: nil), graph.multiplication(xOdd, sinT, name: nil), name: nil)
-        let outOdd = graph.addition(graph.multiplication(xEven, sinT, name: nil), graph.multiplication(xOdd, cosT, name: nil), name: nil)
-        let pairShape5: [NSNumber] = [-1, numHeads as NSNumber, seq as NSNumber, numPairs as NSNumber, 1]
-        let outEvenE = graph.reshape(outEven, shape: pairShape5, name: nil)
-        let outOddE = graph.reshape(outOdd, shape: pairShape5, name: nil)
-        let stacked = graph.concatTensors([outEvenE, outOddE], dimension: 4, name: nil)
-        return graph.reshape(stacked, shape: [-1, numHeads as NSNumber, seq as NSNumber, (numPairs * 2) as NSNumber], name: nil)
+    /// Apply interleaved-pair RoPE to x [N, numHeads * headDim]. Each pair (x0, x1) becomes
+    /// (x0 cos - x1 sin, x1 cos + x0 sin), computed as x * cosTable + swapPairs(x) * signedSinTable.
+    static func applyRope(
+        _ ctx: TokenContext, _ x: MPSGraphTensor, tables: (MPSGraphTensor, MPSGraphTensor),
+        numHeads: Int, headDim: Int
+    ) -> MPSGraphTensor {
+        let graph = ctx.graph
+        let width = numHeads * headDim
+        let seq = ctx.seqLen
+        let (cosTable, sinTable) = tables
+
+        let x3 = graph.reshape(x, shape: [-1, seq as NSNumber, width as NSNumber], name: nil)
+        let pairs = graph.reshape(x, shape: [-1, seq as NSNumber, (width / 2) as NSNumber, 2], name: nil)
+        let swapped = graph.reshape(
+            graph.reverse(pairs, axes: [3], name: nil), shape: [-1, seq as NSNumber, width as NSNumber], name: nil)
+        let rotated = graph.addition(
+            graph.multiplication(x3, cosTable, name: nil),
+            graph.multiplication(swapped, sinTable, name: nil), name: nil)
+        return graph.reshape(rotated, shape: [-1, width as NSNumber], name: nil)
     }
 
-    /// Build RoPE cos/sin constant tensors of shape [1, nHeads, seq, numPairs].
-    static func makeRopeTables(_ graph: MPSGraph, descriptor: SWTransformerAttentionBlockDesc,
-                               nHeads: Int, seq: Int, numPairs: Int, nnX: Int, nnY: Int, qHeadDim: Int,
-                               kvIndexForHead: (Int) -> Int) -> (MPSGraphTensor, MPSGraphTensor) {
+    /// RoPE tables [1, seq, numHeads * headDim]. Both elements of a pair share its cosine, and
+    /// the sine is negated on the first element of each pair.
+    static func makeRopeTables(
+        _ graph: MPSGraph, descriptor: SWTransformerAttentionBlockDesc,
+        numHeads: Int, seq: Int, nnX: Int, dataType: MPSDataType, kvIndexForHead: (Int) -> Int
+    ) -> (MPSGraphTensor, MPSGraphTensor) {
         // desc.cpp validates that learnable-rope models always carry frequencies; without this check
         // a nil pointer would silently fall through to the fixed-theta branch with theta=0 (NaN tables).
         precondition(!descriptor.learnableRope || descriptor.ropeFreqs != nil,
                      "learnableRope requires ropeFreqs")
-        let count = nHeads * seq * numPairs
-        // Managed arrays (freed on return). Unlike the weight constants elsewhere, which point at
-        // C++-owned descriptor memory and so use floatsNoCopy, these tables have no persistent owner;
-        // we copy them into the Data below so MPSGraph owns the bytes (avoids a leak / use-after-free).
-        var cosBuf = [Float32](repeating: 0, count: count)
-        var sinBuf = [Float32](repeating: 0, count: count)
+        let headDim = descriptor.qHeadDim
+        let numPairs = headDim / 2
         let numPairsPerDim = numPairs / 2
-        let dimHalf = qHeadDim / 2
-        for h in 0..<nHeads {
-            let kvh = kvIndexForHead(h)
-            for xy in 0..<seq {
-                let y = xy / nnX
-                let x = xy % nnX
+        let dimHalf = headDim / 2
+        let width = numHeads * headDim
+        var cosBuf = [Float32](repeating: 0, count: seq * width)
+        var sinBuf = [Float32](repeating: 0, count: seq * width)
+        for xy in 0..<seq {
+            let y = xy / nnX
+            let x = xy % nnX
+            for h in 0..<numHeads {
+                let kvh = kvIndexForHead(h)
                 for p in 0..<numPairs {
                     var angle: Float = 0
                     if descriptor.learnableRope, let freqs = descriptor.ropeFreqs {
@@ -1480,64 +1580,82 @@ struct TransformerAttentionBlock {
                             angle = Float(x) * freq
                         }
                     }
-                    let idx = (h * seq + xy) * numPairs + p
+                    let idx = xy * width + h * headDim + 2 * p
                     cosBuf[idx] = cosf(angle)
-                    sinBuf[idx] = sinf(angle)
+                    cosBuf[idx + 1] = cosf(angle)
+                    sinBuf[idx] = -sinf(angle)
+                    sinBuf[idx + 1] = sinf(angle)
                 }
             }
         }
-        let shape: [NSNumber] = [1, nHeads as NSNumber, seq as NSNumber, numPairs as NSNumber]
-        let cosData = cosBuf.withUnsafeBufferPointer { Data(buffer: $0) }
-        let sinData = sinBuf.withUnsafeBufferPointer { Data(buffer: $0) }
-        // Data-backed constants hold Float32 bytes; keep dataType .float32 (see TransformerRMSNormLayer).
-        let cosTensor = graph.constant(cosData, shape: shape, dataType: .float32)
-        let sinTensor = graph.constant(sinData, shape: shape, dataType: .float32)
-        return (cosTensor, sinTensor)
+        let shape: [NSNumber] = [1, seq as NSNumber, width as NSNumber]
+        return (graph.floatConstant(cosBuf, shape: shape, dataType: dataType),
+                graph.floatConstant(sinBuf, shape: shape, dataType: dataType))
     }
 }
 
-/// A transformer feed-forward block (pre-norm, SwiGLU): RMSNorm -> SiLU(linear1)*gate -> linear2 -> masked residual.
-struct TransformerFFNBlock {
+/// Transformer feed-forward block (pre-norm, SwiGLU) in the token-major layout:
+/// RMSNorm -> SiLU(linear1) * gate -> linear2 -> masked residual.
+struct TokenFFNBlock {
     let resultTensor: MPSGraphTensor
 
-    init(
-        graph: MPSGraph,
-        sourceTensor: MPSGraphTensor,
-        maskTensor: MPSGraphTensor,
-        descriptor: SWTransformerFFNBlockDesc,
-        nnXLen: NSNumber,
-        nnYLen: NSNumber
-    ) {
-        let numChannels = descriptor.numChannels
-
+    init(_ ctx: TokenContext, sourceTensor: MPSGraphTensor, descriptor: SWTransformerFFNBlockDesc) {
         // The C++ conversion layer throws for non-SwiGLU FFN models; this block only implements
         // the SwiGLU path, so fail loudly if that guard is ever bypassed.
         precondition(descriptor.useSwiGLU, "non-SwiGLU transformer FFN is not supported")
+        let graph = ctx.graph
+        let dataType = sourceTensor.dataType
+        let ffnChannels = descriptor.ffnChannels
 
-        // 1. RMSNorm
-        let normed = TransformerRMSNormLayer(
-            graph: graph,
-            sourceTensor: sourceTensor,
-            maskTensor: maskTensor,
-            descriptor: descriptor.preLN).resultTensor
-        let normedNHWC = graph.transpose(normed, permutation: [0, 2, 3, 1], name: nil)
+        let normed = ctx.rmsNorm(sourceTensor, descriptor.preLN)
+        // One multiplication computes linear1 and the gate: [N, 2 * ffnChannels].
+        let weights1 = ctx.concatenatedWeights([descriptor.linear1, descriptor.linearGate], dataType: dataType)
+        let both = graph.split(ctx.matmul(normed, weights1), splitSizes: [ffnChannels as NSNumber, ffnChannels as NSNumber], axis: 1, name: nil)
+        let hidden = graph.multiplication(graph.silu(tensor: both[0]), both[1], name: nil)
+        let weights2 = ctx.concatenatedWeights([descriptor.linear2], dataType: dataType)
+        let out = ctx.matmul(hidden, weights2)
+        resultTensor = graph.addition(sourceTensor, ctx.applyMask(out), name: nil)
+    }
+}
 
-        // 2. linear1 + gate, both [B*seq, ffnChannels]
-        let a = MatMulLayer(graph: graph, descriptor: descriptor.linear1, sourceTensor: normedNHWC).resultTensor
-        let gate = MatMulLayer(graph: graph, descriptor: descriptor.linearGate, sourceTensor: normedNHWC).resultTensor
+/// Nested bottleneck residual block in the token-major layout, for blocks whose outer
+/// convolutions are 1x1 and whose inner blocks all have token-major implementations.
+struct TokenNestedBottleneckBlock {
+    let resultTensor: MPSGraphTensor
 
-        // 3. SwiGLU: SiLU(a) * gate, SiLU(a) = a * sigmoid(a)
-        let siluA = graph.multiplication(a, graph.sigmoid(with: a, name: nil), name: nil)
-        let h = graph.multiplication(siluA, gate, name: nil)
+    init(_ ctx: TokenContext, sourceTensor: MPSGraphTensor, descriptor: SWNestedBottleneckResidualBlockDesc) {
+        let graph = ctx.graph
+        let dataType = sourceTensor.dataType
+        let preActivated = ActivationLayer(
+            graph: graph, sourceTensor: ctx.batchNorm(sourceTensor, descriptor.preBN),
+            activationKind: descriptor.preActivation).resultTensor
+        var x = ctx.matmul(preActivated, ctx.conv1x1Weights(descriptor.preConv, dataType: dataType))
+        x = TokenBlocks.apply(ctx, x, descriptor.blockDescriptors)
+        let postActivated = ActivationLayer(
+            graph: graph, sourceTensor: ctx.batchNorm(x, descriptor.postBN),
+            activationKind: descriptor.postActivation).resultTensor
+        let out = ctx.matmul(postActivated, ctx.conv1x1Weights(descriptor.postConv, dataType: dataType))
+        resultTensor = graph.addition(sourceTensor, out, name: nil)
+    }
+}
 
-        // 4. linear2 -> [B*seq, numChannels]
-        let out = MatMulLayer(graph: graph, descriptor: descriptor.linear2, sourceTensor: h).resultTensor
-
-        // 5. reshape to NHWC then NCHW, masked residual
-        let outNHWC = graph.reshape(out, shape: [-1, nnYLen, nnXLen, numChannels as NSNumber], name: nil)
-        let outNCHW = graph.transpose(outNHWC, permutation: [0, 3, 1, 2], name: nil)
-        let masked = graph.multiplication(outNCHW, maskTensor, name: nil)
-        resultTensor = graph.addition(sourceTensor, masked, name: nil)
+struct TokenBlocks {
+    /// Apply blocks that all satisfy TokenLayout.supports to token-major x.
+    static func apply(_ ctx: TokenContext, _ x: MPSGraphTensor, _ blocks: [BlockDescriptor]) -> MPSGraphTensor {
+        var x = x
+        for block in blocks {
+            switch block {
+            case let attn as SWTransformerAttentionBlockDesc:
+                x = TokenAttentionBlock(ctx, sourceTensor: x, descriptor: attn).resultTensor
+            case let ffn as SWTransformerFFNBlockDesc:
+                x = TokenFFNBlock(ctx, sourceTensor: x, descriptor: ffn).resultTensor
+            case let nested as SWNestedBottleneckResidualBlockDesc:
+                x = TokenNestedBottleneckBlock(ctx, sourceTensor: x, descriptor: nested).resultTensor
+            default:
+                fatalError("Block has no token-major implementation: \(type(of: block))")
+            }
+        }
+        return x
     }
 }
 
@@ -1724,102 +1842,6 @@ class GlobalPoolingResidualBlock {
 struct BlockStack {
     let resultTensor: MPSGraphTensor
 
-    static func processBlockDescriptors(
-        _ graph: MPSGraph,
-        _ sourceTensor: MPSGraphTensor,
-        _ maskTensor: MPSGraphTensor,
-        _ maskSumTensor: MPSGraphTensor,
-        _ maskSumSqrtS14M01Tensor: MPSGraphTensor,
-        _ blockDescriptors: [BlockDescriptor],
-        _ index: Int,
-        _ nnXLen: NSNumber,
-        _ nnYLen: NSNumber,
-        _ optimizeIdentityMask: Bool
-    ) -> MPSGraphTensor {
-        guard index < blockDescriptors.count else {
-            return sourceTensor
-        }
-
-        let blockDescriptor = blockDescriptors[index]
-        let blockInput: MPSGraphTensor
-
-        switch blockDescriptor {
-        case let globalPoolingDescriptor as SWGlobalPoolingResidualBlockDesc:
-            let globalPooling = GlobalPoolingResidualBlock(
-                graph: graph,
-                sourceTensor: sourceTensor,
-                maskTensor: maskTensor,
-                maskSumTensor: maskSumTensor,
-                maskSumSqrtS14M01Tensor: maskSumSqrtS14M01Tensor,
-                descriptor: globalPoolingDescriptor,
-                nnXLen: nnXLen,
-                nnYLen: nnYLen,
-                optimizeIdentityMask: optimizeIdentityMask)
-
-            blockInput = globalPooling.resultTensor
-        case let nestedBottleneckDescriptor as SWNestedBottleneckResidualBlockDesc:
-            let nestedBottleneck = NestedBottleneckResidualBlock(
-                graph: graph,
-                sourceTensor: sourceTensor,
-                maskTensor: maskTensor,
-                maskSumTensor: maskSumTensor,
-                maskSumSqrtS14M01Tensor: maskSumSqrtS14M01Tensor,
-                descriptor: nestedBottleneckDescriptor,
-                nnXLen: nnXLen,
-                nnYLen: nnYLen,
-                optimizeIdentityMask: optimizeIdentityMask)
-
-            blockInput = nestedBottleneck.resultTensor
-        case let residualBlockDescriptor as SWResidualBlockDesc:
-            let ordinary = ResidualBlock(
-                graph: graph,
-                sourceTensor: sourceTensor,
-                maskTensor: maskTensor,
-                descriptor: residualBlockDescriptor,
-                nnXLen: nnXLen,
-                nnYLen: nnYLen,
-                optimizeIdentityMask: optimizeIdentityMask)
-
-            blockInput = ordinary.resultTensor
-        case let attnDescriptor as SWTransformerAttentionBlockDesc:
-            let attn = TransformerAttentionBlock(
-                graph: graph,
-                sourceTensor: sourceTensor,
-                maskTensor: maskTensor,
-                descriptor: attnDescriptor,
-                nnXLen: nnXLen,
-                nnYLen: nnYLen)
-
-            blockInput = attn.resultTensor
-        case let ffnDescriptor as SWTransformerFFNBlockDesc:
-            let ffn = TransformerFFNBlock(
-                graph: graph,
-                sourceTensor: sourceTensor,
-                maskTensor: maskTensor,
-                descriptor: ffnDescriptor,
-                nnXLen: nnXLen,
-                nnYLen: nnYLen)
-
-            blockInput = ffn.resultTensor
-        default:
-            // Every BlockDescriptor subclass the C++ conversion layer can enqueue has a case above;
-            // silently passing the input through would skip a block and corrupt outputs.
-            fatalError("Unhandled block descriptor type: \(type(of: blockDescriptor))")
-        }
-
-        return processBlockDescriptors(
-            graph,
-            blockInput,
-            maskTensor,
-            maskSumTensor,
-            maskSumSqrtS14M01Tensor,
-            blockDescriptors,
-            index + 1,
-            nnXLen,
-            nnYLen,
-            optimizeIdentityMask)
-    }
-
     init(
         graph: MPSGraph,
         sourceTensor: MPSGraphTensor,
@@ -1831,17 +1853,69 @@ struct BlockStack {
         nnYLen: NSNumber,
         optimizeIdentityMask: Bool = false
     ) {
-        resultTensor = BlockStack.processBlockDescriptors(
-            graph,
-            sourceTensor,
-            maskTensor,
-            maskSumTensor,
-            maskSumSqrtS14M01Tensor,
-            blockDescriptors,
-            0,
-            nnXLen,
-            nnYLen,
-            optimizeIdentityMask)
+        var x = sourceTensor
+        var tokenContext: TokenContext? = nil
+        var i = 0
+        while i < blockDescriptors.count {
+            // A run of consecutive blocks with token-major implementations converts layouts only at its ends.
+            var runEnd = i
+            while runEnd < blockDescriptors.count && TokenLayout.supports(blockDescriptors[runEnd]) {
+                runEnd += 1
+            }
+            if runEnd > i {
+                if tokenContext == nil {
+                    tokenContext = TokenContext(
+                        graph: graph, maskTensor: maskTensor, nnXLen: nnXLen, nnYLen: nnYLen,
+                        optimizeIdentityMask: optimizeIdentityMask)
+                }
+                let tokens = TokenLayout.fromNCHW(graph, x)
+                let out = TokenBlocks.apply(tokenContext!, tokens, Array(blockDescriptors[i..<runEnd]))
+                x = TokenLayout.toNCHW(graph, out, nnXLen: nnXLen, nnYLen: nnYLen)
+                i = runEnd
+                continue
+            }
+
+            switch blockDescriptors[i] {
+            case let globalPoolingDescriptor as SWGlobalPoolingResidualBlockDesc:
+                x = GlobalPoolingResidualBlock(
+                    graph: graph,
+                    sourceTensor: x,
+                    maskTensor: maskTensor,
+                    maskSumTensor: maskSumTensor,
+                    maskSumSqrtS14M01Tensor: maskSumSqrtS14M01Tensor,
+                    descriptor: globalPoolingDescriptor,
+                    nnXLen: nnXLen,
+                    nnYLen: nnYLen,
+                    optimizeIdentityMask: optimizeIdentityMask).resultTensor
+            case let nestedBottleneckDescriptor as SWNestedBottleneckResidualBlockDesc:
+                x = NestedBottleneckResidualBlock(
+                    graph: graph,
+                    sourceTensor: x,
+                    maskTensor: maskTensor,
+                    maskSumTensor: maskSumTensor,
+                    maskSumSqrtS14M01Tensor: maskSumSqrtS14M01Tensor,
+                    descriptor: nestedBottleneckDescriptor,
+                    nnXLen: nnXLen,
+                    nnYLen: nnYLen,
+                    optimizeIdentityMask: optimizeIdentityMask).resultTensor
+            case let residualBlockDescriptor as SWResidualBlockDesc:
+                x = ResidualBlock(
+                    graph: graph,
+                    sourceTensor: x,
+                    maskTensor: maskTensor,
+                    descriptor: residualBlockDescriptor,
+                    nnXLen: nnXLen,
+                    nnYLen: nnYLen,
+                    optimizeIdentityMask: optimizeIdentityMask).resultTensor
+            default:
+                // Every BlockDescriptor subclass the C++ conversion layer can enqueue is handled
+                // above or by TokenLayout.supports. Silently passing the input through would skip
+                // a block and corrupt outputs.
+                fatalError("Unhandled block descriptor type: \(type(of: blockDescriptors[i]))")
+            }
+            i += 1
+        }
+        resultTensor = x
     }
 }
 
@@ -2724,236 +2798,6 @@ public func createSWModelDesc(
         trunk: trunk,
         policyHead: policyHead,
         valueHead: valueHead)
-}
-
-// MARK: - MPSGraph Model (for GPU inference)
-
-/// A structure representing a neural network model for processing Go game states using MPSGraph.
-struct MPSGraphModel {
-    let device: MTLDevice
-    let commandQueue: MTLCommandQueue
-    let graph: MPSGraph
-    let nnXLen: NSNumber
-    let nnYLen: NSNumber
-    let version: Int
-    let numValueChannels: NSNumber
-    let numScoreValueChannels: NSNumber
-    let numOwnershipChannels: NSNumber
-    let input: InputLayer
-    let inputGlobal: InputGlobalLayer
-    let inputMeta: InputMetaLayer
-    let mask: MaskLayer
-    let trunk: Trunk
-    let policyHead: PolicyHead
-    let valueHead: ValueHead
-    let targetTensors: [MPSGraphTensor]
-
-    init(
-        device: MTLDevice,
-        graph: MPSGraph,
-        descriptor: SWModelDesc,
-        nnXLen: NSNumber,
-        nnYLen: NSNumber
-    ) {
-        self.device = device
-        self.commandQueue = device.makeCommandQueue()!
-        self.graph = graph
-        self.nnXLen = nnXLen
-        self.nnYLen = nnYLen
-        self.version = descriptor.version
-        self.numValueChannels = descriptor.numValueChannels
-        self.numScoreValueChannels = descriptor.numScoreValueChannels
-        self.numOwnershipChannels = descriptor.numOwnershipChannels
-
-        input = InputLayer(
-            graph: graph,
-            nnXLen: nnXLen,
-            nnYLen: nnYLen,
-            numChannels: descriptor.numInputChannels)
-
-        inputGlobal = InputGlobalLayer(
-            graph: graph,
-            numGlobalFeatures: descriptor.numInputGlobalChannels)
-
-        inputMeta = InputMetaLayer(
-            graph: graph,
-            numMetaFeatures: descriptor.numInputMetaChannels)
-
-        mask = MaskLayer(
-            graph: graph,
-            nnXLen: nnXLen,
-            nnYLen: nnYLen)
-
-        let maskSum = MaskSumLayer(
-            graph: graph,
-            maskTensor: mask.tensor)
-
-        let maskSumSqrtS14M01 = MaskSumSqrtS14M01Layer(
-            graph: graph,
-            maskSum: maskSum)
-
-        let maskSumSqrtS14M01SquareS01 = MaskSumSqrtS14M01SquareS01Layer(
-            graph: graph,
-            maskSumSqrtS14M01: maskSumSqrtS14M01)
-
-        trunk = Trunk(
-            graph: graph,
-            descriptor: descriptor.trunk,
-            inputTensor: input.tensor,
-            inputGlobalTensor: inputGlobal.tensor,
-            inputMetaTensor: inputMeta.tensor,
-            maskTensor: mask.tensor,
-            maskSumTensor: maskSum.tensor,
-            maskSumSqrtS14M01Tensor: maskSumSqrtS14M01.tensor,
-            nnXLen: nnXLen,
-            nnYLen: nnYLen)
-
-        policyHead = PolicyHead(
-            graph: graph,
-            descriptor: descriptor.policyHead,
-            sourceTensor: trunk.resultTensor,
-            maskTensor: mask.tensor,
-            maskSumTensor: maskSum.tensor,
-            maskSumSqrtS14M01Tensor: maskSumSqrtS14M01.tensor,
-            nnXLen: nnXLen,
-            nnYLen: nnYLen)
-
-        valueHead = ValueHead(
-            graph: graph,
-            descriptor: descriptor.valueHead,
-            sourceTensor: trunk.resultTensor,
-            maskTensor: mask.tensor,
-            maskSumTensor: maskSum.tensor,
-            maskSumSqrtS14M01Tensor: maskSumSqrtS14M01.tensor,
-            maskSumSqrtS14M01SquareS01Tensor: maskSumSqrtS14M01SquareS01.tensor,
-            nnXLen: nnXLen,
-            nnYLen: nnYLen)
-
-        targetTensors = [
-            policyHead.policyTensor,
-            policyHead.policyPassTensor,
-            valueHead.valueTensor,
-            valueHead.scoreValueTensor,
-            valueHead.ownershipTensor,
-        ]
-    }
-
-    /// Applies the model to the given input data
-    public func apply(
-        input inputPointer: UnsafeMutablePointer<Float32>,
-        inputGlobal inputGlobalPointer: UnsafeMutablePointer<Float32>,
-        inputMeta inputMetaPointer: UnsafeMutablePointer<Float32>,
-        policy: UnsafeMutablePointer<Float32>,
-        policyPass: UnsafeMutablePointer<Float32>,
-        value: UnsafeMutablePointer<Float32>,
-        scoreValue: UnsafeMutablePointer<Float32>,
-        ownership: UnsafeMutablePointer<Float32>,
-        batchSize: Int
-    ) {
-        let channelAxis = InputShape.getChannelAxis()
-        let numInputChannels = input.shape[channelAxis]
-
-        let inputShape = InputShape.create(
-            batchSize: batchSize as NSNumber,
-            numChannels: numInputChannels,
-            nnYLen: nnYLen,
-            nnXLen: nnXLen)
-
-        let inputDescriptor = MPSNDArrayDescriptor(
-            dataType: input.tensor.dataType,
-            shape: inputShape)
-
-        let inputArray = MPSNDArray(
-            device: device,
-            descriptor: inputDescriptor)
-
-        inputArray.writeBytes(inputPointer)
-
-        let numInputGlobalChannels = inputGlobal.shape[channelAxis]
-
-        let inputGlobalShape = InputShape.create(
-            batchSize: batchSize as NSNumber,
-            numChannels: numInputGlobalChannels,
-            nnYLen: 1,
-            nnXLen: 1)
-
-        let inputGlobalDescriptor = MPSNDArrayDescriptor(
-            dataType: inputGlobal.tensor.dataType,
-            shape: inputGlobalShape)
-
-        let inputGlobalArray = MPSNDArray(
-            device: device,
-            descriptor: inputGlobalDescriptor)
-
-        inputGlobalArray.writeBytes(inputGlobalPointer)
-
-        let numInputMetaChannels = inputMeta.shape[channelAxis]
-
-        let inputMetaShape = InputShape.create(
-            batchSize: batchSize as NSNumber,
-            numChannels: numInputMetaChannels,
-            nnYLen: 1,
-            nnXLen: 1)
-
-        let inputMetaDescriptor = MPSNDArrayDescriptor(
-            dataType: inputMeta.tensor.dataType,
-            shape: inputMetaShape)
-
-        let inputMetaArray = MPSNDArray(
-            device: device,
-            descriptor: inputMetaDescriptor)
-
-        inputMetaArray.writeBytes(inputMetaPointer)
-
-        let maskShape = InputShape.create(
-            batchSize: batchSize as NSNumber,
-            numChannels: 1,
-            nnYLen: nnYLen,
-            nnXLen: nnXLen)
-
-        let maskDescriptor = MPSNDArrayDescriptor(
-            dataType: mask.tensor.dataType,
-            shape: maskShape)
-
-        let maskArray = MPSNDArray(
-            device: device,
-            descriptor: maskDescriptor)
-
-        var maskStrideArray = [
-            MemoryLayout<Float32>.size,
-            nnXLen.intValue * MemoryLayout<Float32>.size,
-            nnYLen.intValue * nnXLen.intValue * MemoryLayout<Float32>.size,
-            numInputChannels.intValue * nnYLen.intValue * nnXLen.intValue
-                * MemoryLayout<Float32>.size,
-        ]
-
-        maskArray.writeBytes(inputPointer, strideBytes: &maskStrideArray)
-
-        let feeds = [
-            input.tensor: MPSGraphTensorData(inputArray),
-            inputGlobal.tensor: MPSGraphTensorData(inputGlobalArray),
-            inputMeta.tensor: MPSGraphTensorData(inputMetaArray),
-            mask.tensor: MPSGraphTensorData(maskArray),
-        ]
-
-        let fetch = graph.run(
-            with: commandQueue,
-            feeds: feeds,
-            targetTensors: targetTensors,
-            targetOperations: nil)
-
-        assert(fetch[policyHead.policyTensor] != nil)
-        assert(fetch[policyHead.policyPassTensor] != nil)
-        assert(fetch[valueHead.valueTensor] != nil)
-        assert(fetch[valueHead.scoreValueTensor] != nil)
-        assert(fetch[valueHead.ownershipTensor] != nil)
-
-        fetch[policyHead.policyTensor]?.mpsndarray().readBytes(policy)
-        fetch[policyHead.policyPassTensor]?.mpsndarray().readBytes(policyPass)
-        fetch[valueHead.valueTensor]?.mpsndarray().readBytes(value)
-        fetch[valueHead.scoreValueTensor]?.mpsndarray().readBytes(scoreValue)
-        fetch[valueHead.ownershipTensor]?.mpsndarray().readBytes(ownership)
-    }
 }
 
 // MARK: - Test Infrastructure

@@ -83,10 +83,28 @@ namespace Setup {
     MaxBatchSizeRequest maxBatchSizeRequest,
     bool defaultRequireExactNNLen,
     bool disableFP16,
-    setup_for_t setupFor
+    setup_for_t setupFor,
+    // See NNEvaluator::setWarmupForTiming.
+    bool warmupForTiming = false
   );
 
-  std::vector<NNEvaluator*> initializeNNEvaluators(
+  //Throws if the neural net's buffer cannot fit the largest board size the run uses (from bSizes, start positions,
+  //and hint positions), which can happen if maxBoardSizeForNNBuffer is set too small.
+  void checkNNBufferFitsBoardSize(const NNEvaluator* nnEval, int maxBoardXSizeUsed, int maxBoardYSizeUsed);
+
+  struct LoadedNNEvaluators {
+    //One evaluator per distinct model file, in order of first use. The caller must delete each of these once.
+    std::vector<NNEvaluator*> distinct;
+    //For each config index, its evaluator from distinct, or NULL if that index has an empty model file.
+    std::vector<NNEvaluator*> byIdx;
+  };
+
+  //Loads neural nets for a list of config indices, such as the bots of a match. An index with an empty model file is
+  //unused. Indices with the same model file share one evaluator, so that the model is loaded once and its evaluations
+  //are batched together.
+  //Per-model config keys such as cudaGpuToUseModel<i>Thread<j> or maxBoardSizeForNNBuffer<i> refer to config index i.
+  //Such a key must be set for all used indices or none, with the same value for indices that share a model file.
+  LoadedNNEvaluators initializeNNEvaluators(
     const std::vector<std::string>& nnModelNames,
     const std::vector<std::string>& nnModelFiles,
     const std::vector<std::string>& expectedSha256s,
@@ -99,7 +117,9 @@ namespace Setup {
     MaxBatchSizeRequest maxBatchSizeRequest,
     bool defaultRequireExactNNLen,
     bool disableFP16,
-    setup_for_t setupFor
+    setup_for_t setupFor,
+    // See NNEvaluator::setWarmupForTiming.
+    bool warmupForTiming = false
   );
 
   constexpr int MAX_BOT_PARAMS_FROM_CFG = 4096;

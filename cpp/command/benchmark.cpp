@@ -19,7 +19,7 @@
 
 using namespace std;
 
-static NNEvaluator* createNNEval(int maxNumThreads, Setup::MaxBatchSizeRequest maxBatchSizeRequest, const CompactSgf& sgf, const string& modelFile, Logger& logger, ConfigParser& cfg, const SearchParams& params);
+static NNEvaluator* createNNEval(int maxNumThreads, Setup::MaxBatchSizeRequest maxBatchSizeRequest, const CompactSgf& sgf, const string& modelFile, Logger& logger, ConfigParser& cfg, const SearchParams& params, bool warmupForTiming);
 
 static void respawnEigenServerThreadsForNumThreads(NNEvaluator* nnEval, Logger& logger, const SearchParams& params, const CompactSgf& sgf, NeuralNet::BatchPolicy backendPolicy, int numThreads);
 
@@ -79,9 +79,9 @@ static ExtraGpuTuneResult doExtraGpuTuning(
 );
 static void printExtraGpuTuningAdvice(ConfigParser& cfg, const ExtraGpuTuneResult& extra);
 
-// -half-batch-size means half the search threads, rounding up. On fixed-shape backends this
-// shares computeFixedShapeMaxBatchSize's floor of 2, so the flag cannot request the batch size 1
-// that the floor exists to avoid.
+// -half-batch-size means half the search threads, rounding up. On fixed-shape backends this goes
+// through computeFixedShapeMaxBatchSize, so it gets the same floor, which on ONNX keeps the flag
+// from requesting batch size 1.
 static int computeHalfBatchSize(NeuralNet::BatchPolicy backendPolicy, int numThreads) {
   if(backendPolicy == NeuralNet::BatchPolicy::FixedShape)
     return Setup::computeFixedShapeMaxBatchSize(numThreads, 1);
@@ -110,6 +110,23 @@ static int computeDesiredBatchSize(
   return nnEval->getMaxBatchSize();
 }
 
+// On Metal, unless metalPadBatch is set, whether the config sets nnMaxBatchSize also decides whether
+// GPU batches are padded, so following the nnMaxBatchSize advice could change that as well.
+static void printMetalPadBatchNote(ConfigParser& cfg, NeuralNet::BatchPolicy backendPolicy) {
+#ifdef USE_METAL_BACKEND
+  if(cfg.contains("metalPadBatch"))
+    return;
+  const bool padded = backendPolicy == NeuralNet::BatchPolicy::FixedShape;
+  cout << "NOTE: On Metal, adding or removing nnMaxBatchSize in your config also turns GPU batch padding on or off. "
+       << "This benchmark ran with padding " << (padded ? "on" : "off")
+       << ", so if you change nnMaxBatchSize, also set metalPadBatch = " << (padded ? "true" : "false")
+       << " to keep it that way." << endl;
+#else
+  (void)cfg;
+  (void)backendPolicy;
+#endif
+}
+
 // Printed at the end of the benchmark: how to make normal runs use the batch sizing that was
 // actually measured.
 static void printBatchSizeAdvice(
@@ -133,7 +150,7 @@ static void printBatchSizeAdvice(
   }
 
   // -half-batch-size coincides with the fixed-shape default when there is one device (the floor
-  // of 2 is shared), so treat it as the default rather than as an override.
+  // is shared), so treat it as the default rather than as an override.
   const bool matchesBackendDefault =
     usesBackendDefaultSizing(scheme) ||
     (scheme == BatchSizeScheme::HALF_THREADS && backendPolicy == NeuralNet::BatchPolicy::FixedShape &&
@@ -150,6 +167,7 @@ static void printBatchSizeAdvice(
       cout << "(Your config currently sets nnMaxBatchSize = " << configBatchSizeStr << ".)" << endl;
     else
       cout << "(Your config does not currently set nnMaxBatchSize.)" << endl;
+    printMetalPadBatchNote(cfg, backendPolicy);
   }
   else if(configHasBatchSize) {
     cout << "WARNING: Your config hardcodes nnMaxBatchSize = " << configBatchSizeStr
@@ -159,6 +177,7 @@ static void printBatchSizeAdvice(
            << Setup::computeFixedShapeMaxBatchSize(exampleNumThreads, nnEval->getNumGpus()) << " if you use " << exampleNumThreads << " threads)." << endl;
     else
       cout << "To make normal runs match what was measured, delete nnMaxBatchSize from your config (recommended), or set it to at least the numSearchThreads you choose." << endl;
+    printMetalPadBatchNote(cfg, backendPolicy);
   }
 }
 
@@ -187,6 +206,10 @@ int MainCmds::benchmark(const vector<string>& args) {
   bool useHalfBatchSize;
   bool noServerThreadTest;
   bool noHalfBatchSizeTest;
+  //A backend may do one-time work the first few times it sees a batch size. For example, the CUDA
+  //backend builds a CUDA graph for each batch size. Having that work done at startup keeps it out of
+  //the timings.
+  bool warmupForTiming;
   double secondsPerGameMove;
   try {
     KataGoCommandLine cmd("Benchmark with gtp config to test speed with different numbers of threads.");
@@ -209,6 +232,7 @@ int MainCmds::benchmark(const vector<string>& args) {
     TCLAP::SwitchArg halfBatchSizeArg("","half-batch-size","Set max batch size to half of the number of threads");
     TCLAP::SwitchArg noServerThreadTestArg("","no-server-thread-test","Skip the extra test of 2 NN server threads per GPU at the recommended number of threads");
     TCLAP::SwitchArg noHalfBatchSizeTestArg("","no-half-batch-size-test","Skip the extra test of half batch size at the recommended number of threads");
+    TCLAP::SwitchArg noTimingWarmupArg("","no-timing-warmup","Skip the extra neural net warmup at startup that makes the timings more accurate on some backends");
     TCLAP::ValueArg<double> secondsPerGameMoveArg(
       "i","time",
       "Typical amount of time per move spent while playing, in seconds (default " +
@@ -230,6 +254,7 @@ int MainCmds::benchmark(const vector<string>& args) {
     cmd.add(halfBatchSizeArg);
     cmd.add(noServerThreadTestArg);
     cmd.add(noHalfBatchSizeTestArg);
+    cmd.add(noTimingWarmupArg);
     cmd.add(secondsPerGameMoveArg);
     cmd.parseArgs(args);
 
@@ -244,6 +269,7 @@ int MainCmds::benchmark(const vector<string>& args) {
     useHalfBatchSize = halfBatchSizeArg.getValue();
     noServerThreadTest = noServerThreadTestArg.getValue();
     noHalfBatchSizeTest = noHalfBatchSizeTestArg.getValue();
+    warmupForTiming = !noTimingWarmupArg.getValue();
     secondsPerGameMove = secondsPerGameMoveArg.getValue();
 
     if(boardSize != -1 && sgfFile != "")
@@ -258,7 +284,7 @@ int MainCmds::benchmark(const vector<string>& args) {
       throw StringError("Number of seconds per game move to assume: invalid value " + Global::doubleToString(secondsPerGameMove));
     if(desiredThreadsStr != "" && autoTuneThreads)
       throw StringError("Cannot both automatically tune threads and specify fixed exact numbers of threads to test");
-    if(fixedBatchSize != -1 && (fixedBatchSize <= 0 || fixedBatchSize > 65536))
+    if(fixedBatchSize != -1 && (fixedBatchSize <= 0 || fixedBatchSize > 65535))
       throw StringError("Invalid value for fixed batch size");
     if(fixedBatchSize != -1 && useHalfBatchSize)
       throw StringError("Cannot specify both fixed batch size and use half batch size");
@@ -336,11 +362,15 @@ int MainCmds::benchmark(const vector<string>& args) {
   else if(batchSizeScheme == BatchSizeScheme::HALF_THREADS)
     cout << "Batch sizing: testing with max batch size = half the number of search threads, rounded up." << endl;
 
+  int maxNumThreadsForCurrentNNEval = -1;
   NNEvaluator* nnEval = NULL;
   auto reallocateNNEvalWithEnoughBatchSize = [&](int maxNumThreads) {
     // On a fixed-shape backend prepareNNEvalForNumThreads rebuilds per tested thread count anyway,
     // so growing the allocation up front would only build an evaluator that is thrown away.
     if(backendPolicy == NeuralNet::BatchPolicy::FixedShape && nnEval != NULL)
+      return;
+    // An evaluator built for more threads already serves fewer, as within each round of the thread search.
+    if(nnEval != NULL && maxNumThreads <= maxNumThreadsForCurrentNNEval)
       return;
     if(nnEval != NULL)
       delete nnEval;
@@ -348,7 +378,8 @@ int MainCmds::benchmark(const vector<string>& args) {
       batchSizeScheme == BatchSizeScheme::EXACT ? Setup::MaxBatchSizeRequest::explicitSize(fixedBatchSize) :
       batchSizeScheme == BatchSizeScheme::HALF_THREADS ? Setup::MaxBatchSizeRequest::explicitSize(computeHalfBatchSize(backendPolicy, maxNumThreads)) :
       Setup::MaxBatchSizeRequest::fromConcurrency();
-    nnEval = createNNEval(maxNumThreads, request, *sgf, modelFile, logger, cfg, params);
+    nnEval = createNNEval(maxNumThreads, request, *sgf, modelFile, logger, cfg, params, warmupForTiming);
+    maxNumThreadsForCurrentNNEval = maxNumThreads;
   };
   auto getDesiredBatchSize = [&](int currentNumThreads) {
     testAssert(nnEval != NULL);
@@ -372,7 +403,8 @@ int MainCmds::benchmark(const vector<string>& args) {
         Setup::MaxBatchSizeRequest::explicitSize(desiredBatchSize);
       delete nnEval;
       nnEval = NULL;
-      nnEval = createNNEval(numThreads, request, *sgf, modelFile, logger, cfg, params);
+      nnEval = createNNEval(numThreads, request, *sgf, modelFile, logger, cfg, params, warmupForTiming);
+      maxNumThreadsForCurrentNNEval = numThreads;
     }
     respawnEigenServerThreadsForNumThreads(nnEval,logger,params,*sgf,backendPolicy,numThreads);
     nnEval->setMaxRowsToSendPerBatch(desiredBatchSize);
@@ -503,7 +535,7 @@ static void warmStartNNEval(const CompactSgf& sgf, Logger& logger, const SearchP
   delete bot;
 }
 
-static NNEvaluator* createNNEval(int maxNumThreads, Setup::MaxBatchSizeRequest maxBatchSizeRequest, const CompactSgf& sgf, const string& modelFile, Logger& logger, ConfigParser& cfg, const SearchParams& params) {
+static NNEvaluator* createNNEval(int maxNumThreads, Setup::MaxBatchSizeRequest maxBatchSizeRequest, const CompactSgf& sgf, const string& modelFile, Logger& logger, ConfigParser& cfg, const SearchParams& params, bool warmupForTiming) {
   int expectedConcurrentEvals = maxNumThreads;
 
   Rand seedRand;
@@ -520,7 +552,8 @@ static NNEvaluator* createNNEval(int maxNumThreads, Setup::MaxBatchSizeRequest m
   NNEvaluator* nnEval = Setup::initializeNNEvaluator(
     modelFile,modelFile,expectedSha256,cfg,logger,seedRand,expectedConcurrentEvals,
     sgf.xSize,sgf.ySize,maxBatchSizeRequest,defaultRequireExactNNLen,disableFP16,
-    Setup::SETUP_FOR_BENCHMARK
+    Setup::SETUP_FOR_BENCHMARK,
+    warmupForTiming
   );
 
   //Run on a sample position just to get any initialization and logs out of the way
@@ -918,6 +951,39 @@ static vector<PlayUtils::BenchmarkResults> doAutoTuneThreads(
   return results;
 }
 
+//The settings that genconfig's performance tuning chooses.
+struct TunedSettings {
+  int numSearchThreads = -1;
+  int serverThreadsPerDevice = 1;
+  int nnMaxBatchSize = -1;
+};
+
+//Read the tuned settings back from a config written earlier by genconfig.
+//Returns false if the config has no numSearchThreads or could not be parsed.
+static bool loadTunedSettings(const string& configFile, TunedSettings& ret) {
+  try {
+    ConfigParser cfg(configFile);
+    ret.numSearchThreads = cfg.getInt("numSearchThreads",1,4096);
+    if(cfg.contains("nnMaxBatchSize"))
+      ret.nnMaxBatchSize = cfg.getInt("nnMaxBatchSize",1,65535);
+    //genconfig writes numNNServerThreadsPerModel = (number of devices) * (server threads per device), with a
+    //device key for each server thread when devices were selected explicitly.
+    int numServerThreads = cfg.contains("numNNServerThreadsPerModel") ? cfg.getInt("numNNServerThreadsPerModel",1,1024) : 1;
+    std::set<int> devices;
+    for(int i = 0; i<numServerThreads; i++) {
+      for(const string& prefix: Setup::getBackendPrefixes()) {
+        string key = prefix + "DeviceToUseThread" + Global::intToString(i);
+        if(cfg.contains(key))
+          devices.insert(cfg.getInt(key,0,1023));
+      }
+    }
+    ret.serverThreadsPerDevice = std::max(1, numServerThreads / std::max(1, (int)devices.size()));
+    return true;
+  }
+  catch(const StringError&) {
+    return false;
+  }
+}
 
 int MainCmds::genconfig(const vector<string>& args, const string& firstCommand) {
   Board::initHash();
@@ -1146,8 +1212,8 @@ int MainCmds::genconfig(const vector<string>& args, const string& firstCommand) 
         for(size_t i = 0; i<pieces.size(); i++) {
           string piece = Global::trim(pieces[i]);
           int idx = Global::stringToInt(piece);
-          if(idx < 0 || idx > 10000)
-            throw StringError("Invalid device idx: " + Global::intToString(idx));
+          if(idx < 0 || idx > 1023)
+            throw StringError("Invalid device idx, must be from 0 to 1023: " + Global::intToString(idx));
           configDeviceIdxs.push_back(idx);
         }
       });
@@ -1193,24 +1259,22 @@ int MainCmds::genconfig(const vector<string>& args, const string& firstCommand) 
 
   bool skipThreadTuning = false;
   if(FileUtils::exists(outputFile)) {
-    int oldConfigNumSearchThreads = -1;
-    try {
-      ConfigParser oldCfg(outputFile);
-      oldConfigNumSearchThreads = oldCfg.getInt("numSearchThreads",1,4096);
-    }
-    catch(const StringError&) {
+    TunedSettings oldTuned;
+    if(!loadTunedSettings(outputFile, oldTuned)) {
       cout << "NOTE: Overwritten config does not specify numSearchThreads or otherwise could not be parsed." << endl;
       cout << "Beginning performance tuning to set this." << endl;
     }
-    if(oldConfigNumSearchThreads > 0) {
+    else {
       promptAndParseInput(
         "Actually " + outputFile + " already exists, can skip performance tuning if desired and just use\nthe number of threads (" +
-        Global::intToString(oldConfigNumSearchThreads) + ") "
+        Global::intToString(oldTuned.numSearchThreads) + "), NN server threads per GPU, and nnMaxBatchSize "
         "already in that config (all other settings will still be overwritten).\nSkip performance tuning (y/n)?\n",
         [&](const string& line) { parseYN(line,skipThreadTuning); }
       );
       if(skipThreadTuning) {
-        configNumSearchThreads = oldConfigNumSearchThreads;
+        configNumSearchThreads = oldTuned.numSearchThreads;
+        configServerThreadsPerDevice = oldTuned.serverThreadsPerDevice;
+        configNNMaxBatchSize = oldTuned.nnMaxBatchSize;
       }
     }
   }
@@ -1310,6 +1374,8 @@ int MainCmds::genconfig(const vector<string>& args, const string& firstCommand) 
 
     int maxNumThreadsForCurrentNNEval = -1;
     NNEvaluator* nnEval = NULL;
+    //Same as in MainCmds::benchmark, keeps one-time backend work out of the timings.
+    const bool warmupForTiming = true;
     auto reallocateNNEvalWithEnoughBatchSize = [&](int maxNumThreads) {
       // See the note in MainCmds::benchmark: fixed-shape evaluators get rebuilt per tested thread
       // count anyway, so only the initial build is needed here.
@@ -1319,7 +1385,7 @@ int MainCmds::genconfig(const vector<string>& args, const string& firstCommand) 
         return;
       if(nnEval != NULL)
         delete nnEval;
-      nnEval = createNNEval(maxNumThreads, Setup::MaxBatchSizeRequest::fromConcurrency(), *sgf, modelFile, logger, cfg, params);
+      nnEval = createNNEval(maxNumThreads, Setup::MaxBatchSizeRequest::fromConcurrency(), *sgf, modelFile, logger, cfg, params, warmupForTiming);
       maxNumThreadsForCurrentNNEval = maxNumThreads;
     };
     auto getDesiredBatchSize = [&](int currentNumThreads) {
@@ -1335,7 +1401,7 @@ int MainCmds::genconfig(const vector<string>& args, const string& firstCommand) 
         cout << "(Rebuilding neural net evaluator for " << numThreads << " threads, batch size " << desiredBatchSize << ")" << endl;
         delete nnEval;
         nnEval = NULL;
-        nnEval = createNNEval(numThreads, Setup::MaxBatchSizeRequest::fromConcurrency(), *sgf, modelFile, logger, cfg, params);
+        nnEval = createNNEval(numThreads, Setup::MaxBatchSizeRequest::fromConcurrency(), *sgf, modelFile, logger, cfg, params, warmupForTiming);
         maxNumThreadsForCurrentNNEval = numThreads;
       }
       respawnEigenServerThreadsForNumThreads(nnEval,logger,params,*sgf,backendPolicy,numThreads);

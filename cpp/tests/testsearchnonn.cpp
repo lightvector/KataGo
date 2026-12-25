@@ -10,6 +10,7 @@
 #include "../search/asyncbot.h"
 #include "../search/evalcache.h"
 #include "../search/searchnode.h"
+#include "../program/play.h"
 #include "../program/playutils.h"
 #include "../program/setup.h"
 #include "../tests/testsearchcommon.h"
@@ -1561,6 +1562,49 @@ xxxxxxxxx
       printResults(search,allowDirectPolicyMoves);
       delete search;
     }
+
+    auto getPolicyTarget = [](const Search* search, bool allowDirectPolicyMoves) {
+      vector<PolicyTargetMove> target;
+      vector<Loc> locsBuf;
+      vector<double> playSelectionValuesBuf;
+      Play::extractPolicyTarget(target,search,search->rootNode,locsBuf,playSelectionValuesBuf,allowDirectPolicyMoves);
+      return target;
+    };
+    auto printPolicyTarget = [](const Search* search, const vector<PolicyTargetMove>& target) {
+      for(const PolicyTargetMove& move: target)
+        cout << Location::toString(move.loc,search->getRootBoard()) << " " << move.policyTarget << endl;
+    };
+    {
+      SearchParams params;
+      params.maxVisits = 1;
+      Search* search = new Search(params, nnEval, &logger, "autoSearchRandSeed");
+      search->setPosition(nextPla,board,hist);
+      search->runWholeSearch(nextPla);
+
+      cout << "Testing 1 visits extractPolicyTarget allowDirectPolicyMoves true..." << endl;
+      vector<PolicyTargetMove> target = getPolicyTarget(search,true);
+      testAssert(target.size() > 0);
+      printPolicyTarget(search,target);
+      delete search;
+    }
+    {
+      SearchParams params;
+      params.maxVisits = 2;
+      Search* search = new Search(params, nnEval, &logger, "autoSearchRandSeed");
+      search->setPosition(nextPla,board,hist);
+      search->runWholeSearch(nextPla);
+
+      cout << "Testing 2 visits extractPolicyTarget, same with and without allowDirectPolicyMoves..." << endl;
+      vector<PolicyTargetMove> targetDirect = getPolicyTarget(search,true);
+      vector<PolicyTargetMove> targetNoDirect = getPolicyTarget(search,false);
+      testAssert(targetDirect.size() == targetNoDirect.size());
+      for(size_t i = 0; i<targetDirect.size(); i++) {
+        testAssert(targetDirect[i].loc == targetNoDirect[i].loc);
+        testAssert(targetDirect[i].policyTarget == targetNoDirect[i].policyTarget);
+      }
+      printPolicyTarget(search,targetDirect);
+      delete search;
+    }
     {
       SearchParams params;
       params.maxVisits = 2;
@@ -2477,6 +2521,19 @@ x.x.x
       const double onlyBelowProb = 0.2;
       testRelativeProbs(relativeProbs, temperature, onlyBelowProb);
     }
+    {
+      const std::vector<double> relativeProbs({40,20,160,80,10,10});
+      const double temperature = 0.0;
+      const double onlyBelowProb = 0.2;
+      testRelativeProbs(relativeProbs, temperature, onlyBelowProb);
+    }
+    {
+      //Every probability is exactly at the threshold
+      const std::vector<double> relativeProbs({1,1,1,1});
+      const double temperature = 0.0;
+      const double onlyBelowProb = 0.5;
+      testRelativeProbs(relativeProbs, temperature, onlyBelowProb);
+    }
   }
 
   {
@@ -2638,7 +2695,7 @@ x.x.x
 .........
 )%%");
 
-    //Check that exactly the capped nodes that reached the cap have a snapshot, and that their child weight distribution
+    //Check that capped nonterminal nodes that reached the cap have a snapshot, and that their child weight distribution
     //matches it. Relies on this test net giving every visit the same weight. Multithreading and virtual losses can
     //make the distribution overshoot, so the tolerance is looser then.
     //Returns the number of snapshot nodes well past the cap.
@@ -2651,6 +2708,14 @@ x.x.x
         int64_t visits = node->stats.visits.load(std::memory_order_acquire);
         const VisitCapSnapshot* snapshot = node->visitCapSnapshot.load(std::memory_order_acquire);
         if(cappedPla == C_EMPTY || node->nextPla != cappedPla || visits < visitCap) {
+          testAssert(snapshot == NULL);
+          continue;
+        }
+        //Every nonterminal node gets an NN evaluation on its first visit. Terminal nodes are scored without one
+        //and never expanded, so they have no children and never take a snapshot.
+        if(node->getNNOutput() == NULL) {
+          testAssert(node->state.load(std::memory_order_acquire) == SearchNode::STATE_UNEVALUATED);
+          testAssert(node->getChildren().getCapacity() == 0);
           testAssert(snapshot == NULL);
           continue;
         }
@@ -2697,6 +2762,31 @@ x.x.x
       return numNodesWellPastCap;
     };
 
+    //A capped terminal node far past the cap, which must not have a snapshot.
+    {
+      SearchParams params;
+      params.maxVisits = 80;
+      params.visitCapContempt = 20;
+      params.visitCapContemptPla = P_BLACK;
+      Search search(params, nnEval, &logger, "visitCapTerminalSeed");
+      BoardHistory hist(board, P_BLACK, rules, 0, BoardHistoryModes(false,false));
+      search.setPosition(P_BLACK, board, hist);
+      //Only pass is allowed for both plies, so the capped terminal child must
+      //accumulate well past the cap regardless of NN preferences or scheduling.
+      vector<int> avoid(Board::MAX_ARR_SIZE, 2);
+      avoid[Board::PASS_LOC] = 0;
+      search.setAvoidMoveUntilByLoc(avoid, avoid);
+      search.runWholeSearch(P_BLACK);
+      const SearchNode* afterPass = search.getChildForMove(search.rootNode, Board::PASS_LOC);
+      testAssert(afterPass != NULL);
+      const SearchNode* terminal = search.getChildForMove(afterPass, Board::PASS_LOC);
+      testAssert(terminal != NULL);
+      testAssert(terminal->stats.visits.load(std::memory_order_acquire) >= 3 * params.visitCapContempt);
+      testAssert(terminal->getNNOutput() == NULL);
+      testAssert(terminal->visitCapSnapshot.load(std::memory_order_acquire) == NULL);
+      checkTree(&search, P_BLACK, params.visitCapContempt, params.numThreads);
+    }
+
     auto runTest = [&](int numThreads) {
       cout << "Threads: " << numThreads << endl;
       SearchParams params;
@@ -2711,12 +2801,23 @@ x.x.x
 
       //Visits of the chosen root child just before the move was made.
       int64_t chosenChildVisits = 0;
+      //Plays the most visited root child that has an NN output. makeMove clears the tree rather than reusing a child
+      //without one, which happens when the move is a pass that ends the game.
       auto playChosenMove = [&](Player pla) {
-        Loc loc = search->getChosenMoveLoc();
+        Loc loc = Board::NULL_LOC;
+        chosenChildVisits = 0;
+        ConstSearchNodeChildrenReference children = search->getRootNode()->getChildren();
+        for(int i = 0; i<children.getCapacity(); i++) {
+          const SearchNode* child = children[i].getIfAllocated();
+          if(child == NULL)
+            break;
+          int64_t childVisits = child->stats.visits.load(std::memory_order_acquire);
+          if(child->getNNOutput() != NULL && childVisits > chosenChildVisits) {
+            loc = children[i].getMoveLoc();
+            chosenChildVisits = childVisits;
+          }
+        }
         testAssert(loc != Board::NULL_LOC);
-        const SearchNode* child = search->getChildForMove(search->getRootNode(), loc);
-        testAssert(child != NULL);
-        chosenChildVisits = child->stats.visits.load(std::memory_order_acquire);
         testAssert(chosenChildVisits >= 2);
         testAssert(search->makeMove(loc,pla));
       };

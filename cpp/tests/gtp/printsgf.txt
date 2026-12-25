@@ -13,3 +13,8 @@ genmove w
 printsgf
 kata-set-rule tax seki
 printsgf
+loadsgf tests/data/firstmoveoutofturn.sgf
+printsgf
+undo
+undo
+showboard

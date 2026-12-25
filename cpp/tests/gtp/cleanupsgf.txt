@@ -1,0 +1,34 @@
+loadsgf tests/data/cleanuppassforko.sgf
+showboard
+printsgf
+undo
+showboard
+play W D5
+showboard
+printsgf
+loadsgf tests/data/handicapasmoves.sgf
+showboard
+play B K10
+play W C3
+play W R3
+showboard
+printsgf
+loadsgf tests/data/problemsetupasmoves.sgf
+showboard
+boardsize 9
+clear_board
+kata-set-rules japanese
+set_position B E5 W C3
+play W G7
+play B G3
+printsgf
+loadsgf tests/data/cleanupoutofturnontostone.sgf
+showboard
+boardsize 19
+clear_board
+kata-set-rules chinese
+komi 0.5
+fixed_handicap 2
+play W K4
+play W Q10
+showboard

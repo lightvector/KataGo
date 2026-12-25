@@ -55,6 +55,8 @@ def main():
     parser.add_argument('-attn-logit-penalty-cap', help='Enable the attention logit bound penalty as in train.py, for benchmarking its overhead (trainloop mode)', type=float, default=None)
     parser.add_argument('-attn-logit-penalty-coeff', help='Coeff for -attn-logit-penalty-cap', type=float, default=1e-3)
     parser.add_argument('-attn-logit-penalty-batch-frac', help='Fraction of the batch to compute the penalty on, as in train.py', type=float, default=1.0)
+    parser.add_argument('-distinct-batches', help='trainloop mode: cycle through this many different batches (consecutive row ranges of -data) instead of reusing one, so that per-batch shape variation (such as the packed token count) is exercised', type=int, default=1)
+    parser.add_argument('-wd-floor-frac', help='trainloop mode with muon or aurora: per-output-channel weight decay floors as in train.py, computed from the freshly initialized weights', type=float, default=None)
     parser.add_argument('-profile-dir', help='trainloop mode: after the timed iterations, run -profile-iters more under torch.profiler, print a kernel summary, and write a chrome trace to this directory (rank 0 only)', type=str, default=None)
     parser.add_argument('-profile-iters', help='Number of iterations to profile with -profile-dir', type=int, default=3)
     args = vars(parser.parse_args())
@@ -100,8 +102,7 @@ def main():
     torch.cuda.set_device(device)
 
     # Load model config and create model
-    assert model_kind in modelconfigs.config_of_name, f"Unknown model kind: {model_kind}, available: {list(modelconfigs.config_of_name.keys())}"
-    model_config = modelconfigs.config_of_name[model_kind].copy()
+    model_config = modelconfigs.get_config(model_kind)
 
     # Apply config overrides
     apply_config_overrides(model_config, override_config_str)
@@ -128,9 +129,9 @@ def main():
     else:
         print("torch.compile: enabled (mode=default)")
         if not args["forward_only"]:
-            # This mode compiles the model as a single graph, where the fused attention kernels are
-            # unsafe in backward (see configure_model_for_compile), so turn them off. Forward-only
-            # benchmarks keep them, since the hazard is in the backward pass only.
+            # This mode compiles the model as a single graph, which needs the adjustments in
+            # configure_model_for_compile for correct flex attention results. Forward-only benchmarks
+            # skip them, since they only time the forward pass and do not use its outputs.
             trainloop_helpers.configure_model_for_compile(raw_model, per_block=False)
         model = torch.compile(raw_model, mode="default")
     print()
@@ -386,7 +387,6 @@ def trainloop_worker(rank, world_size, args):
         torch.set_float32_matmul_precision('high')
         rank0print("float32 matmul precision: high (TF32)")
     torch.backends.cudnn.benchmark = True
-    trainloop_helpers.maybe_enable_compiled_autograd()
 
     model_kind = args["model_kind"]
     batch_size = args["batch_size"]
@@ -400,8 +400,7 @@ def trainloop_worker(rank, world_size, args):
     warmup_iters = args["warmup_iters"]
     print_every = args["print_every"]
 
-    assert model_kind in modelconfigs.config_of_name, f"Unknown model kind: {model_kind}"
-    model_config = modelconfigs.config_of_name[model_kind].copy()
+    model_config = modelconfigs.get_config(model_kind)
     apply_config_overrides(model_config, args["override_config"])
 
     rank0print(f"Trainloop benchmark: model={model_kind} optimizer={args['optimizer']} "
@@ -428,10 +427,22 @@ def trainloop_worker(rank, world_size, args):
 
     param_groups = build_train_param_groups(raw_model)
     optimizer = make_optimizer(args["optimizer"], param_groups, world_size, args["ns_steps"], args["use_polar_express"])
+    if args["wd_floor_frac"] is not None:
+        if args["optimizer"] not in ("muon", "aurora"):
+            raise ValueError("-wd-floor-frac requires -optimizer muon or aurora")
+        floors = {}
+        for param in raw_model.parameters():
+            if Metrics.is_output_channel_tensor(param):
+                init_rms = math.sqrt(torch.mean(param.float() * param.float()).item())
+                if init_rms > 0.0:
+                    floors[param] = args["wd_floor_frac"] * init_rms * math.sqrt(param[0].numel())
+        optimizer.set_weight_decay_floor_norms(floors)
+        rank0print(f"Weight decay floors set for {len(floors)} weight tensors (frac {args['wd_floor_frac']})")
     use_muonlike = args["optimizer"] in ("muon", "aurora")
 
     metrics_obj = Metrics(world_size, raw_model)
-    batch = load_batch(args["data"], batch_size, pos_len, model_config, device)
+    batches = [load_batch(args["data"], batch_size, pos_len, model_config, device, offset=i * batch_size)
+               for i in range(args["distinct_batches"])]
 
     model_norms_only_at_print = trainloop_helpers.get_model_norms_only_at_print()
     training_metrics_fn = trainloop_helpers.make_training_metrics_fn(metrics_obj, no_compile, model_norms_only_at_print)
@@ -451,6 +462,7 @@ def trainloop_worker(rank, world_size, args):
     def one_batch(batch_count):
         # Matches train.py: the print-batch extras run when the post-increment batch count hits the print interval.
         is_print_batch = (batch_count + 1) % print_every == 0
+        batch = batches[batch_count % len(batches)]
 
         optimizer.zero_grad(set_to_none=True)
         if use_autocast:
@@ -618,8 +630,8 @@ def run_profile(one_batch, start_batch_count, profile_iters, profile_dir, rank, 
         print(f"  Chrome trace written to {trace_path}")
 
 
-def load_batch(data_path, batch_size, pos_len, model_config, device):
-    """Load a single batch from an npz file."""
+def load_batch(data_path, batch_size, pos_len, model_config, device, offset=0):
+    """Load a single batch from an npz file: rows offset to offset + batch_size - 1."""
     num_bin_features = modelconfigs.get_num_bin_input_features(model_config)
     num_global_features = modelconfigs.get_num_global_input_features(model_config)
     # Version 16 always predicts q values; version 17+ does so only when configured.
@@ -627,15 +639,19 @@ def load_batch(data_path, batch_size, pos_len, model_config, device):
         model_config["version"] >= 17 and bool(model_config.get("predict_q_values"))
     )
 
+    rows = slice(offset, offset + batch_size)
     with np.load(data_path) as npz:
-        binaryInputNCHWPacked = npz["binaryInputNCHWPacked"][:batch_size]
-        globalInputNC = npz["globalInputNC"][:batch_size]
-        policyTargetsNCMove = npz["policyTargetsNCMove"][:batch_size].astype(np.float32)
-        globalTargetsNC = npz["globalTargetsNC"][:batch_size]
-        scoreDistrN = npz["scoreDistrN"][:batch_size].astype(np.float32)
-        valueTargetsNCHW = npz["valueTargetsNCHW"][:batch_size].astype(np.float32)
+        num_rows = npz["globalInputNC"].shape[0]
+        if offset + batch_size > num_rows:
+            raise ValueError(f"{data_path} has {num_rows} rows, not enough for a batch of {batch_size} at row {offset}")
+        binaryInputNCHWPacked = npz["binaryInputNCHWPacked"][rows]
+        globalInputNC = npz["globalInputNC"][rows]
+        policyTargetsNCMove = npz["policyTargetsNCMove"][rows].astype(np.float32)
+        globalTargetsNC = npz["globalTargetsNC"][rows]
+        scoreDistrN = npz["scoreDistrN"][rows].astype(np.float32)
+        valueTargetsNCHW = npz["valueTargetsNCHW"][rows].astype(np.float32)
         if include_qvalues and "qValueTargetsNCMove" in npz:
-            qValueTargetsNCMove = npz["qValueTargetsNCMove"][:batch_size].astype(np.float32)
+            qValueTargetsNCMove = npz["qValueTargetsNCMove"][rows].astype(np.float32)
         else:
             qValueTargetsNCMove = None
 

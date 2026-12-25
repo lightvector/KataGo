@@ -235,6 +235,13 @@ bool NeuralNet::setIsWarmup(const ComputeHandle* handle, bool isWarmup) {
   return false;
 }
 
+NeuralNet::WarmupConfig NeuralNet::getWarmupConfig(const ComputeHandle* handle) {
+  // The client performs no local computation; each remote distserver warms up its own backend.
+  // The default is a single batch-1 query, which still exercises connect/handshake/first eval.
+  (void)handle;
+  return WarmupConfig();
+}
+
 void NeuralNet::printDevices() {
   cout << "Distributed backend: computation is performed by remote katago distserver processes." << endl;
   cout << "Specify them in the config with distServers = host1:port1,host2:port2,..." << endl;

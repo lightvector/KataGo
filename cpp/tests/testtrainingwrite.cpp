@@ -5,6 +5,7 @@
 #include "../neuralnet/nneval.h"
 #include "../program/playutils.h"
 #include "../program/play.h"
+#include "../main.h"
 
 using namespace std;
 using namespace TestCommon;
@@ -149,12 +150,171 @@ static void runReanalysisRowChannelsTest() {
   testAssert(row1[66] == 0.125f);
   testAssert(row1[67] == 137.0f);
 
-  for(int c = 68; c<80; c++) {
+  for(int c = 68; c<70; c++) {
+    testAssert(row0[c] == 0.0f);
+    testAssert(row1[c] == 0.0f);
+  }
+  const float versionNumber = (float)Version::getKataGoVersionNumberForTrainingData();
+  const float backendCode = (float)Version::getBackendCodeForTrainingData();
+  testAssert(versionNumber >= 11900.0f);
+  testAssert(backendCode >= 1.0f && backendCode <= 8.0f);
+  testAssert(row0[70] == versionNumber);
+  testAssert(row1[70] == versionNumber);
+  testAssert(row0[71] == backendCode);
+  testAssert(row1[71] == backendCode);
+  for(int c = 72; c<80; c++) {
     testAssert(row0[c] == 0.0f);
     testAssert(row1[c] == 0.0f);
   }
 
   cout << "Reanalysis row channels test passed" << endl;
+}
+
+//C61, the bonus points still to come for the player to move, must agree with how the game's final score was computed,
+//including an untaken button awarded when a game that hit the turn limit is scored.
+static void runBonusPointsButtonTest() {
+  cout << "Running bonus points button test" << endl;
+
+  Rules rules = Rules::getTrompTaylorish();
+  rules.hasButton = true;
+  const Loc pass = Board::PASS_LOC;
+  const Loc c3 = Location::getLoc(2,2,5);
+  const Loc c2 = Location::getLoc(2,1,5);
+  const Loc b3 = Location::getLoc(1,2,5);
+
+  //Plays the moves from an empty board and returns the C61 values written for the rows at the start of the game
+  //(black to move) and after the first move (white to move). Also returns the final white bonus score that self-play
+  //would use for the score target, which for a game that is not finished comes from endAndScoreGameNow.
+  auto run = [&](const vector<Loc>& moves, bool hitTurnLimit, float& c61AtStart, float& c61AfterFirst, float& finalWhiteBonus) {
+    TrainingWriteBuffers buffers(3, 4, NNInputs::NUM_FEATURES_SPATIAL_V3, NNInputs::NUM_FEATURES_GLOBAL_V3, 5, 5, false);
+    Board board(5,5);
+    BoardHistory hist(board,P_BLACK,rules,0,BoardHistoryModes(false,false));
+    vector<Board> boards;
+    vector<BoardHistory> hists;
+    Player pla = P_BLACK;
+    for(Loc loc: moves) {
+      boards.push_back(board);
+      hists.push_back(hist);
+      testAssert(hist.isLegal(board,loc,pla));
+      hist.makeBoardMoveAssumeLegal(board,loc,pla,NULL);
+      pla = getOpp(pla);
+    }
+    const BoardHistory endHist = hist;
+    testAssert(endHist.isGameFinished == !hitTurnLimit);
+    BoardHistory scoredHist = endHist;
+    if(!scoredHist.isGameFinished)
+      scoredHist.endAndScoreGameNow(board);
+    finalWhiteBonus = scoredHist.scoringState.whiteBonusScore;
+
+    vector<PolicyTargetMove> policyTarget;
+    policyTarget.push_back(PolicyTargetMove(Board::PASS_LOC,1));
+    vector<ValueTargets> whiteValueTargets(moves.size()+1);
+    vector<QValueTargets> whiteQValueTargets(moves.size()+1);
+    NNRawStats nnRawStats;
+    nnRawStats.whiteWinLoss = 0.0;
+    nnRawStats.whiteScoreMean = 0.0;
+    nnRawStats.policyEntropy = 0.0;
+    Rand rand("runBonusPointsButtonTest");
+    for(int turn = 0; turn < 2; turn++) {
+      buffers.addRow(
+        boards[turn],hists[turn],hists[turn].presumedNextMovePla,
+        hists[0],endHist,
+        turn,
+        1.0f,
+        100,
+        &policyTarget,
+        NULL,
+        0.5, 1.0, 1.0,
+        whiteValueTargets,
+        whiteQValueTargets,
+        turn,
+        1.0f,
+        1.0f,
+        1.0f,
+        nnRawStats,
+        NULL,NULL,NULL,NULL,NULL,
+        false,
+        0,
+        0.5,
+        C_EMPTY,
+        0.0,
+        Hash128(),
+        vector<ChangedNeuralNet*>(),
+        hitTurnLimit,
+        0,
+        FinishedGameData::MODE_NORMAL,
+        NULL,
+        rand,
+        ReanalysisData()
+      );
+    }
+    const int numGlobalChannels = 80;
+    c61AtStart = buffers.globalTargetsNC.data[0 * numGlobalChannels + 61];
+    c61AfterFirst = buffers.globalTargetsNC.data[1 * numGlobalChannels + 61];
+  };
+
+  float c61AtStart, c61AfterFirst, finalWhiteBonus;
+
+  //Turn limit with the button untaken and white to move: white gets the button.
+  run({c3,c2,b3}, true, c61AtStart, c61AfterFirst, finalWhiteBonus);
+  testAssert(finalWhiteBonus == 0.5f);
+  testAssert(c61AtStart == -0.5f);
+  testAssert(c61AfterFirst == 0.5f);
+
+  //Turn limit with the button untaken and black to move: black gets the button.
+  run({c3,c2}, true, c61AtStart, c61AfterFirst, finalWhiteBonus);
+  testAssert(finalWhiteBonus == -0.5f);
+  testAssert(c61AtStart == 0.5f);
+  testAssert(c61AfterFirst == -0.5f);
+
+  //Turn limit after white took the button by passing first: already counted, nothing added.
+  run({c3,pass,b3}, true, c61AtStart, c61AfterFirst, finalWhiteBonus);
+  testAssert(finalWhiteBonus == 0.5f);
+  testAssert(c61AtStart == -0.5f);
+  testAssert(c61AfterFirst == 0.5f);
+
+  //A finished game: white took the button with the first pass, then both passed to end the game.
+  run({c3,pass,pass,pass}, false, c61AtStart, c61AfterFirst, finalWhiteBonus);
+  testAssert(finalWhiteBonus == 0.5f);
+  testAssert(c61AtStart == -0.5f);
+  testAssert(c61AfterFirst == 0.5f);
+
+  cout << "Bonus points button test passed" << endl;
+}
+
+//Training data rows record the KataGo version as a number, so the version string must always parse. A version
+//string this cannot parse would otherwise only fail once the first training row is written.
+void Tests::runTrainingDataVersionTests() {
+  cout << "Running training data version tests" << endl;
+  testAssert(Version::parseVersionNumberForTrainingData("1.19.0") == 11900);
+  testAssert(Version::parseVersionNumberForTrainingData("0.0.1") == 1);
+  testAssert(Version::parseVersionNumberForTrainingData("2.0.0") == 20000);
+  testAssert(Version::parseVersionNumberForTrainingData("12.34.56") == 123456);
+  testAssert(Version::parseVersionNumberForTrainingData("1.99.99") == 19999);
+
+  const vector<string> badVersions = {
+    "", "1", "1.19", "1.19.0.1", "1.19.0-rc1", "v1.19.0", "1.19.x", "1..0", "1.100.0", "1.19.100", "-1.19.0", "1.-1.0"
+  };
+  for(const string& version: badVersions) {
+    bool threw = false;
+    try {
+      Version::parseVersionNumberForTrainingData(version);
+    }
+    catch(const StringError&) {
+      threw = true;
+    }
+    if(!threw)
+      throw StringError("Expected version to fail to parse: " + version);
+  }
+
+  testAssert(
+    Version::getKataGoVersionNumberForTrainingData() ==
+    Version::parseVersionNumberForTrainingData(Version::getKataGoVersion())
+  );
+  testAssert(Version::getKataGoVersionNumberForTrainingData() >= 11900);
+  const int backendCode = Version::getBackendCodeForTrainingData();
+  testAssert(backendCode >= 1 && backendCode <= 8);
+  cout << "Training data version tests passed" << endl;
 }
 
 void Tests::runTrainingWriteTests() {
@@ -165,7 +325,16 @@ void Tests::runTrainingWriteTests() {
   cout << "Running training write tests" << endl;
   NeuralNet::globalInitialize();
 
+  {
+    const int versionNumber = Version::getKataGoVersionNumberForTrainingData();
+    testAssert(versionNumber == Version::parseVersionNumberForTrainingData(Version::getKataGoVersion()));
+    testAssert(versionNumber >= 11900);
+    const int backendCode = Version::getBackendCodeForTrainingData();
+    testAssert(backendCode >= 1 && backendCode <= 8);
+  }
+
   runReanalysisRowChannelsTest();
+  runBonusPointsButtonTest();
 
   int maxRows = 256;
   double firstFileMinRandProp = 1.0;
@@ -183,7 +352,7 @@ void Tests::runTrainingWriteTests() {
     int boardXLen, int boardYLen,
     bool cheapLongSgf
   ) {
-    TrainingDataWriter dataWriter(&cout,inputsVersion, maxRows, firstFileMinRandProp, nnXLen, nnYLen, debugOnlyWriteEvery, seedBase+"dwriter");
+    TrainingDataWriter dataWriter(&cout,true,inputsVersion, maxRows, firstFileMinRandProp, nnXLen, nnYLen, debugOnlyWriteEvery, seedBase+"dwriter");
 
     NNEvaluator* nnEval = startNNEval("/dev/null",seedBase+"nneval",logger,0,inputsNHWC,useNHWC,false);
 
@@ -301,7 +470,7 @@ void Tests::runTrainingWriteTests() {
     int nnXLen = 5;
     int nnYLen = 5;
     //Write every row rather than every 5th, so that the reanalyzed rows all show up in the test output.
-    TrainingDataWriter dataWriter(&cout,inputsVsn, maxRows, firstFileMinRandProp, nnXLen, nnYLen, 1, seedBase+"dwriter");
+    TrainingDataWriter dataWriter(&cout,true,inputsVsn, maxRows, firstFileMinRandProp, nnXLen, nnYLen, 1, seedBase+"dwriter");
 
     NNEvaluator* nnEval = startNNEval("/dev/null",seedBase+"nneval",logger,0,inputsNHWC,useNHWC,false);
 
@@ -1422,7 +1591,7 @@ xxxxxxxx.
     Board board;
     Player nextPla;
     BoardHistory hist;
-    sgf->setupInitialBoardAndHist(initialRules, board, nextPla, hist,BoardHistoryModes(false,false));
+    sgf->setupInitialBoardAndHist(initialRules, board, nextPla, hist,BoardHistoryModes(false,false),false);
     for(size_t i = 0; i<moves.size(); i++) {
       if(i % 10 == 0) {
         bool doEndGameIfAllPassAlive = true;
@@ -1553,7 +1722,7 @@ xxxxxxxx.
       GameRunner* gameRunner = new GameRunner(cfg, seed, playSettings, logger);
       auto shouldStop = []() noexcept { return false; };
       WaitableFlag* shouldPause = nullptr;
-      TrainingDataWriter dataWriter(&cout,inputsVersion, maxRows, firstFileMinRandProp, 9, 9, debugOnlyWriteEvery, seed);
+      TrainingDataWriter dataWriter(&cout,true,inputsVersion, maxRows, firstFileMinRandProp, 9, 9, debugOnlyWriteEvery, seed);
 
       Sgf::PositionSample startPosSample;
       startPosSample.board = Board(9,9);
@@ -1584,7 +1753,7 @@ xxxxxxxx.
       GameRunner* gameRunner = new GameRunner(cfg, seed, playSettings, logger);
       auto shouldStop = []() noexcept { return false; };
       WaitableFlag* shouldPause = nullptr;
-      TrainingDataWriter dataWriter(&cout,inputsVersion, maxRows, firstFileMinRandProp, 9, 9, debugOnlyWriteEvery, seed);
+      TrainingDataWriter dataWriter(&cout,true,inputsVersion, maxRows, firstFileMinRandProp, 9, 9, debugOnlyWriteEvery, seed);
 
       Sgf::PositionSample startPosSample;
       startPosSample.board = Board(9,9);
@@ -1600,6 +1769,24 @@ xxxxxxxx.
 
       dataWriter.writeGame(*data);
       dataWriter.flushIfNonempty();
+
+      //A fork of this game continues its turn numbering from the game's own start rather than from 0.
+      {
+        testAssert(data->startHist.initialTurnNumber == 40);
+        PlaySettings forkPlaySettings = playSettings;
+        forkPlaySettings.forkGameProb = 1.0;
+        Rand forkRand(seed + "-fork");
+        Search* forkBot = new Search(params, nnEval, &logger, seed + "-fork");
+        ForkData forkTestData;
+        Play::maybeForkGame(data, &forkTestData, forkPlaySettings, forkRand, forkBot);
+        const InitialPosition* fork = forkTestData.get(forkRand);
+        testAssert(fork != NULL);
+        testAssert(fork->hist.initialTurnNumber == 40);
+        testAssert(fork->hist.moveHistory.size() >= 1);
+        cout << "Fork turn number " << fork->hist.getCurrentTurnNumber() << " after " << fork->hist.moveHistory.size() << " moves" << endl;
+        delete fork;
+        delete forkBot;
+      }
 
       delete data;
       delete gameRunner;
@@ -1695,7 +1882,7 @@ xxxxxxxx.
       GameRunner* gameRunner = new GameRunner(cfg, seed, playSettings, logger);
       auto shouldStop = []() noexcept { return false; };
       WaitableFlag* shouldPause = nullptr;
-      TrainingDataWriter dataWriter(&cout,inputsVersion, maxRows, firstFileMinRandProp, 9, 9, debugOnlyWriteEvery, seed);
+      TrainingDataWriter dataWriter(&cout,true,inputsVersion, maxRows, firstFileMinRandProp, 9, 9, debugOnlyWriteEvery, seed);
 
       Sgf::PositionSample startPosSample;
       startPosSample.board = Board::parseBoard(9,9,R"%%(
@@ -3158,7 +3345,7 @@ void Tests::runSekiTrainWriteTests(const string& modelFile) {
     int maxRows = 256;
     double firstFileMinRandProp = 1.0;
     int debugOnlyWriteEvery = 1000;
-    TrainingDataWriter dataWriter(&cout,inputsVersion, maxRows, firstFileMinRandProp, nnXLen, nnYLen, debugOnlyWriteEvery, seedBase+"dwriter");
+    TrainingDataWriter dataWriter(&cout,true,inputsVersion, maxRows, firstFileMinRandProp, nnXLen, nnYLen, debugOnlyWriteEvery, seedBase+"dwriter");
 
     nnEval->clearCache();
     nnEval->clearStats();
@@ -3361,13 +3548,16 @@ void Tests::runPassAliveSuicideGameTests() {
   testAssert(!rules.multiStoneSuicideLegal);
 
   //Runs a full game with the given per-bot alwaysComputePassAliveUnderSuicideRules settings.
-  //The nnEval is a debugSkipNeuralNet eval, which declares no support, so Auto resolves to false.
+  //The nnEval is a debugSkipNeuralNet eval, which counts as declaring support, so Auto resolves to
+  //true. excludeTerritoryAdjacentToAtari is pinned off so that these games exercise only the
+  //pass-alive mode.
   auto runGameWithModes = [&](const string& seedBase, enabled_t modeB, enabled_t modeW, bool forSelfPlay, const Rules& gameRules) {
     NNEvaluator* nnEval = startNNEval("/dev/null",seedBase+"nneval",logger,0,inputsNHWC,useNHWC,false);
 
     SearchParams paramsB;
     paramsB.maxVisits = 100;
     paramsB.drawEquivalentWinsForWhite = 0.5;
+    paramsB.excludeTerritoryAdjacentToAtari = enabled_t::False;
     paramsB.alwaysComputePassAliveUnderSuicideRules = modeB;
     SearchParams paramsW = paramsB;
     paramsW.alwaysComputePassAliveUnderSuicideRules = modeW;
@@ -3431,7 +3621,7 @@ void Tests::runPassAliveSuicideGameTests() {
     double firstFileMinRandProp = 1.0;
     int debugOnlyWriteEvery = 5;
     int inputsVersion = 7;
-    TrainingDataWriter dataWriter(&cout,inputsVersion, maxRows, firstFileMinRandProp, 7, 7, debugOnlyWriteEvery, "passalivesuicidedwriter");
+    TrainingDataWriter dataWriter(&cout,true,inputsVersion, maxRows, firstFileMinRandProp, 7, 7, debugOnlyWriteEvery, "passalivesuicidedwriter");
     FinishedGameData* gameData = runGameWithModes("passalive-forcedtrue", enabled_t::True, enabled_t::True, true, rules);
     cout << "seedBase: passalive-forcedtrue" << endl;
     cout << "Game-level alwaysComputePassAliveUnderSuicideRules: " << gameData->endHist.modes.alwaysComputePassAliveUnderSuicideRules << endl;
@@ -3470,25 +3660,414 @@ void Tests::runPassAliveSuicideGameTests() {
     delete gameData;
   }
 
-  //With a net that does not declare support, Auto must be behaviorally identical to explicit False.
+  //With a net that declares support (here the debugSkipNeuralNet eval), Auto must be behaviorally
+  //identical to explicit True.
   {
     FinishedGameData* gameDataAuto = runGameWithModes("passalive-identity", enabled_t::Auto, enabled_t::Auto, true, rules);
-    FinishedGameData* gameDataFalse = runGameWithModes("passalive-identity", enabled_t::False, enabled_t::False, true, rules);
-    testAssert(!gameDataAuto->endHist.modes.alwaysComputePassAliveUnderSuicideRules);
-    testAssert(!gameDataFalse->endHist.modes.alwaysComputePassAliveUnderSuicideRules);
-    testAssert(gameDataAuto->endHist.moveHistory.size() == gameDataFalse->endHist.moveHistory.size());
+    FinishedGameData* gameDataTrue = runGameWithModes("passalive-identity", enabled_t::True, enabled_t::True, true, rules);
+    testAssert(gameDataAuto->endHist.modes.alwaysComputePassAliveUnderSuicideRules);
+    testAssert(gameDataTrue->endHist.modes.alwaysComputePassAliveUnderSuicideRules);
+    testAssert(gameDataAuto->endHist.moveHistory.size() == gameDataTrue->endHist.moveHistory.size());
     for(size_t i = 0; i<gameDataAuto->endHist.moveHistory.size(); i++) {
-      testAssert(gameDataAuto->endHist.moveHistory[i].loc == gameDataFalse->endHist.moveHistory[i].loc);
-      testAssert(gameDataAuto->endHist.moveHistory[i].pla == gameDataFalse->endHist.moveHistory[i].pla);
+      testAssert(gameDataAuto->endHist.moveHistory[i].loc == gameDataTrue->endHist.moveHistory[i].loc);
+      testAssert(gameDataAuto->endHist.moveHistory[i].pla == gameDataTrue->endHist.moveHistory[i].pla);
     }
-    testAssert(gameDataAuto->endHist.getRecentBoard(0).pos_hash == gameDataFalse->endHist.getRecentBoard(0).pos_hash);
-    testAssert(gameDataAuto->endHist.winner == gameDataFalse->endHist.winner);
-    testAssert(gameDataAuto->endHist.finalWhiteMinusBlackScore == gameDataFalse->endHist.finalWhiteMinusBlackScore);
-    cout << "Auto with a non-declaring net produced a game identical to explicit False" << endl;
+    testAssert(gameDataAuto->endHist.getRecentBoard(0).pos_hash == gameDataTrue->endHist.getRecentBoard(0).pos_hash);
+    testAssert(gameDataAuto->endHist.winner == gameDataTrue->endHist.winner);
+    testAssert(gameDataAuto->endHist.finalWhiteMinusBlackScore == gameDataTrue->endHist.finalWhiteMinusBlackScore);
+    cout << "Auto with a declaring net produced a game identical to explicit True" << endl;
     delete gameDataAuto;
-    delete gameDataFalse;
+    delete gameDataTrue;
   }
 
   NeuralNet::globalCleanup();
+  cout << "Done" << endl;
+}
+
+void Tests::runStartPosRulesTests() {
+  cout << "Running start position rules tests" << endl;
+  Logger logger(nullptr, false, false, false);
+
+  auto makeSample = [](const vector<Move>& moves, const string& rules, int encorePhase) {
+    Sgf::PositionSample sample;
+    sample.board = Board(9,9);
+    sample.nextPla = P_BLACK;
+    sample.moves = moves;
+    sample.initialTurnNumber = 0;
+    sample.hintLoc = Board::NULL_LOC;
+    sample.weight = 1.0;
+    sample.rules = rules;
+    sample.encorePhase = encorePhase;
+    return sample;
+  };
+  const Loc e5 = Location::getLoc(4,4,9);
+  const Loc pass = Board::PASS_LOC;
+
+  //Json round trip, lines without rules or encorePhase, and tolerance of bad values for them
+  {
+    Sgf::PositionSample sample = makeSample({Move(e5,P_BLACK),Move(pass,P_WHITE)}, "japanese", 1);
+    string line = Sgf::PositionSample::toJsonLine(sample);
+    testAssert(line.find("\"rules\":\"japanese\"") != string::npos);
+    testAssert(line.find("\"encorePhase\":1") != string::npos);
+    testAssert(sample.isEqualForTesting(Sgf::PositionSample::ofJsonLine(line),true,true));
+
+    Sgf::PositionSample plain = makeSample({Move(e5,P_BLACK)}, "", 0);
+    string plainLine = Sgf::PositionSample::toJsonLine(plain);
+    testAssert(plainLine.find("rules") == string::npos);
+    testAssert(plainLine.find("encorePhase") == string::npos);
+    Sgf::PositionSample plainReloaded = Sgf::PositionSample::ofJsonLine(plainLine);
+    testAssert(plainReloaded.rules == "");
+    testAssert(plainReloaded.encorePhase == 0);
+
+    nlohmann::json data = nlohmann::json::parse(plainLine);
+    data["rules"] = nlohmann::json::parse(Rules::parseRules("japanese").toJsonString());
+    data["encorePhase"] = "one";
+    Sgf::PositionSample odd = Sgf::PositionSample::ofJsonLine(data.dump());
+    testAssert(odd.rules.size() > 0 && odd.rules[0] == '{');
+    testAssert(odd.encorePhase == -1);
+    {
+      Player nextPlaBuf;
+      BoardHistory histBuf;
+      testAssert(!odd.tryGetCurrentBoardHistory(Rules::parseRules("japanese"), nextPlaBuf, histBuf, BoardHistoryModes()));
+    }
+    data["encorePhase"] = 3;
+    testAssert(Sgf::PositionSample::ofJsonLine(data.dump()).encorePhase == -1);
+    data["rules"] = nullptr;
+    data["encorePhase"] = 2;
+    Sgf::PositionSample odd2 = Sgf::PositionSample::ofJsonLine(data.dump());
+    testAssert(odd2.rules == "");
+    testAssert(odd2.encorePhase == 2);
+
+    Sgf::PositionSample exact = makeSample({Move(e5,P_BLACK)}, "", 0);
+    exact.exactStart = 1;
+    string exactLine = Sgf::PositionSample::toJsonLine(exact);
+    testAssert(exactLine.find("\"exactStart\":true") != string::npos);
+    testAssert(Sgf::PositionSample::ofJsonLine(exactLine).exactStart == 1);
+    Rules rulesBuf;
+    int encorePhaseBuf;
+    string errorMessage;
+    testAssert(exact.tryGetRulesAndEncorePhase(Rules(), rulesBuf, encorePhaseBuf, errorMessage));
+    nlohmann::json exactData = nlohmann::json::parse(exactLine);
+    exactData["exactStart"] = "yes";
+    Sgf::PositionSample badExact = Sgf::PositionSample::ofJsonLine(exactData.dump());
+    testAssert(badExact.exactStart == -1);
+    testAssert(!badExact.tryGetRulesAndEncorePhase(Rules(), rulesBuf, encorePhaseBuf, errorMessage));
+    exactData["exactStart"] = nullptr;
+    testAssert(Sgf::PositionSample::ofJsonLine(exactData.dump()).exactStart == 0);
+  }
+
+  std::map<string,string> cfgParams = {
+    {"koRules","SIMPLE,POSITIONAL,SITUATIONAL"},
+    {"scoringRules","AREA,TERRITORY"},
+    {"taxRules","NONE,SEKI,ALL"},
+    {"multiStoneSuicideLegals","false,true"},
+    {"hasButtons","false,true"},
+    {"bSizes","9"},
+    {"bSizeRelProbs","1"},
+    {"komiMean","7"},
+  };
+  ConfigParser cfg(cfgParams);
+  GameInitializer gameInit(cfg, logger, "startposrulestest");
+
+  auto createGame = [&](GameInitializer& init, const Sgf::PositionSample& sample, BoardHistory& hist) {
+    Board board;
+    Player pla;
+    ExtraBlackAndKomi extraBlackAndKomi;
+    PlaySettings playSettings;
+    OtherGameProperties otherGameProps;
+    init.createGame(board,pla,hist,extraBlackAndKomi,NULL,playSettings,otherGameProps,&sample,BoardHistoryModes());
+  };
+
+  //Specified rules and encore phase are used every time
+  {
+    const Rules japanese = Rules::parseRules("japanese");
+    for(int i = 0; i<20; i++) {
+      BoardHistory hist;
+      createGame(gameInit, makeSample({Move(e5,P_BLACK)}, "japanese", 1), hist);
+      testAssert(hist.rules.equalsIgnoringKomi(japanese));
+      testAssert(hist.encorePhase == 1);
+      testAssert(!hist.isGameFinished);
+      testAssert(hist.moveHistory.size() == 1);
+    }
+  }
+  //Passes in the history advance the encore under territory scoring, and end the game in the last phase
+  {
+    BoardHistory hist;
+    createGame(gameInit, makeSample({Move(pass,P_BLACK),Move(pass,P_WHITE)}, "japanese", 1), hist);
+    testAssert(hist.encorePhase == 2);
+    testAssert(!hist.isGameFinished);
+    createGame(gameInit, makeSample({Move(pass,P_BLACK),Move(pass,P_WHITE)}, "japanese", 2), hist);
+    testAssert(hist.isGameFinished);
+    createGame(gameInit, makeSample({Move(pass,P_BLACK),Move(pass,P_WHITE)}, "tromp-taylor", 0), hist);
+    testAssert(hist.rules.scoringRule == Rules::SCORING_AREA);
+    testAssert(hist.isGameFinished);
+  }
+  //Compact and json rules formats, with any komi in them ignored
+  {
+    Rules r(Rules::KO_SITUATIONAL, Rules::SCORING_AREA, Rules::TAX_ALL, true, true, Rules::WHB_ZERO, false, 100.0f);
+    for(const string& rulesStr: {r.toStringNoKomi(), r.toString(), r.toJsonString()}) {
+      BoardHistory hist;
+      createGame(gameInit, makeSample({Move(e5,P_BLACK)}, rulesStr, 0), hist);
+      testAssert(hist.rules.equalsIgnoringKomi(r));
+      testAssert(hist.rules.komi != 100.0f);
+    }
+  }
+  //friendlyPassOk and the white handicap bonus in specified rules are replaced by the run's values
+  {
+    Rules expected(Rules::KO_SIMPLE, Rules::SCORING_AREA, Rules::TAX_NONE, false, false, Rules::WHB_ZERO, false, 7.0f);
+    vector<string> rulesStrs = {"chinese", "koSIMPLEscoreAREAtaxNONEsui0whbNfpok1", "{\"ko\":\"SIMPLE\",\"suicide\":false,\"friendlyPassOk\":true}"};
+    for(const string& rulesStr: rulesStrs) {
+      BoardHistory hist;
+      createGame(gameInit, makeSample({Move(e5,P_BLACK)}, rulesStr, 0), hist);
+      testAssert(hist.rules.equalsIgnoringKomi(expected));
+    }
+    Rules aga = Rules::parseRules("aga");
+    aga.whiteHandicapBonusRule = Rules::WHB_ZERO;
+    aga.friendlyPassOk = false;
+    BoardHistory hist;
+    createGame(gameInit, makeSample({Move(e5,P_BLACK)}, "aga", 0), hist);
+    testAssert(hist.rules.equalsIgnoringKomi(aga));
+  }
+  //Bad or unsupported specifications fall back to the run's own random rules and encore phase 0
+  {
+    vector<Sgf::PositionSample> badSamples = {
+      makeSample({Move(e5,P_BLACK)}, "notarules", 1),
+      makeSample({Move(e5,P_BLACK)}, "koSPIGHTscoreAREAtaxNONEsui1", 0),
+      makeSample({Move(e5,P_BLACK)}, "koSIMPLEscoreTERRITORYtaxSEKIsui1button1", 0),
+      makeSample({Move(e5,P_BLACK)}, "tromp-taylor", 1),
+      makeSample({Move(e5,P_BLACK)}, "japanese", -1),
+    };
+    Rules rulesBuf;
+    int encorePhaseBuf;
+    string errorMessage;
+    for(const Sgf::PositionSample& sample: badSamples) {
+      testAssert(!gameInit.tryGetStartPosRules(sample, Rules(), rulesBuf, encorePhaseBuf, errorMessage));
+      bool sawArea = false;
+      bool sawTerritory = false;
+      for(int i = 0; i<40; i++) {
+        BoardHistory hist;
+        createGame(gameInit, sample, hist);
+        testAssert(hist.encorePhase == 0);
+        testAssert(!hist.rules.friendlyPassOk);
+        testAssert(hist.moveHistory.size() == 1);
+        sawArea = sawArea || hist.rules.scoringRule == Rules::SCORING_AREA;
+        sawTerritory = sawTerritory || hist.rules.scoringRule == Rules::SCORING_TERRITORY;
+      }
+      testAssert(sawArea && sawTerritory);
+    }
+  }
+  //Without rules, the encore phase applies only when the run picks territory scoring
+  {
+    bool sawArea = false;
+    bool sawTerritory = false;
+    for(int i = 0; i<40; i++) {
+      BoardHistory hist;
+      createGame(gameInit, makeSample({Move(e5,P_BLACK)}, "", 2), hist);
+      if(hist.rules.scoringRule == Rules::SCORING_TERRITORY) {
+        sawTerritory = true;
+        testAssert(hist.encorePhase == 2);
+      }
+      else {
+        sawArea = true;
+        testAssert(hist.encorePhase == 0);
+      }
+    }
+    testAssert(sawArea && sawTerritory);
+  }
+  //Rules outside the run's configured choices are rejected
+  {
+    std::map<string,string> narrowParams = cfgParams;
+    narrowParams["koRules"] = "POSITIONAL";
+    narrowParams["scoringRules"] = "AREA";
+    narrowParams["hasButtons"] = "false";
+    ConfigParser narrowCfg(narrowParams);
+    GameInitializer narrowInit(narrowCfg, logger, "startposrulestestnarrow");
+    string errorMessage;
+    testAssert(narrowInit.isAllowedRules(Rules::parseRules("tromp-taylor"), errorMessage));
+    testAssert(!narrowInit.isAllowedRules(Rules::parseRules("japanese"), errorMessage));
+    testAssert(!narrowInit.isAllowedRules(Rules::parseRules("aga-button"), errorMessage));
+    BoardHistory hist;
+    createGame(narrowInit, makeSample({Move(e5,P_BLACK)}, "japanese", 1), hist);
+    testAssert(hist.rules.scoringRule == Rules::SCORING_AREA);
+    testAssert(hist.rules.koRule == Rules::KO_POSITIONAL);
+    testAssert(hist.encorePhase == 0);
+  }
+  //Locally loaded positions are validated at load time
+  {
+    auto loadHintPoses = [&](const string& dir) {
+      std::map<string,string> params = cfgParams;
+      params["hintPosesDir"] = dir;
+      params["hintPosesProb"] = "1.0";
+      ConfigParser hintCfg(params);
+      GameInitializer init(hintCfg, logger, "startposrulestesthint");
+    };
+    loadHintPoses("tests/data/startposrules/good");
+    for(const string& dir: {string("tests/data/startposrules/badrules"), string("tests/data/startposrules/badencore"), string("tests/data/startposrules/badexactstart")}) {
+      bool threw = false;
+      try {
+        loadHintPoses(dir);
+      }
+      catch(const StringError& e) {
+        threw = true;
+        cout << "Expected error: " << e.what() << endl;
+      }
+      testAssert(threw);
+    }
+  }
+  //A start position whose history already ends the game gives a game with no moves and no training rows
+  {
+    bool inputsNHWC = true;
+    bool useNHWC = false;
+    TestCommon::overrideForBackends(inputsNHWC, useNHWC);
+    NeuralNet::globalInitialize();
+    NNEvaluator* nnEval = startNNEval("/dev/null","startposrulesnneval",logger,0,inputsNHWC,useNHWC,false);
+
+    SearchParams params;
+    params.maxVisits = 20;
+    params.drawEquivalentWinsForWhite = 0.5;
+    MatchPairer::BotSpec botSpec;
+    botSpec.botIdx = 0;
+    botSpec.botName = "testbot";
+    botSpec.nnEval = nnEval;
+    botSpec.baseParams = params;
+
+    PlaySettings playSettings;
+    playSettings.initGamesWithPolicy = true;
+    playSettings.policyInitAreaProp = 0.04;
+    playSettings.startPosesPolicyInitAreaProp = 0.04;
+    playSettings.compensateAfterPolicyInitProb = 1.0;
+    playSettings.sidePositionProb = 0.1;
+    playSettings.earlyForkGameProb = 0.1;
+    playSettings.forkGameProb = 0.1;
+    playSettings.sekiForkHackProb = 0.1;
+    playSettings.forSelfPlay = true;
+
+    for(bool komiAuto: {false, true}) {
+      std::map<string,string> gameParams = cfgParams;
+      gameParams["maxMovesPerGame"] = "20";
+      gameParams["logSearchInfo"] = "false";
+      gameParams["logMoves"] = "false";
+      gameParams["sgfCompensateKomiProb"] = "1.0";
+      if(komiAuto) {
+        gameParams.erase("komiMean");
+        gameParams["komiAuto"] = "true";
+      }
+      ConfigParser gameCfg(gameParams);
+      vector<Sgf::PositionSample> finishedSamples = {
+        makeSample({Move(e5,P_BLACK),Move(pass,P_WHITE),Move(pass,P_BLACK)}, "tromp-taylor", 0),
+        makeSample({Move(pass,P_BLACK),Move(pass,P_WHITE)}, "japanese", 2),
+      };
+      for(const Sgf::PositionSample& sample: finishedSamples) {
+        string seed = "startposrulesfinished" + Global::boolToString(komiAuto) + sample.rules;
+        ForkData forkData;
+        GameRunner gameRunner(gameCfg, seed, playSettings, logger);
+        auto shouldStop = []() noexcept { return false; };
+        FinishedGameData* data = gameRunner.runGame(seed, botSpec, botSpec, &forkData, &sample, logger, shouldStop, nullptr, nullptr, nullptr, nullptr);
+        testAssert(data != nullptr);
+        testAssert(data->endHist.isGameFinished);
+        testAssert(data->endHist.moveHistory.size() == sample.moves.size());
+        testAssert(data->startHist.moveHistory.size() == sample.moves.size());
+
+        TrainingDataWriter dataWriter(nullptr, false, 7, 256, 1.0, 9, 9, 1, seed);
+        dataWriter.writeGame(*data);
+        testAssert(dataWriter.isEmpty());
+        std::ostringstream sgfOut;
+        WriteSgf::writeSgf(sgfOut, data->bName, data->wName, data->endHist, data, false, true);
+        testAssert(sgfOut.str().find("RE[") != string::npos);
+        delete data;
+      }
+    }
+    //A start position in an encore phase, with komiAuto fairing on the empty board, and a hint fork from it
+    {
+      PlaySettings noForkSettings = playSettings;
+      noForkSettings.startPosesPolicyInitAreaProp = 0.0;
+      noForkSettings.sidePositionProb = 0.0;
+      noForkSettings.earlyForkGameProb = 0.0;
+      noForkSettings.forkGameProb = 0.0;
+      noForkSettings.sekiForkHackProb = 0.0;
+      std::map<string,string> gameParams = cfgParams;
+      gameParams["maxMovesPerGame"] = "6";
+      gameParams["logSearchInfo"] = "false";
+      gameParams["logMoves"] = "false";
+      gameParams.erase("komiMean");
+      gameParams["komiAuto"] = "true";
+      gameParams["sgfCompensateKomiProb"] = "0.0";
+      ConfigParser gameCfg(gameParams);
+      Sgf::PositionSample sample = makeSample({Move(e5,P_BLACK)}, "japanese", 1);
+      string seed = "startposrulesencorestart";
+      ForkData forkData;
+      GameRunner gameRunner(gameCfg, seed, noForkSettings, logger);
+      auto shouldStop = []() noexcept { return false; };
+      FinishedGameData* data = gameRunner.runGame(seed, botSpec, botSpec, &forkData, &sample, logger, shouldStop, nullptr, nullptr, nullptr, nullptr);
+      testAssert(data != nullptr);
+      testAssert(data->beganInEncorePhase == 1);
+      testAssert(data->startHist.initialEncorePhase == 1);
+      testAssert(data->startHist.moveHistory.size() == 1);
+      testAssert(data->endHist.moveHistory.size() > 1);
+      testAssert(forkData.forks.size() == 0);
+
+      //Use a hint that differs from the move actually played, so that a hint fork is made
+      Loc played = data->endHist.moveHistory[1].loc;
+      Loc hintLoc = Board::NULL_LOC;
+      for(int y = 0; y<9 && hintLoc == Board::NULL_LOC; y++) {
+        for(int x = 0; x<9 && hintLoc == Board::NULL_LOC; x++) {
+          Loc loc = Location::getLoc(x,y,9);
+          if(loc != played && data->startHist.isLegal(data->startBoard,loc,P_WHITE))
+            hintLoc = loc;
+        }
+      }
+      OtherGameProperties hintProps;
+      hintProps.isHintPos = true;
+      hintProps.hintLoc = hintLoc;
+      hintProps.hintTurn = (int)data->startHist.moveHistory.size();
+      hintProps.hintPosHash = data->startBoard.pos_hash;
+      Play::maybeHintForkGame(data, &forkData, hintProps);
+      testAssert(forkData.forks.size() == 1);
+      const InitialPosition* fork = forkData.forks[0];
+      testAssert(fork->isHintFork);
+      testAssert(fork->hist.initialEncorePhase == 1);
+      testAssert(fork->hist.encorePhase == 1);
+      testAssert(fork->hist.moveHistory.size() == 2);
+      testAssert(fork->hist.moveHistory[1].loc == hintLoc);
+      delete data;
+    }
+    //exactStart skips the random policy moves and the cleanup-training start, which otherwise change the start
+    {
+      PlaySettings initSettings = playSettings;
+      initSettings.startPosesPolicyInitAreaProp = 1.0;
+      std::map<string,string> gameParams = cfgParams;
+      gameParams["maxMovesPerGame"] = "2";
+      gameParams["logSearchInfo"] = "false";
+      gameParams["logMoves"] = "false";
+      ConfigParser gameCfg(gameParams);
+      Sgf::PositionSample plainSample = makeSample({Move(e5,P_BLACK),Move(pass,P_WHITE)}, "japanese", 0);
+      Sgf::PositionSample exactSample = plainSample;
+      exactSample.exactStart = 1;
+      int numPlainChanged = 0;
+      for(int i = 0; i<60; i++) {
+        string seed = "startposrulesexactstart" + Global::intToString(i);
+        for(bool isExact: {false, true}) {
+          ForkData forkData;
+          GameRunner gameRunner(gameCfg, seed, initSettings, logger);
+          auto shouldStop = []() noexcept { return false; };
+          const Sgf::PositionSample& sample = isExact ? exactSample : plainSample;
+          FinishedGameData* data = gameRunner.runGame(seed, botSpec, botSpec, &forkData, &sample, logger, shouldStop, nullptr, nullptr, nullptr, nullptr);
+          testAssert(data != nullptr);
+          bool unchanged =
+            data->mode == FinishedGameData::MODE_SGFPOS &&
+            data->startHist.moveHistory.size() == sample.moves.size() &&
+            data->startHist.encorePhase == 0;
+          if(isExact)
+            testAssert(unchanged);
+          else if(!unchanged)
+            numPlainChanged += 1;
+          delete data;
+        }
+      }
+      testAssert(numPlainChanged > 0);
+    }
+    delete nnEval;
+    NeuralNet::globalCleanup();
+  }
   cout << "Done" << endl;
 }

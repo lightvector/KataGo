@@ -91,6 +91,11 @@ bool NeuralNet::setIsWarmup(const ComputeHandle* handle, bool isWarmup) {
   return false;
 }
 
+NeuralNet::WarmupConfig NeuralNet::getWarmupConfig(const ComputeHandle* handle) {
+  (void)handle;
+  return WarmupConfig();
+}
+
 void NeuralNet::printDevices() {
 }
 

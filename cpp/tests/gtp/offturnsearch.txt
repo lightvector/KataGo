@@ -1,0 +1,21 @@
+boardsize 9
+clear_board
+kata-set-rules chinese
+komi 7
+play B E5
+play W C3
+kata-search w
+debug_moves
+time_left w 100 0
+debug_moves
+showboard
+debug_moves
+kata-search w
+genmove w
+showboard
+kata-search w
+play B G7
+showboard
+printsgf
+undo
+showboard

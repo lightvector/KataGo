@@ -106,9 +106,11 @@ struct FinishedGameData {
   int numExtraBlack;
   int mode;
   int beganInEncorePhase;
+  //1 if the game was started from a fork (an InitialPosition from ForkData), including a fork that then became a
+  //cleanup-training game.
   int usedInitialPosition;
-  //This differs from numExtraBlack in that numExtraBlack counts number of extra black stones
-  //played following the start of startHist, whereas handicapForSgf counts from startBoard.
+  //This differs from numExtraBlack in that numExtraBlack is the number of extra black stones this game was
+  //set up with, which is 0 for forks and start positions, whereas handicapForSgf counts from startBoard.
   //So on things like forked handicap games this one will be larger. Also this one does the
   //whole +1 thing, skipping 1H.
   int handicapForSgf;
@@ -124,7 +126,9 @@ struct FinishedGameData {
   std::vector<ValueTargets> whiteValueTargetsByTurn; //Except this one, we may have some of
   std::vector<QValueTargets> whiteQValueTargetsByTurn;
   std::vector<NNRawStats> nnRawStatsByTurn;
-  std::vector<ReanalysisData> reanalysisByTurn; //May be empty if no reanalysis was configured
+  //One entry per turn saying whether that turn was reanalyzed. Self-play fills it for every game with full data,
+  //even if reanalysis is not configured. Empty means that no turn was reanalyzed.
+  std::vector<ReanalysisData> reanalysisByTurn;
   //Statistical info, not used for training targets. The value surprise of each turn as used for surprise-based
   //data weighting (if reanalysis happened, recomputed afterward, so reanalyzed turns reflect the reanalysis
   //search rather than the value surprise that drove their selection), and whether each turn's search during
@@ -211,8 +215,8 @@ struct TrainingWriteBuffers {
   //C27: Weight assigned to the final board ownership target and score distr targets. Most training rows will have this be 1, some will be 0.
   //C28: Weight assigned to the next move policy target
   //C29: Weight assigned to the lead target
-  //C30: Policy Surprise (for statistical purposes)
-  //C31: Policy Entropy (for statistical purposes)
+  //C30: Policy Surprise (for statistical purposes), KL divergence of the policy target from the root policy after root noise and temperature
+  //C31: Policy Entropy (for statistical purposes), of the root policy after root noise and temperature (see C59 for the raw policy)
   //C32: Search Entropy (for statistical purposes)
   //C33: Weight assigned to the future position targets valueTargetsNCHW C1-C2
   //C34: Weight assigned to the area/territory target valueTargetsNCHW C4
@@ -251,6 +255,7 @@ struct TrainingWriteBuffers {
   //C59: Policy prior entropy
   //C60: Number of visits in the search generating this row, prior to any reduction.
   //C61: Number of bonus points the player to move will get onward from this point in the game. Reliable only if C27 and/or C62 (V2 and later), otherwise may make no sense.
+  //Data from before about Jan 2027 omits the button's half point in games that hit the turn limit with the button untaken.
   //C62: V1: unused. V2 and later: 1 if the game was finished and not a side position.
   //C63: Data format version, currently always equals 3. Version 2 data had only 64 channels, ending here.
 
@@ -261,7 +266,15 @@ struct TrainingWriteBuffers {
   //configured (see PlaySettings::useSearchValueSurprise). Both C65 and C66 are the stats that drove the
   //probability of this position being selected for reanalysis, recorded for statistical purposes.
   //C67: If C64, the number of visits of the original cheap search (the reanalysis search's visits are in C60).
-  //C68-79: Unused, zero-filled.
+  //C68: 1 if pass-alive areas for this game's adjudication and featurization were computed as if multi-stone suicide
+  //were always legal, regardless of the actual suicide rule (BoardHistoryModes::alwaysComputePassAliveUnderSuicideRules).
+  //C69: 1 if territory scoring with TaxRule NONE for this game's adjudication and featurization excluded empty points
+  //adjacent to chains in atari (BoardHistoryModes::excludeTerritoryAdjacentToAtari).
+  //C70: KataGo version that wrote this row, as major * 10000 + minor * 100 + patch (11900 for 1.19.0).
+  //C71: Backend of the KataGo that wrote this row: 1 = CUDA, 2 = TensorRT, 3 = ROCm, 4 = Metal, 5 = OpenCL,
+  //6 = Eigen, 7 = ONNX, 8 = no neural net backend.
+  //C70 and C71 are zero in data from versions before 1.19.0, which left them unused.
+  //C72-79: Unused, zero-filled.
 
   NumpyBuffer<float> globalTargetsNC;
 
@@ -344,15 +357,19 @@ struct TrainingWriteBuffers {
   );
 
   void writeToZipFile(const std::string& fileName);
-  void writeToTextOstream(std::ostream& out);
+  //Human-readable dump of the rows. If maskBackendCode, the backend code in globalTargetsNC channel 71 is printed
+  //as "*", so that the output is the same for every backend, as needed by tests that compare against expected output.
+  void writeToTextOstream(std::ostream& out, bool maskBackendCode);
 
 };
 
 class TrainingDataWriter {
  public:
   TrainingDataWriter(const std::string& outputDir, int inputsVersion, int maxRowsPerFile, double firstFileMinRandProp, int dataXLen, int dataYLen, const std::string& randSeed);
-  TrainingDataWriter(std::ostream* debugOut, int inputsVersion, int maxRowsPerFile, double firstFileMinRandProp, int dataXLen, int dataYLen, int onlyWriteEvery, const std::string& randSeed);
-  TrainingDataWriter(const std::string& outputDir, std::ostream* debugOut, int inputsVersion, int maxRowsPerFile, double firstFileMinRandProp, int dataXLen, int dataYLen, int onlyWriteEvery, const std::string& randSeed);
+  //If debugOut is not NULL, rows are written to it as text instead of to npz files. debugMaskBackendCode is passed
+  //to TrainingWriteBuffers::writeToTextOstream.
+  TrainingDataWriter(std::ostream* debugOut, bool debugMaskBackendCode, int inputsVersion, int maxRowsPerFile, double firstFileMinRandProp, int dataXLen, int dataYLen, int onlyWriteEvery, const std::string& randSeed);
+  TrainingDataWriter(const std::string& outputDir, std::ostream* debugOut, bool debugMaskBackendCode, int inputsVersion, int maxRowsPerFile, double firstFileMinRandProp, int dataXLen, int dataYLen, int onlyWriteEvery, const std::string& randSeed);
   ~TrainingDataWriter();
 
   void writeGame(const FinishedGameData& data);
@@ -372,6 +389,7 @@ class TrainingDataWriter {
   TrainingWriteBuffers* writeBuffers;
 
   std::ostream* debugOut;
+  bool debugMaskBackendCode;
   int debugOnlyWriteEvery;
   // Atomic only so that numRowsWritten() can be read for stats from other threads;
   // all mutation happens on the single thread using this writer.

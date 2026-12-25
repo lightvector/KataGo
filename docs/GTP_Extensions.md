@@ -224,8 +224,10 @@ In addition to a basic set of [GTP commands](https://www.lysator.liu.se/~gunnar/
         * Does NOT report `whiteScoreSelfplay` or `varTimeLeft`
         * The reason for these naming differences is that the human SL model was NOT trained report to "lead" (i.e. how many points would need to change hands to make the game fair), and was NOT trained to predict self-play either. Instead, it was trained to predict the average *final* score of the game, inclusive of human biases/tilt, players in the games appearing to be of different skill levels, etc. Note that this score prediction will also be significantly biased in unknown ways due to many human games in training data ending in resignation, timeout, and not providing a reliable score.
 
-  * `kata-get-param PARAM`, `kata-set-param PARAM VALUE`
+  * `kata-get-param PARAM`, `kata-set-param PARAM VALUE`, `kata-set-param PARAM`
      * Get a parameter or set a parameter to a given value.
+     * With no `VALUE`, reset the parameter to KataGo's built-in default, ignoring any value for it in the config file. For example, `kata-set-param humanSLProfile` stops using a human SL profile.
+     * If a setting is rejected, the command returns a GTP error and leaves the current parameter settings unchanged.
      * Almost any search-related parameter in the GTP config can be retrieved or set. Some of the notable ones are:
         * `playoutDoublingAdvantage (float)`. See documentation for this parameter in [the example config](../cpp/configs/gtp_example.cfg). Setting this via this command affects the value used for analysis, and affects play only if the config is not already set to use `dynamicPlayoutDoublingAdvantageCapPerOppLead`.
         * `visitCapContempt (int)`. Model the opponent as searching with only this many visits per position (at least 2, or set to 0 to disable), see documentation for this parameter in [the example config](../cpp/configs/gtp_example.cfg). Affects both play and analysis.
@@ -247,7 +249,8 @@ In addition to a basic set of [GTP commands](https://www.lysator.liu.se/~gunnar/
      * Get the current values of all parameters as a JSON dictionary.
 
   * `kata-set-params PARAMS`
-     * Set multiple parameters at once. `PARAMS` should be a JSON dictionary of parameter names and values.
+     * Set multiple parameters at once. `PARAMS` should be a JSON dictionary of parameter names and values. An empty string value resets that parameter to KataGo's built-in default, the same as `kata-set-param PARAM` with no value.
+     * All settings are validated before any are applied. Invalid JSON or a rejected setting returns a GTP error and leaves all current parameter settings unchanged.
 
   * `kata-get-models`
      * Returns a JSON array with information about the loaded models (main model and human SL model if available).
@@ -262,7 +265,7 @@ In addition to a basic set of [GTP commands](https://www.lysator.liu.se/~gunnar/
      * Prints the result, in some user-readable format.
      * Will halt any ongoing search, may have the side effect of clearing the nn cache.
   * `printsgf [FILENAME]`
-     * Dumps the current position as a static sgf file to FILENAME, or as output if FILENAME missing or "-".
+     * Dumps the current game as a static sgf file to FILENAME, or as output if FILENAME missing or "-". The sgf contains the game from its starting position through all moves made, under the current rules.
 
 ----
 

@@ -49,6 +49,7 @@ namespace MainCmds {
   int booktoposes(const std::vector<std::string>& args);
   int comparebooks(const std::vector<std::string>& args);
   int findbookbottlenecks(const std::vector<std::string>& args);
+  int mergebookreeval(const std::vector<std::string>& args);
   int writetrainingdata(const std::vector<std::string>& args);
 
   int trystartposes(const std::vector<std::string>& args);
@@ -71,4 +72,12 @@ namespace Version {
   std::string getKataGoVersionFullInfo();
   std::string getGitRevision();
   std::string getGitRevisionWithBackend();
+
+  //For recording in training data: the version as major * 10000 + minor * 100 + patch (11900 for 1.19.0),
+  //and a code for the backend this binary was compiled with. See globalTargetsNC in dataio/trainingwrite.h.
+  int getKataGoVersionNumberForTrainingData();
+  int getBackendCodeForTrainingData();
+  //Parses "major.minor.patch" into the number above. Throws StringError on any other format, or if minor or
+  //patch is 100 or more.
+  int parseVersionNumberForTrainingData(const std::string& version);
 }

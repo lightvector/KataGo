@@ -57,6 +57,8 @@ struct OtherGameProperties {
   bool isSgfPos = false;
   bool isHintPos = false;
   bool allowPolicyInit = true;
+  //Start position that asked to start exactly as given, with no random policy moves or cleanup-training start.
+  bool isExactStart = false;
   bool isFork = false;
   bool isHintFork = false;
 
@@ -115,6 +117,17 @@ class GameInitializer {
   Rules createRules();
   bool isAllowedBSize(int xSize, int ySize) const;
 
+  //Returns true if this run could choose these rules for a game, ignoring komi. Otherwise sets errorMessage.
+  bool isAllowedRules(const Rules& rules, std::string& errorMessage) const;
+
+  //Determine the rules and starting encore phase for a game from startPos, where defaultRules are the rules
+  //the game would otherwise use. Same as Sgf::PositionSample::tryGetRulesAndEncorePhase, except that it also
+  //returns false if startPos specifies rules that isAllowedRules rejects.
+  bool tryGetStartPosRules(
+    const Sgf::PositionSample& startPos, const Rules& defaultRules,
+    Rules& rulesOut, int& encorePhaseOut, std::string& errorMessage
+  ) const;
+
   std::vector<std::pair<int,int>> getAllowedBSizes() const;
   int getMinBoardXSize() const;
   int getMinBoardYSize() const;
@@ -136,6 +149,7 @@ class GameInitializer {
 
   std::mutex createGameMutex;
   Rand rand;
+  Logger* startPosRulesLogger;
 
   std::vector<std::string> allowedKoRuleStrs;
   std::vector<std::string> allowedScoringRuleStrs;
@@ -293,12 +307,18 @@ namespace Play {
     const OtherGameProperties& otherGameProps
   );
 
+  //If allowDirectPolicyMoves and node is the root with no children, the target is the raw policy instead of
+  //failing an assert. Only appropriate where a target with no search improvement over the raw policy is acceptable.
+  //If the search also uses a human SL model with humanSLChosenMoveProp > 0, allowDirectPolicyMoves additionally
+  //lets the target at the root include legal moves that have no child, even when the root has children.
+  //See Search::getPlaySelectionValues.
   void extractPolicyTarget(
     std::vector<PolicyTargetMove>& buf,
     const Search* toMoveBot,
     const SearchNode* node,
     std::vector<Loc>& locsBuf,
-    std::vector<double>& playSelectionValuesBuf
+    std::vector<double>& playSelectionValuesBuf,
+    bool allowDirectPolicyMoves
   );
 
 }
@@ -333,7 +353,11 @@ public:
     const WaitableFlag* shouldPause,
     const std::function<NNEvaluator*()>& checkForNewNNEval,
     const std::function<void(const MatchPairer::BotSpec&, Search*)>& afterInitialization,
-    const std::function<void(const Board&, const BoardHistory&, Player, Loc, const std::vector<double>&, const std::vector<double>&, const std::vector<double>&, const Search*)>& onEachMove
+    const std::function<void(const Board&, const BoardHistory&, Player, Loc, const std::vector<double>&, const std::vector<double>&, const std::vector<double>&, const Search*)>& onEachMove,
+    //If true, the caller has already decided which fork to play, if any (chosenFork, possibly NULL), and runGame
+    //does not take a fork from forkData itself. Ownership of chosenFork passes to runGame.
+    bool callerChoseFork = false,
+    const InitialPosition* chosenFork = NULL
   );
 
   const GameInitializer* getGameInitializer() const;

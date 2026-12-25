@@ -20,6 +20,7 @@ from katago.train import modelconfigs
 from katago.train.model_pytorch import Model, ExtraOutputs, MetadataEncoder
 from katago.train.metrics_pytorch import Metrics
 from katago.train import data_processing_pytorch
+from katago.train import trainloop_helpers
 from katago.train.load_model import load_model
 
 # HANDLE COMMAND AND ARGS -------------------------------------------------------------------
@@ -108,7 +109,7 @@ def main(args):
         assert (model_kind is None) != (config_file is None), "Must provide exactly one of -model-kind and -config if no checkpoint"
 
         if model_kind is not None:
-            model_config = modelconfigs.config_of_name[model_kind]
+            model_config = modelconfigs.get_config(model_kind)
         else:
             with open(config_file,"r") as f:
                 model_config = json.load(f)
@@ -131,6 +132,9 @@ def main(args):
         forward_model = raw_model
     else:
         logging.info("Using torch.compile mode=default")
+        # Same compile setup as training. Without it, a flex-attention model compiled as one graph can compute
+        # wrong outputs.
+        trainloop_helpers.configure_model_for_compile(raw_model)
         forward_model = torch.compile(raw_model, mode="default")
 
     if not no_tf32:

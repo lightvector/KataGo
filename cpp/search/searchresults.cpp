@@ -369,7 +369,7 @@ bool Search::getPlaySelectionValues(
           humanProb = 0.0;
 
         shiftedPolicy[moveLoc] = humanProb;
-        selfUtilities[moveLoc] = (rootPla == P_WHITE ? 1 : -1) * child->stats.utilityAvg.load(std::memory_order_acquire);
+        selfUtilities[moveLoc] = (node.nextPla == P_WHITE ? 1 : -1) * child->stats.utilityAvg.load(std::memory_order_acquire);
         selfUtilityMax = std::max(selfUtilityMax, selfUtilities[moveLoc]);
         selfUtilitySum += selfUtilities[moveLoc];
       }
@@ -1021,6 +1021,8 @@ void Search::getAnalysisData(
     // No play selection values - then fill with values consistent with all 0 visits.
     // We want it to be possible to get analysis data even when all visits are weightless.
     if(!gotPlaySelectionValues) {
+      scratchLocs.clear();
+      scratchValues.clear();
       for(int i = 0; i<numChildren; i++) {
         scratchLocs.push_back(childrenMoveLocs[i]);
         scratchValues.push_back(0.0);
@@ -1072,8 +1074,9 @@ void Search::getAnalysisData(
   double parentUtility;
   double parentWeightPerVisit;
   double parentUtilityStdevFactor;
+  const bool isRoot = &node == rootNode;
   double fpuValue = getFpuValueForChildrenAssumeVisited(
-    node, node.nextPla, true, policyProbMassVisited,
+    node, node.nextPla, isRoot, policyProbMassVisited,
     parentUtility, parentWeightPerVisit, parentUtilityStdevFactor
   );
 
@@ -1785,6 +1788,8 @@ vector<double> Search::getAverageTreeOwnership(const SearchNode* node) const {
 std::pair<vector<double>,vector<double>> Search::getAverageAndStandardDeviationTreeOwnership(const SearchNode* node) const {
   if(node == NULL)
     node = rootNode;
+  if(!alwaysIncludeOwnerMap)
+    throw StringError("Called Search::getAverageAndStandardDeviationTreeOwnership when alwaysIncludeOwnerMap is false");
   vector<double> average(nnXLen*nnYLen,0.0);
   vector<double> stdev(nnXLen*nnYLen,0.0);
   auto accumulate = [&average,&stdev,this](const float* ownership, double selfProp) {
@@ -1942,6 +1947,7 @@ double Search::traverseTreeForOwnershipChildren(
   return selfProp;
 }
 
+//Returns a board-sized vector indexed y*x_size+x, unlike the overload without perspective, which is indexed by NNPos::xyToPos.
 std::vector<double> Search::getAverageTreeOwnership(
   const Player perspective,
   const SearchNode* node,
@@ -2269,7 +2275,10 @@ bool Search::getPrunedNodeValues(const SearchNode* nodePtr, ReportedSearchValues
   double leadSum = 0.0;
   double utilitySum = 0.0;
   double weightSum = 0.0;
-  for(int i = 0; i<childrenCapacity; i++) {
+  //playSelectionValues has one entry per child in the same order as children, but if the search is still running,
+  //the two lists of children may have been read at different times and either one may have more children.
+  const int numChildrenToUse = std::min(childrenCapacity, (int)playSelectionValues.size());
+  for(int i = 0; i<numChildrenToUse; i++) {
     const SearchChildPointer& childPointer = children[i];
     const SearchNode* child = childPointer.getIfAllocated();
     if(child == NULL)

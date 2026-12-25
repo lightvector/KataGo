@@ -2135,6 +2135,14 @@ std::string MILBuilder::addTrunkRMSNorm(CoreML::Specification::MILSpec::Block* b
         (*op->mutable_inputs())["epsilon"].add_arguments()->set_name(epsName);
         setShape(op, invCore, denomDims);
     }
+    if (!desc.spatial) {
+        // Off-board positions have a zero sum of squares, so 1/rms there is about 1/sqrt(epsilon).
+        // Multiplying the unmasked input by that can overflow FP16 to inf, and the final mask then
+        // turns inf into NaN. Zero 1/rms off board instead, while still in FP32.
+        std::string invMasked = genVarName(prefix + "_invmasked");
+        emit2("mul", invCore, tmask, invMasked, denomDims);
+        invCore = invMasked;
+    }
     std::string inv = invCore;
     if (m_use_fp16) {
         m_weight_dtype = savedDtype;
@@ -2728,6 +2736,8 @@ std::string MILBuilder::buildTrunk(CoreML::Specification::MILSpec::Block* block,
         } else if (entry.block_kind == TRANSFORMER_FFN_BLOCK_KIND) {
             const auto& block_desc = std::get<TransformerFFNBlockDesc>(*entry.block);
             x = buildTransformerFFNBlock(block, x, block_desc, mask, prefix);
+        } else {
+            throw std::runtime_error(prefix + ": unsupported block kind " + std::to_string(entry.block_kind));
         }
     }
 
@@ -2892,6 +2902,10 @@ std::string MILBuilder::buildNestedBottleneckBlock(CoreML::Specification::MILSpe
         } else if (entry.block_kind == TRANSFORMER_FFN_BLOCK_KIND) {
             const auto& nested = std::get<TransformerFFNBlockDesc>(*entry.block);
             x = buildTransformerFFNBlock(block, x, nested, mask, nested_prefix);
+        } else {
+            // This includes a nested bottleneck block inside another, which no model uses.
+            throw std::runtime_error(nested_prefix + ": unsupported block kind " + std::to_string(entry.block_kind) +
+                                     " inside a nested bottleneck block");
         }
     }
 

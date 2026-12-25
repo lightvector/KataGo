@@ -1,6 +1,6 @@
 /*
- * This is similar to hgemm_wmma.opencl, but designed to assume matrix A is in NCHW format
- * and automatically adds appropriate padding when loading matrix A.
+ * This is similar to hgemm_wmma.opencl, but designed to assume matrix A is in NCHW format, with
+ * each spatial plane already padded to a multiple of MWARP (see getPaddedNNXYLen in the tuner).
  * Requires and assumes that C is a multiple of KWG, and that matrix B's dimensions are a
  * multiple of NWG and KWG.
  * Assumes matrix B has C as the outer dimension and OC as the inner dimension.

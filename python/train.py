@@ -140,6 +140,7 @@ if __name__ == "__main__":
     optional_args.add_argument('-no-longterm-checkpoints', help='Do not save the periodic archival checkpoints in longterm_checkpoints/', required=False, action='store_true')
     optional_args.add_argument('-no-repeat-files', help='Track what shuffled data was used and do not repeat, even when killed and resumed', required=False, action='store_true')
     optional_args.add_argument('-quit-if-no-data', help='If no data, quit instead of waiting for data', required=False, action='store_true')
+    optional_args.add_argument('-allow-partial-final-epoch', help='If the data runs out partway through an epoch, train the remaining files as a shorter final epoch. Requires -quit-if-no-data, -no-repeat-files and -sub-epochs 1', required=False, action='store_true')
 
     optional_args.add_argument('-no-lr-warmup', help='Disable LR warmup schedule', required=False, action='store_true')
     optional_args.add_argument('-gnorm-stats-debug', required=False, action='store_true')
@@ -426,6 +427,14 @@ def _main_impl(rank: int, world_size: int, args, multi_gpu_device_ids, readpipes
     no_longterm_checkpoints = args["no_longterm_checkpoints"]
     no_repeat_files = args["no_repeat_files"]
     quit_if_no_data = args["quit_if_no_data"]
+    allow_partial_final_epoch = args["allow_partial_final_epoch"]
+    if allow_partial_final_epoch:
+        # Without -no-repeat-files the data is reused and never runs out.
+        if not quit_if_no_data or not no_repeat_files:
+            raise ValueError("-allow-partial-final-epoch requires -quit-if-no-data and -no-repeat-files")
+        # Checkpoints are saved once per epoch, so a partial subepoch followed by an empty one would be lost.
+        if sub_epochs != 1:
+            raise ValueError("-allow-partial-final-epoch requires -sub-epochs 1")
 
     gnorm_stats_debug = args["gnorm_stats_debug"]
     no_lr_warmup = args["no_lr_warmup"]
@@ -526,6 +535,10 @@ def _main_impl(rank: int, world_size: int, args, multi_gpu_device_ids, readpipes
         torch.cuda.set_device(my_gpu_id)
         logging.info("Using GPU device: " + torch.cuda.get_device_name())
         device = torch.device("cuda", my_gpu_id)
+        if rank == 0:
+            from katago.train import perf_config
+            logging.info(perf_config.describe())
+            perf_config.check_matches_setup(torch.cuda.get_device_name(), world_size, model_kind, batch_size)
     elif torch.backends.mps.is_available(): # Check for Apple Metal Performance Shaders
         my_gpu_id = multi_gpu_device_ids[rank]
         logging.info("Using MPS device")
@@ -908,7 +921,7 @@ def _main_impl(rank: int, world_size: int, args, multi_gpu_device_ids, readpipes
         if path_to_load_from is None:
             logging.info("Initializing new model!")
             assert model_kind is not None, "Model kind is none or unspecified but the model is being created fresh"
-            model_config = modelconfigs.config_of_name[model_kind]
+            model_config = modelconfigs.get_config(model_kind)
             logging.info(str(model_config))
             raw_model = Model(model_config,pos_len)
             raw_model.initialize()
@@ -959,7 +972,7 @@ def _main_impl(rank: int, world_size: int, args, multi_gpu_device_ids, readpipes
         else:
             state_dict = load_model.load_checkpoint(path_to_load_from, map_location=device)
 
-            model_config = state_dict["config"] if "config" in state_dict else modelconfigs.config_of_name[model_kind]
+            model_config = state_dict["config"] if "config" in state_dict else modelconfigs.get_config(model_kind)
             logging.info(str(model_config))
             raw_model = Model(model_config,pos_len)
             raw_model.initialize()
@@ -1463,6 +1476,8 @@ def _main_impl(rank: int, world_size: int, args, multi_gpu_device_ids, readpipes
 
         # Pick enough files to get the number of batches we want
         train_files_to_use = []
+        # Every file popped in this call, in order, so they can be put back if there are not enough.
+        popped_files = []
         batches_to_use_so_far = 0
         found_enough = False
         while True:
@@ -1477,6 +1492,7 @@ def _main_impl(rank: int, world_size: int, args, multi_gpu_device_ids, readpipes
             if num_batches_this_file <= 0:
                 # Useless file: consume and discard it (it counts as used), then look at the next one.
                 trainingdatagenerator.pop()
+                popped_files.append(filename)
                 continue
 
             if batches_to_use_so_far + num_batches_this_file > num_batches_per_subepoch:
@@ -1488,6 +1504,7 @@ def _main_impl(rank: int, world_size: int, args, multi_gpu_device_ids, readpipes
                     break
 
             trainingdatagenerator.pop()
+            popped_files.append(filename)
             train_files_to_use.append(filename)
             batches_to_use_so_far += num_batches_this_file
 
@@ -1498,6 +1515,14 @@ def _main_impl(rank: int, world_size: int, args, multi_gpu_device_ids, readpipes
 
         if found_enough:
             return train_files_to_use
+        # Not enough data. Train what we have as a final partial subepoch, or put the files back for a later attempt.
+        if allow_partial_final_epoch and len(train_files_to_use) > 0:
+            logging.info(
+                f"Data ran out before a full subepoch: training a final partial subepoch of {batches_to_use_so_far} "
+                f"batches out of {num_batches_per_subepoch:.0f}"
+            )
+            return train_files_to_use
+        trainingdatagenerator.unpop(popped_files)
         return None
 
     # METRICS -----------------------------------------------------------------------------------
@@ -1552,7 +1577,6 @@ def _main_impl(rank: int, world_size: int, args, multi_gpu_device_ids, readpipes
         logging.info(f"Seeded running_metrics nsamp from train_state global_step_samples: {global_step_samples_initial}")
 
     torch.backends.cudnn.benchmark = True
-    trainloop_helpers.maybe_enable_compiled_autograd()
 
     model_norms_only_at_print = trainloop_helpers.get_model_norms_only_at_print()
     logging.info(f"model_norms_only_at_print {model_norms_only_at_print}")

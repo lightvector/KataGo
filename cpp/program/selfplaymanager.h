@@ -48,6 +48,9 @@ class SelfplayManager {
   std::vector<std::string> modelNames() const;
   std::string getLatestModelName() const;
   bool hasModel(const std::string& modelName) const;
+  //If a model with this name is loaded and not yet cleaned up, make it the latest model again so that new games use it,
+  //and return true. Returns false if there is no such model.
+  bool makeLatestIfLoaded(const std::string& modelName);
   size_t numModels() const;
 
   //Returns NULL if acquire failed (such as if that model was scheduled to be cleaned up or already cleaned up,).

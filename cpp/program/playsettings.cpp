@@ -6,7 +6,7 @@ PlaySettings::PlaySettings()
   :initGamesWithPolicy(false),policyInitAreaProp(0.0),startPosesPolicyInitAreaProp(0.0),
    compensateAfterPolicyInitProb(0.0),policyInitGammaShape(1.0),sidePositionProb(0.0),
    policyInitAreaTemperature(1.0),handicapTemperature(1.0),
-   compensateKomiVisits(20),flipKomiProbWhenNoCompensate(0.0),
+   compensateKomiVisits(20),komiBidding(false),flipKomiProbWhenNoCompensate(0.0),
    estimateLeadVisits(10),estimateLeadProb(0.0),
    earlyForkGameProb(0.0),earlyForkGameExpectedMoveProp(0.0),forkGameProb(0.0),forkGameMinChoices(1),earlyForkGameMaxChoices(1),forkGameMaxChoices(1),
    sekiForkHackProb(0.0),fancyKomiVarying(false),
@@ -20,7 +20,7 @@ PlaySettings::PlaySettings()
    noResolveTargetWeights(false),
    allowResignation(false),resignThreshold(0.0),resignConsecTurns(1),
    forSelfPlay(false),
-   handicapAsymmetricPlayoutProb(0.0),normalAsymmetricPlayoutProb(0.0),maxAsymmetricRatio(2.0),
+   handicapAsymmetricPlayoutProb(0.0),normalAsymmetricPlayoutProb(0.0),maxAsymmetricRatio(2.0),minAsymmetricCompensateKomiProb(0.0),
    dynamicSelfKomiBonusMin(0.0),
    dynamicSelfKomiBonusMax(0.0),
    dynamicSelfKomiWinLossMin(-1.0),
@@ -34,9 +34,17 @@ PlaySettings::~PlaySettings()
 PlaySettings PlaySettings::loadForMatch(ConfigParser& cfg) {
   PlaySettings playSettings;
   playSettings.allowResignation = cfg.getBool("allowResignation");
-  playSettings.resignThreshold = cfg.getDouble("resignThreshold",-1.0,0.0); //Threshold on [-1,1], regardless of winLossUtilityFactor
-  playSettings.resignConsecTurns = cfg.getInt("resignConsecTurns",1,100);
+  if(playSettings.allowResignation) {
+    playSettings.resignThreshold = cfg.getDouble("resignThreshold",-1.0,0.0); //Threshold on [-1,1], regardless of winLossUtilityFactor
+    playSettings.resignConsecTurns = cfg.getInt("resignConsecTurns",1,100);
+  }
+  else {
+    //Not needed when resignation is off, but a config may still set them for when it is turned on.
+    cfg.markKeyUsed("resignThreshold");
+    cfg.markKeyUsed("resignConsecTurns");
+  }
   playSettings.compensateKomiVisits = cfg.contains("compensateKomiVisits") ? cfg.getInt("compensateKomiVisits",1,10000) : 100;
+  playSettings.komiBidding = cfg.contains("komiBidding") ? cfg.getBool("komiBidding") : false;
   playSettings.initGamesWithPolicy =  cfg.contains("initGamesWithPolicy") ? cfg.getBool("initGamesWithPolicy") : false;
   if(playSettings.initGamesWithPolicy) {
     playSettings.policyInitAreaProp = cfg.getDouble("policyInitAreaProp",0.0,1.0);
@@ -61,9 +69,18 @@ PlaySettings PlaySettings::loadForMatch(ConfigParser& cfg) {
 
 PlaySettings PlaySettings::loadForGatekeeper(ConfigParser& cfg) {
   PlaySettings playSettings;
+  if(cfg.contains("komiBidding") && cfg.getBool("komiBidding"))
+    throw StringError("komiBidding is only supported for matches");
   playSettings.allowResignation = cfg.getBool("allowResignation");
-  playSettings.resignThreshold = cfg.getDouble("resignThreshold",-1.0,0.0); //Threshold on [-1,1], regardless of winLossUtilityFactor
-  playSettings.resignConsecTurns = cfg.getInt("resignConsecTurns",1,100);
+  if(playSettings.allowResignation) {
+    playSettings.resignThreshold = cfg.getDouble("resignThreshold",-1.0,0.0); //Threshold on [-1,1], regardless of winLossUtilityFactor
+    playSettings.resignConsecTurns = cfg.getInt("resignConsecTurns",1,100);
+  }
+  else {
+    //Not needed when resignation is off, but a config may still set them for when it is turned on.
+    cfg.markKeyUsed("resignThreshold");
+    cfg.markKeyUsed("resignConsecTurns");
+  }
   playSettings.compensateKomiVisits = cfg.contains("compensateKomiVisits") ? cfg.getInt("compensateKomiVisits",1,10000) : 100;
   playSettings.logSearchTreeOptions = Setup::loadLogSearchTreeOptions(cfg);
   return playSettings;
@@ -71,11 +88,13 @@ PlaySettings PlaySettings::loadForGatekeeper(ConfigParser& cfg) {
 
 PlaySettings PlaySettings::loadForSelfplay(ConfigParser& cfg, bool isDistributed) {
   PlaySettings playSettings;
+  if(cfg.contains("komiBidding") && cfg.getBool("komiBidding"))
+    throw StringError("komiBidding is only supported for matches");
   playSettings.initGamesWithPolicy = cfg.getBool("initGamesWithPolicy");
   playSettings.policyInitAreaProp = cfg.contains("policyInitAreaProp") ? cfg.getDouble("policyInitAreaProp",0.0,1.0) : 0.04;
   playSettings.startPosesPolicyInitAreaProp = cfg.contains("startPosesPolicyInitAreaProp") ? cfg.getDouble("startPosesPolicyInitAreaProp",0.0,1.0) : 0.0;
   playSettings.compensateAfterPolicyInitProb = cfg.getDouble("compensateAfterPolicyInitProb",0.0,1.0);
-  playSettings.policyInitGammaShape = cfg.contains("policyInitGammaShape") ? cfg.getDouble("policyInitGammaShape",0.5,10.0) : 1.0;
+  playSettings.policyInitGammaShape = cfg.contains("policyInitGammaShape") ? cfg.getDouble("policyInitGammaShape",0.5,100.0) : 1.0;
   playSettings.sidePositionProb =
     //forkSidePositionProb is the legacy name, included for backward compatibility
     (cfg.contains("forkSidePositionProb") && !cfg.contains("sidePositionProb")) ?
@@ -105,7 +124,7 @@ PlaySettings PlaySettings::loadForSelfplay(ConfigParser& cfg, bool isDistributed
   playSettings.cheapSearchTargetWeight = cfg.getFloat("cheapSearchTargetWeight",0.0f,1.0f);
   playSettings.reduceVisits = cfg.getBool("reduceVisits");
   playSettings.reduceVisitsThreshold = cfg.getDouble("reduceVisitsThreshold",0.0,0.999999);
-  playSettings.reduceVisitsThresholdLookback = cfg.getInt("reduceVisitsThresholdLookback",0,1000);
+  playSettings.reduceVisitsThresholdLookback = cfg.getInt("reduceVisitsThresholdLookback",1,1000);
   playSettings.reducedVisitsMin = cfg.getInt("reducedVisitsMin",1,10000000);
   playSettings.reducedVisitsWeight = cfg.getFloat("reducedVisitsWeight",0.0f,1.0f);
   playSettings.policySurpriseDataWeight = cfg.getDouble("policySurpriseDataWeight",0.0,1.0);
@@ -130,6 +149,17 @@ PlaySettings PlaySettings::loadForSelfplay(ConfigParser& cfg, bool isDistributed
 
   if(playSettings.policySurpriseDataWeight + playSettings.valueSurpriseDataWeight > 1.0)
     throw StringError("policySurpriseDataWeight + valueSurpriseDataWeight > 1.0");
+
+  //In an asymmetric game, the side without the advantage searches with as little as 2/(maxAsymmetricRatio+1) of the
+  //visits it otherwise would, and self-play requires every search to have at least 5. Check the smallest searches
+  //here rather than failing partway through a run. Full searches use maxVisits, which is not known here.
+  if(playSettings.handicapAsymmetricPlayoutProb > 0.0 || playSettings.normalAsymmetricPlayoutProb > 0.0) {
+    const double minFactor = 2.0 / (playSettings.maxAsymmetricRatio + 1.0);
+    if(playSettings.cheapSearchProb > 0.0 && round(playSettings.cheapSearchVisits * minFactor) < 5)
+      throw StringError("cheapSearchVisits is too small for maxAsymmetricRatio: asymmetric games could search with fewer than 5 visits");
+    if(playSettings.reduceVisits && round(playSettings.reducedVisitsMin * minFactor) < 5)
+      throw StringError("reducedVisitsMin is too small for maxAsymmetricRatio: asymmetric games could search with fewer than 5 visits");
+  }
 
   return playSettings;
 }

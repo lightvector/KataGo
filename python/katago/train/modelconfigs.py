@@ -1,24 +1,36 @@
 #!/usr/bin/python3
 """
-This file contains a bunch of configs for models of different sizes.
-See the bottom of this file "base_config_of_name" for a dictionary of all the different
-base model architectures, and which ones are recommended of each different model size.
+This file contains configs for models of different sizes.
+See "base_config_of_name" near the bottom of this file for a dictionary of all the different
+base model architectures, and which ones are recommended for each model size.
 
-For each base model, additional configs are also pregenerated with different suffixes.
+For each base model, additional configs are available by adding suffixes to the name, in the order
+given by get_config_or_none at the bottom of this file. get_config(name) returns the config for a
+name, and get_config_or_none(name) does the same but returns None for an invalid name.
 
-For example, for b10c384nbt, we also have models like:
+For example, for b10c384nbt, there are also configs like:
 b10c384nbt-mish  (use mish instead of relu)
 b10c384nbt-bn-mish-rvgl (use batchnorm, mish, and repvgg-linear-style convolutions).
 
-KataGo's main models for the distributed training run currently find the following to work
-well or best: "-fson-mish-rvgl-bnh"
-* Use fixed activation scale initialization + one batch norm for the whole net
+KataGo's top official models at katagotraining.org are transformers that use "-fson-silu".
+For example: "b11c768h12nbt3tflrs-fson-silu" (tf3-b11c768):
+* -fson = Fixed activation scale initialization + one batch norm for the whole net
+* -silu = SiLU activation
+
+This is also the recommended choice for other transformer sizes. Some smaller official transformer
+nets were trained with an additional "-rsnh" (spatial RMSNorm instead of batch norm before the
+heads), for example "b10c512h8nbt3tflrs-fson-silu-rsnh" (tf3-b10c512), but the batch norm version
+without "-rsnh" is expected to be better.
+
+The earlier convnet models, such as "b28c512nbt-fson-mish-rvglr-bnh", used:
+* Fixed activation scale initialization + one batch norm for the whole net
 * Mish activation
-* Repvgg-linear-style convolutions
+* RepVGG-style initialization and learning rate for the convolutions
 * Batch norm output head + non-batch-norm output head, where the former drives optimization
   but the latter is used for inference.
 """
 
+import copy
 from typing import Dict, Any, Union
 
 ModelConfig = Dict[str,Any]
@@ -1523,50 +1535,6 @@ b2b13c192h6tfrs = {
     "v2_size":96,
 }
 
-b16c256h8tfrs = {
-    "version":17,
-    "norm_kind":"fixup",
-    "bnorm_epsilon": 1e-4,
-    "bnorm_running_avg_momentum": 0.001,
-    "initial_conv_1x1": False,
-    "gamma_weight_decay_center_1":True,
-    "trunk_num_channels":256,
-    "mid_num_channels":256,
-    "gpool_num_channels":48,
-    "transformer_ffn_channels":768,
-    "transformer_heads":8,
-    "transformer_kv_heads":8,
-    "block_kind": [item for i in range(1,17) for item in [[f"attn{i}","attnrope"],[f"ffn{i}","ffnsg"]]],
-    "p1_num_channels":48,
-    "g1_num_channels":48,
-    "v1_num_channels":96,
-    "sbv2_num_channels":96,
-    "num_scorebeliefs":8,
-    "v2_size":96,
-}
-
-b21c384h12tfrs = {
-    "version":17,
-    "norm_kind":"fixup",
-    "bnorm_epsilon": 1e-4,
-    "bnorm_running_avg_momentum": 0.001,
-    "initial_conv_1x1": False,
-    "gamma_weight_decay_center_1":True,
-    "trunk_num_channels":384,
-    "mid_num_channels":384,
-    "gpool_num_channels":64,
-    "transformer_ffn_channels":1024,
-    "transformer_heads":12,
-    "transformer_kv_heads":12,
-    "block_kind": [item for i in range(1,22) for item in [[f"attn{i}","attnrope"],[f"ffn{i}","ffnsg"]]],
-    "p1_num_channels":64,
-    "g1_num_channels":64,
-    "v1_num_channels":128,
-    "sbv2_num_channels":128,
-    "num_scorebeliefs":8,
-    "v2_size":128,
-}
-
 b21c384h12tflrs = {
     "version":17,
     "norm_kind":"fixup",
@@ -1613,27 +1581,6 @@ b30c512h16tflrs = {
     "v2_size":192,
 }
 
-b22c192h6tfrs = {
-    "version":17,
-    "norm_kind":"fixup",
-    "bnorm_epsilon": 1e-4,
-    "bnorm_running_avg_momentum": 0.001,
-    "initial_conv_1x1": False,
-    "gamma_weight_decay_center_1":True,
-    "trunk_num_channels":192,
-    "mid_num_channels":192,
-    "gpool_num_channels":48,
-    "transformer_ffn_channels":512,
-    "transformer_heads":6,
-    "transformer_kv_heads":6,
-    "block_kind": [item for i in range(1,23) for item in [[f"attn{i}","attnrope"],[f"ffn{i}","ffnsg"]]],
-    "p1_num_channels":48,
-    "g1_num_channels":48,
-    "v1_num_channels":96,
-    "sbv2_num_channels":96,
-    "num_scorebeliefs":8,
-    "v2_size":96,
-}
 b10c384h6nbttflrs = {
     "version":17,
     "norm_kind":"fixup",
@@ -1883,71 +1830,36 @@ base_config_of_name = {
     # "tf" = transformer, "r" or "lr" = rope or learnable rope, "s" = swiglu
 
     # Tiny transformer models
-    "b5c48h3tfr": b5c48h3tfr,  # no swiglu
-    "b7c96h3tfrs": b7c96h3tfrs,
-    "b7c96h6kv3qk32v16tflrs": b7c96h6kv3qk32v16tflrs, # testing wacky gqa and channel differences
-    "b8c96h3tfrs": b8c96h3tfrs,
     "b5c192h3nbttfrs": b5c192h3nbttfrs,
-    "b4c256h4nbttflrs": b4c256h4nbttflrs,
+    "b4c256h4nbttflrs": b4c256h4nbttflrs,  # Recommended base model of this size
 
     # Small transformer models
     "b14c192h6tfrs": b14c192h6tfrs,
     "b14c192h6tflrs": {**b14c192h6tfrs, "learnable_rope": True},
     "b5c384h6nbttflrs": b5c384h6nbttflrs,
-    "b6c384h6nbttflrs": b6c384h6nbttflrs,
+    "b6c384h6nbttflrs": b6c384h6nbttflrs,  # Recommended base model of this size
     "b7c384h6nbttflrs": b7c384h6nbttflrs,
-    "b6c384h6nbttflrs-qkn-ireg16": {
-        **b6c384h6nbttflrs,
-        "attention_qk_norm": True,
-        "inline_registers": True,
-        "attention_num_rw_registers": 16
-    },
 
     # b18c384nbt-comparable transformers (Comparable to AlphaGoZero's convnet in inference cost)
-    "b16c256h8tfrs": b16c256h8tfrs,
-    "b22c192h6tfrs": b22c192h6tfrs,
-    "b10c384h6nbttflrs": b10c384h6nbttflrs,
+    "b10c384h6nbttflrs": b10c384h6nbttflrs,  # Recommended base model of this size
 
     # b28c512nbt-comparable transformers
-    "b21c384h12tfrs": b21c384h12tfrs,
     "b21c384h12tflrs": b21c384h12tflrs,
     "b9c768h12nbttflrs": b9c768h12nbttflrs,
-    "b9c768h12nbttflrs-ireg16": {**b9c768h12nbttflrs, "inline_registers": True, "attention_num_rw_registers": 16},
     "b15c512h8nbttflrs": b15c512h8nbttflrs,
-    "b10c512h8nbt3tflrs": b10c512h8nbt3tflrs,
-    "b14c512h8nbttflrs": {**b15c512h8nbttflrs, "block_kind": [[f"block{i}","bottlenest2transformerropesg"] for i in range(1,15)]},
-    "b14c512h8nbttflrs-ireg16": {
-        **b15c512h8nbttflrs,
-        "inline_registers": True,
-        "attention_num_rw_registers": 16,
-        "block_kind": [[f"block{i}","bottlenest2transformerropesg"] for i in range(1,15)]
-    },
-    "b14c512h8nbttflrs-qkn-ireg16": {
-        **b15c512h8nbttflrs,
-        "attention_qk_norm": True,
-        "inline_registers": True,
-        "attention_num_rw_registers": 16,
-        "block_kind": [[f"block{i}","bottlenest2transformerropesg"] for i in range(1,15)]
-    },
-    "b8c768h12nbttflrs-qkn-ireg16": {
-        **b9c768h12nbttflrs,
-        "attention_qk_norm": True,
-        "inline_registers": True,
-        "attention_num_rw_registers": 16,
-        "block_kind": [[f"block{i}","bottlenest2transformerropesg"] for i in range(1,9)]
-    },
+    "b10c512h8nbt3tflrs": b10c512h8nbt3tflrs,  # Recommended base model of this size
 
     # More expensive than b28c512nbt but cheaper than b40c768nbt
     "b30c512h16tflrs": b30c512h16tflrs,
     "b45c384h12tflrs": b45c384h12tflrs,
-    "b11c768h12nbt3tflrs": b11c768h12nbt3tflrs,
+    "b11c768h12nbt3tflrs": b11c768h12nbt3tflrs,  # Recommended base model of this size
     "b14c768h12nbt3tflrs": b14c768h12nbt3tflrs,
     "b13c1024h16nbttflrs": b13c1024h16nbttflrs,
 
     # Large transformers, about as heavy or heavier than b40c768nbt
     "b15c1024h16nbt3tflrs": b15c1024h16nbt3tflrs,
 
-    # EXPERIMENTAL STUFF =============================================================
+    # EXPERIMENTAL OR MISC STUFF =============================================================
 
     # Mixed conv and transformer
     "b2b10c96h3tfrs": b2b10c96h3tfrs,
@@ -1964,6 +1876,28 @@ base_config_of_name = {
     "b5c384h6nbttflrtabcheaps": b5c384h6nbttflrtabcheaps, # Learnable RoPE+TAB cheap
     "b5c384h6nbttflrtab2cheaps": b5c384h6nbttflrtab2cheaps, # Learnable RoPE+TAB cheap, frequency mixing
 
+    # Inline registers
+    "b6c384h6nbttflrs-qkn-ireg16": {
+        **b6c384h6nbttflrs,
+        "attention_qk_norm": True,
+        "inline_registers": True,
+        "attention_num_rw_registers": 16
+    },
+    "b8c768h12nbttflrs-qkn-ireg16": {
+        **b9c768h12nbttflrs,
+        "attention_qk_norm": True,
+        "inline_registers": True,
+        "attention_num_rw_registers": 16,
+        "block_kind": [[f"block{i}","bottlenest2transformerropesg"] for i in range(1,9)]
+    },
+    "b9c768h12nbttflrs-ireg16": {**b9c768h12nbttflrs, "inline_registers": True, "attention_num_rw_registers": 16},
+
+    # Other stuff
+    "b5c48h3tfr": b5c48h3tfr,  # no swiglu
+    "b7c96h3tfrs": b7c96h3tfrs,
+    "b8c96h3tfrs": b8c96h3tfrs,
+
+    "b7c96h6kv3qk32v16tflrs": b7c96h6kv3qk32v16tflrs, # testing wacky gqa and channel differences
     "b2b5c384h6nbttflrs": {**b6c384h6nbttflrs, "block_kind": [
         ["block1","bottlenest2"],
         ["block2","bottlenest2"],
@@ -1989,149 +1923,194 @@ base_config_of_name = {
 }
 
 
-config_of_name = {}
-for name, base_config in base_config_of_name.items():
-    config = base_config.copy()
-    config_of_name[name] = config
 
+# A model config name is a base config name followed by suffixes, at most one from each of the stages
+# in get_config_or_none and in that order. Each suffix is a single dash-separated token, and no suffix is
+# used by more than one stage. For example "b10c384nbt-bn-mish-rvgl" is base "b10c384nbt" with suffixes
+# "bn", "mish" and "rvgl".
 
-for name, base_config in list(config_of_name.items()):
-    # Fixup initialization
-    config = base_config.copy()
-    config["norm_kind"] = "fixup"
-    config_of_name[name+""] = config
+# Longest first, so that a name uses the longest base name it starts with: e.g. "b6c384h6nbttflrs-qkn-fson"
+# is base "b6c384h6nbttflrs-qkn", not "b6c384h6nbttflrs". This relies on no base name being another base name
+# plus a dash and a suffix.
+_BASE_NAMES_LONGEST_FIRST = sorted(base_config_of_name.keys(), key=len, reverse=True)
 
-    # Fixed scaling normalization
-    config = base_config.copy()
-    config["norm_kind"] = "fixscale"
-    config_of_name[name+"-fs"] = config
+def get_config_or_none(name: str) -> Union[ModelConfig, None]:
+    """Get the model config for a config name such as "b11c768h12nbt3tflrs-fson-silu".
+    Returns a new dict each call, so callers may modify the dict safely.
+    Returns None if the name is not a valid config name."""
 
-    # Batchnorm without gamma terms
-    config = base_config.copy()
-    config["norm_kind"] = "bnorm"
-    config_of_name[name+"-bn"] = config
+    found_model_with_suffixes = None
+    for base_name in _BASE_NAMES_LONGEST_FIRST:
+        if name == base_name:
+            found_model_with_suffixes = (base_name, [])
+            break
+        elif name.startswith(base_name + "-"):
+            remaining = name[len(base_name) + 1:]
+            found_model_with_suffixes = (base_name, remaining.split("-"))
+            break
+    if found_model_with_suffixes is None:
+        return None
 
-    # Batchrenorm without gamma terms
-    config = base_config.copy()
-    config["norm_kind"] = "brenorm"
-    config_of_name[name+"-brn"] = config
+    base_name, suffixes = found_model_with_suffixes
+    config = copy.deepcopy(base_config_of_name[base_name])
 
-    # Fixed scaling normalization + Batchrenorm without gamma terms
-    config = base_config.copy()
-    config["norm_kind"] = "fixbrenorm"
-    config_of_name[name+"-fbrn"] = config
+    def get_next_suffix_among(allowed):
+        # The next suffix if it belongs to this stage, else None (this stage has no suffix).
+        if suffixes and suffixes[0] in allowed:
+            return suffixes.pop(0)
+        return None
 
-    # Batchnorm with gamma terms
-    config = base_config.copy()
-    config["norm_kind"] = "bnorm"
-    config["bnorm_use_gamma"] = True
-    config_of_name[name+"-bng"] = config
+    # Next, modify config according to the suffixes for the successive stages.
+    # Returns None if the suffixes are not a valid sequence for the stages.
 
-    # Batchrenorm with gamma terms
-    config = base_config.copy()
-    config["norm_kind"] = "brenorm"
-    config["bnorm_use_gamma"] = True
-    config_of_name[name+"-brng"] = config
+    # Normalization ------------------------------------------------------
+    suffix = get_next_suffix_among({"fs", "bn", "brn", "fbrn", "bng", "brng", "fbrng", "fson"})
+    if suffix is None:
+        # Fixup initialization
+        config["norm_kind"] = "fixup"
+    elif suffix == "fs":
+        # Fixed scaling normalization
+        config["norm_kind"] = "fixscale"
+    elif suffix == "bn":
+        # Batchnorm without gamma terms
+        config["norm_kind"] = "bnorm"
+    elif suffix == "brn":
+        # Batchrenorm without gamma terms
+        config["norm_kind"] = "brenorm"
+    elif suffix == "fbrn":
+        # Fixed scaling normalization + Batchrenorm without gamma terms
+        config["norm_kind"] = "fixbrenorm"
+    elif suffix == "bng":
+        # Batchnorm with gamma terms
+        config["norm_kind"] = "bnorm"
+        config["bnorm_use_gamma"] = True
+    elif suffix == "brng":
+        # Batchrenorm with gamma terms
+        config["norm_kind"] = "brenorm"
+        config["bnorm_use_gamma"] = True
+    elif suffix == "fbrng":
+        # Fixed scaling normalization + Batchrenorm with gamma terms
+        config["norm_kind"] = "fixbrenorm"
+        config["bnorm_use_gamma"] = True
+    elif suffix == "fson":
+        # Fixed scaling normalization + ONE batch norm layer in the entire net.
+        config["norm_kind"] = "fixscaleonenorm"
+        config["bnorm_use_gamma"] = True
+    else:
+        assert False
 
-    # Fixed scaling normalization + Batchrenorm with gamma terms
-    config = base_config.copy()
-    config["norm_kind"] = "fixbrenorm"
-    config["bnorm_use_gamma"] = True
-    config_of_name[name+"-fbrng"] = config
+    # Activation ---------------------------------------------------------
+    # The suffix is the activation's name.
+    suffix = get_next_suffix_among({"elu", "gelu", "mish", "silu"})
+    if suffix is not None:
+        config["activation"] = suffix
 
-    # Fixed scaling normalization + ONE batch norm layer in the entire net.
-    config = base_config.copy()
-    config["norm_kind"] = "fixscaleonenorm"
-    config["bnorm_use_gamma"] = True
-    config_of_name[name+"-fson"] = config
+    # RepVGG -------------------------------------------------------------
+    # Mostly only matters for convnets, not transformers (although transformers may have a small number
+    # of convs, such as at the start of the trunk).
+    suffix = get_next_suffix_among({"rvgi", "rvgl", "rvglr"})
+    if suffix == "rvgi":
+        # Init the center of a conv more heavily on average
+        config["use_repvgg_init"] = True
+    elif suffix == "rvgl":
+        # Actually materialize a 1x1 conv in parallel with 3x3 convs.
+        config["use_repvgg_linear"] = True
+    elif suffix == "rvglr":
+        # Init the center of the conv more heavily *and* bump its learning rate.
+        config["use_repvgg_init"] = True
+        config["use_repvgg_learning_rate"] = True
 
-for name, base_config in list(config_of_name.items()):
-    config = base_config.copy()
-    config["activation"] = "elu"
-    config_of_name[name+"-elu"] = config
+    # Trunk channel gate -------------------------------------------------
+    suffix = get_next_suffix_among({"tcg"})
+    if suffix == "tcg":
+        # Add learnable channel gating where blocks merge into the trunk.
+        config["use_trunk_channel_gate"] = True
 
-    config = base_config.copy()
-    config["activation"] = "gelu"
-    config_of_name[name+"-gelu"] = config
+    # Trunk residual backout ---------------------------------------------
+    suffix = get_next_suffix_among({"trb", "trbnr"})
+    if suffix == "trb":
+        # Add a parallel "backout" trunk that later blocks can learn to subtract, to eliminate earlier
+        # blocks' contributions and reuse trunk channels.
+        config["use_trunk_residual_backout"] = True
+    elif suffix == "trbnr":
+        # Same, but without regularization on certain weights
+        config["use_trunk_residual_backout"] = True
+        config["trunk_residual_backout_noreg"] = True
 
-    config = base_config.copy()
-    config["activation"] = "mish"
-    config_of_name[name+"-mish"] = config
-
-    config = base_config.copy()
-    config["activation"] = "silu"
-    config_of_name[name+"-silu"] = config
-
-for name, base_config in list(config_of_name.items()):
-    config = base_config.copy()
-    config["use_repvgg_init"] = True
-    config_of_name[name+"-rvgi"] = config
-
-    config = base_config.copy()
-    config["use_repvgg_linear"] = True
-    config_of_name[name+"-rvgl"] = config
-
-    config = base_config.copy()
-    config["use_repvgg_init"] = True
-    config["use_repvgg_learning_rate"] = True
-    config_of_name[name+"-rvglr"] = config
-
-for name, base_config in list(config_of_name.items()):
-    # Trunk channel gate
-    config = base_config.copy()
-    config["use_trunk_channel_gate"] = True
-    config_of_name[name+"-tcg"] = config
-
-for name, base_config in list(config_of_name.items()):
-    # Trunk residual backout: parallel backout trunk that later blocks can learn to subtract
-    config = base_config.copy()
-    config["use_trunk_residual_backout"] = True
-    config_of_name[name+"-trb"] = config
-
-    config = base_config.copy()
-    config["use_trunk_residual_backout"] = True
-    config["trunk_residual_backout_noreg"] = True
-    config_of_name[name+"-trbnr"] = config
-
-for name, base_config in list(config_of_name.items()):
-    config = base_config.copy()
-    config["has_intermediate_head"] = True
-    config["intermediate_head_blocks"] = len(config["block_kind"]) // 2
-    config_of_name[name+"-ih"] = config
-
-    # Add parallel heads that uses the final trunk batchnorm.
-    # The original normal heads disables the final trunk batchnorm
-    # This only makes sense for configs that use some form of batchnorm.
-    if "norm" in config["norm_kind"]:
-        config = base_config.copy()
+    # Heads --------------------------------------------------------------
+    suffix = get_next_suffix_among({"ih", "bnh", "rnh", "rsnh", "rgnh"})
+    if suffix == "ih":
+        # Add a set of heads predicting all targets from the middle of the trunk, forcing the net to make good
+        # predictions as of the middle, and in theory making it simultaneously exportable as a small net rather
+        # than just a big one.
+        config["has_intermediate_head"] = True
+        config["intermediate_head_blocks"] = len(config["block_kind"]) // 2
+    elif suffix == "bnh":
+        # Add parallel heads that use the final trunk batchnorm. The original normal heads disable the
+        # final trunk batchnorm. This only makes sense for configs that use some form of batchnorm.
+        if "norm" not in config["norm_kind"]:
+            return None
         config["has_intermediate_head"] = True
         config["intermediate_head_blocks"] = len(config["block_kind"])
         config["trunk_normless"] = True
-        config_of_name[name+"-bnh"] = config
+    elif suffix == "rnh":
+        # Use RMSNorm before heads. No intermediate head.
+        config["trunk_final_rmsnorm"] = True
+    elif suffix == "rsnh":
+        # Use RMSNorm spatial before heads. No intermediate head.
+        config["trunk_final_rmsnorm"] = True
+        config["trunk_rmsnorm_spatial"] = True
+    elif suffix == "rgnh":
+        # Use RMSNorm spatial with channel groups before heads. No intermediate head.
+        config["trunk_final_rmsnorm"] = True
+        config["trunk_rmsnorm_spatial"] = True
+        config["rmsnorm_spatial_cgroup_size"] = 16
 
-    # RMSNorm before heads. No intermediate head.
-    config = base_config.copy()
-    config["trunk_final_rmsnorm"] = True
-    config_of_name[name+"-rnh"] = config
+    # Metadata encoder ---------------------------------------------------
+    suffix = get_next_suffix_among({"meta"})
+    if suffix == "meta":
+        # Support SGF metadata encoding, e.g. for training HumanSL models that can condition on player ranks.
+        config["metadata_encoder"] = {
+            "meta_encoder_version": 1,
+            "internal_num_channels": config["trunk_num_channels"],
+        }
 
-    # RMSNorm spatial before heads. No intermediate head.
-    config = base_config.copy()
-    config["trunk_final_rmsnorm"] = True
-    config["trunk_rmsnorm_spatial"] = True
-    config_of_name[name+"-rsnh"] = config
+    # Rules --------------------------------------------------------------
+    # Around the end of Dec 2026 / start of Jan 2027, KataGo's main run switched over to fix two long-standing
+    # rules bugs in how its neural nets had been trained. These could cause rare errors in how positions were
+    # scored, in area-scoring games with unremovable two-step ko sekis, and in territory-scoring games with ko
+    # mouths in a seki in which seki is *not* taxed.
+    # See migrate_rules_flags.py or BoardHistoryModes in cpp/game/boardhistory.h for more info.
+    #
+    # From roughly that point on, KataGo's official training run at katagotraining.org and public data for the run
+    # at katagoarchive.org reflects the new rules. As of the commit adding this comment, generating data from
+    # scratch via random play also uses the new rules by default, and all new neural nets trained from scratch
+    # declare these two rules settings, via the two lines in the else branch below. Exported to .bin.gz format,
+    # such nets then use these rules when generating data and when running analysis.
+    #
+    # If you are training a net *exclusively* on pre-2027 data (whether from KataGo's main run or your own),
+    # delete these two config parameters or set them both to False, which is what the "-v2rules" suffix does,
+    # e.g. "b11c768h12nbt3tflrs-fson-silu-v2rules". Exporting the model will then declare the *old* rules,
+    # and KataGo will then use the *old* rules when running that model.
+    # See also docs/rules.html and docs/rulesv2.html.
 
-    # RMSNorm spatial before heads. No intermediate head.
-    config = base_config.copy()
-    config["trunk_final_rmsnorm"] = True
-    config["trunk_rmsnorm_spatial"] = True
-    config["rmsnorm_spatial_cgroup_size"] = 16
-    config_of_name[name+"-rgnh"] = config
+    suffix = get_next_suffix_among({"v2rules"})
+    if suffix == "v2rules":
+        config["always_compute_pass_alive_under_suicide_rules"] = False
+        config["exclude_territory_adjacent_to_atari"] = False
+    else:
+        config["always_compute_pass_alive_under_suicide_rules"] = True
+        config["exclude_territory_adjacent_to_atari"] = True
 
+    # Leftover suffixes mean we failed to parse.
+    if suffixes:
+        return None
 
-for name, base_config in list(config_of_name.items()):
-    config = base_config.copy()
-    config["metadata_encoder"] = {
-        "meta_encoder_version": 1,
-        "internal_num_channels": config["trunk_num_channels"],
-    }
-    config_of_name[name+"-meta"] = config
+    return config
+
+def get_config(name: str) -> ModelConfig:
+    """Same as get_config_or_none but raises KeyError if the name is not a valid config name."""
+    config = get_config_or_none(name)
+    if config is None:
+        raise KeyError(f"Unknown model config name: {name}")
+    return config

@@ -22,7 +22,8 @@ struct AnalysisData {
   double scoreMean; //In units of points
   double scoreStdev; //In units of points
   double lead; //In units of points
-  double ess; //Effective sample size taking into account weighting, could be somewhat smaller than visits
+  double ess; //Effective sample size of the child's values taking into account weighting. Can be smaller than visits due to lopsided weights.
+              //Can also be larger than numVisits if the child was also searched via other paths.
   double weightFactor; //Due to child value weighting
   double weightSum; //Internal value that is used instead of visits for everything
   double weightSqSum; //Sum of squares

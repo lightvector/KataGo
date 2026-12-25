@@ -7,8 +7,11 @@ import requests
 import hashlib
 import configparser
 import json
+import math
 
 from requests.auth import HTTPBasicAuth
+
+from katago.game.startposrules import validate_startpos_rules, validate_startpos_structure, read_allowed_rules_from_config
 
 #Command and args-------------------------------------------------------------------
 
@@ -27,6 +30,8 @@ parser.add_argument('-separate-summaries', help='summarize dirs separately', act
 parser.add_argument('-separate-summaries-separate-files', help='not merging files in dir for summaries', action="store_true", required=False)
 parser.add_argument('-extra-stats', help='show some extra stats', action="store_true", required=False)
 parser.add_argument('-notes', help='notes or description label for poses', required=False)
+parser.add_argument('-rules-config', help='also check that rules in poses are allowed by this selfplay config', required=False)
+parser.add_argument('-max-board-len', help='largest board edge the run allows, its data board length (default 19)', type=int, default=19, required=False)
 args = vars(parser.parse_args())
 
 run_name = args["run_name"]
@@ -39,6 +44,11 @@ separate_summaries = args["separate_summaries"]
 separate_summaries_separate_files = args["separate_summaries_separate_files"]
 extra_stats = args["extra_stats"]
 notes = args["notes"]
+allowed_rules = read_allowed_rules_from_config(args["rules_config"]) if args["rules_config"] is not None else None
+if set_total_weight is not None and not (math.isfinite(set_total_weight) and set_total_weight > 0):
+    sys.exit("-set-total-weight must be finite and positive")
+if weight_factor is not None and not (math.isfinite(weight_factor) and weight_factor >= 0):
+    sys.exit("-weight-factor must be finite and nonnegative")
 
 loglines = []
 def log(s):
@@ -93,6 +103,20 @@ def print_extra_stats(poses):
 log("Loading positions")
 poses_by_key = {}
 poses_by_key_by_separate_files = {}
+structure_errors = []
+rules_errors = []
+weight_errors = []
+
+# Self-play requires these ranges of every start position it plays, and aborts on a game whose trainingWeight is outside them.
+# Keep in sync with Sgf::PositionSample::isValidTrainingWeight and hasValidWeights in cpp/dataio/sgf.cpp.
+def validate_weights(pos):
+    weight = pos.get("weight", 1.0)
+    if isinstance(weight, bool) or not isinstance(weight, (int, float)) or not math.isfinite(weight) or weight < 0:
+        return "weight must be finite and nonnegative, got %r" % (weight,)
+    training_weight = pos.get("trainingWeight", 1.0)
+    if isinstance(training_weight, bool) or not isinstance(training_weight, (int, float)) or not math.isfinite(training_weight) or not (0 < training_weight < 5):
+        return "trainingWeight must be greater than 0 and less than 5, got %r" % (training_weight,)
+    return None
 
 def handle_file(poses_by_key, poses_file):
     log("Loading" + ": " + poses_file)
@@ -106,11 +130,22 @@ def handle_file(poses_by_key, poses_file):
     poses_by_key_this_file = poses_by_key_by_separate_files[separate_files_key]
 
     with open(poses_file,"r") as f:
-        for line in f:
+        for lineno, line in enumerate(f):
             line = line.strip()
             if len(line) <= 0:
                 continue
             pos = json.loads(line)
+            # A contribute client rejects the whole task if any start position in it fails these checks.
+            error = validate_startpos_structure(pos, args["max_board_len"])
+            if error is not None:
+                structure_errors.append("%s:%d: %s" % (poses_file, lineno+1, error))
+                continue
+            error = validate_startpos_rules(pos, allowed_rules)
+            if error is not None:
+                rules_errors.append("%s:%d: %s" % (poses_file, lineno+1, error))
+            error = validate_weights(pos)
+            if error is not None:
+                weight_errors.append("%s:%d: %s" % (poses_file, lineno+1, error))
             key = (
                 str(pos["initialTurnNumber"]) + "$" +
                 "@".join(pos["moveLocs"]) + "$" +
@@ -119,7 +154,10 @@ def handle_file(poses_by_key, poses_file):
                 str(pos["ySize"]) + "$" +
                 pos["nextPla"] + "$" +
                 pos["board"] + "$" +
-                pos["hintLoc"]
+                pos["hintLoc"] + "$" +
+                str(pos.get("rules") or "") + "$" +
+                str(pos.get("encorePhase") or 0) + "$" +
+                str(pos.get("exactStart") or False)
             )
 
             if len(pos["movePlas"]) > 0:
@@ -156,6 +194,25 @@ for poses_file_or_dir in poses_files_or_dirs:
                     handle_file(poses_by_key, os.path.join(path,filename))
     else:
         handle_file(poses_by_key, poses_file_or_dir)
+
+if len(structure_errors) > 0:
+    for error in structure_errors[:20]:
+        log("Invalid position: " + error)
+    log("Found %d invalid positions, not uploading anything" % len(structure_errors))
+    write_log()
+    sys.exit(1)
+if len(rules_errors) > 0:
+    for error in rules_errors[:20]:
+        log("Invalid rules, encorePhase, or exactStart: " + error)
+    log("Found %d positions with invalid rules, encorePhase, or exactStart, not uploading anything" % len(rules_errors))
+    write_log()
+    sys.exit(1)
+if len(weight_errors) > 0:
+    for error in weight_errors[:20]:
+        log("Invalid weight: " + error)
+    log("Found %d positions with invalid weights, not uploading anything" % len(weight_errors))
+    write_log()
+    sys.exit(1)
 
 csvlines = []
 

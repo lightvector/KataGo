@@ -260,6 +260,8 @@ struct Search {
   //Clear all results of search and sets a new position or something else
   void setPosition(Player pla, const Board& board, const BoardHistory& history);
 
+  //Makes pla the player to move by restarting the history at the current position (BoardHistory::restartWithPlayerToMove).
+  //pla must not already be the player to move.
   void setPlayerAndClearHistory(Player pla);
   void setPlayerIfNew(Player pla);
   void setKomiIfNew(float newKomi); //Does not clear history, does clear search unless komi is equal.
@@ -300,7 +302,8 @@ struct Search {
   bool makeMove(Loc moveLoc, Player movePla);
   bool makeMove(Loc moveLoc, Player movePla, bool preventEncore);
 
-  //isLegalTolerant also specially handles players moving multiple times in a row.
+  //isLegalTolerant also specially handles players moving multiple times in a row: such a move must be legal ignoring
+  //ko on the current board, since the history is restarted before it is made.
   bool isLegalTolerant(Loc moveLoc, Player movePla) const;
   bool isLegalStrict(Loc moveLoc, Player movePla) const;
 
@@ -323,7 +326,6 @@ struct Search {
   );
 
   //Without performing a whole search, recompute the root nn output for any root-level parameters.
-  void maybeRecomputeRootNNOutput();
 
   //Expert manual playout-by-playout interface
   void beginSearch(bool pondering);
@@ -438,6 +440,7 @@ struct Search {
   std::pair<std::vector<double>,std::vector<double>> getAverageAndStandardDeviationTreeOwnership(const SearchNode* node = NULL) const;
 
   //Same, but applies symmetry and perspective
+  //Unlike the above (NN-sized, indexed by NNPos::xyToPos), these return board-sized vectors indexed y*x_size+x.
   std::vector<double> getAverageTreeOwnership(
     const Player perspective,
     const SearchNode* node,
@@ -608,8 +611,8 @@ private:
     Player pla
   ) const;
   double getExploreSelectionValueInverse(
-    double exploreScaling,
     double exploreSelectionValue,
+    double exploreScaling,
     double nnPolicyProb,
     double childUtility,
     Player pla

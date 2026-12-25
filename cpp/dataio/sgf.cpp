@@ -226,11 +226,51 @@ void SgfNode::accumPlacements(vector<Move>& moves, int xSize, int ySize) const {
   }
 }
 
-void SgfNode::accumMoves(vector<Move>& moves, int xSize, int ySize) const {
+//SGF has no notation for a pass for ko in the cleanup phases, so KataGo writes one as a pass, marks the ko location
+//with a single triangle (TR), and puts "Pass for ko" in the comment. Returns the marked location if the node has both.
+//Whether a comment contains a marker such as %SAMPLE% or %HINT%: a run of uppercase letters between two '%'.
+static bool hasPercentMarker(const string& comments) {
+  size_t start = comments.find('%');
+  while(start != string::npos) {
+    size_t end = start + 1;
+    while(end < comments.size() && comments[end] >= 'A' && comments[end] <= 'Z')
+      end++;
+    if(end > start + 1 && end < comments.size() && comments[end] == '%')
+      return true;
+    start = comments.find('%', end);
+  }
+  return false;
+}
+
+static bool tryGetPassForKoLoc(const std::map<string,vector<string>>* props, int xSize, int ySize, Loc& loc) {
+  if(props == nullptr || !contains(*props,"TR") || !contains(*props,"C"))
+    return false;
+  const vector<string>& triangles = map_get(*props,"TR");
+  if(triangles.size() != 1 || triangles[0].length() != 2)
+    return false;
+  bool commentSaysPassForKo = false;
+  for(const string& comment: map_get(*props,"C")) {
+    if(Global::toLower(comment).find("pass for ko") != string::npos)
+      commentSaysPassForKo = true;
+  }
+  if(!commentSaysPassForKo)
+    return false;
+  int x = parseSgfCoord(triangles[0][0]);
+  int y = parseSgfCoord(triangles[0][1]);
+  if(x < 0 || x >= xSize || y < 0 || y >= ySize)
+    return false;
+  loc = Location::getLoc(x,y,xSize);
+  return true;
+}
+
+void SgfNode::accumMoves(vector<Move>& moves, int xSize, int ySize, vector<Loc>* passForKoLocs) const {
+  size_t markedPassIdx = SIZE_MAX;
   if(move.pla == C_BLACK) {
     if((move.x == COORD_MAX && move.y == COORD_MAX) ||
-       (move.x == 19 && move.y == 19 && (xSize <= 19 || ySize <= 19))) //handle "tt"
+       (move.x == 19 && move.y == 19 && (xSize <= 19 || ySize <= 19))) { //handle "tt"
+      markedPassIdx = moves.size();
       moves.emplace_back(Board::PASS_LOC,move.pla);
+    }
     else {
       if(move.x >= xSize || move.y >= ySize) propertyFail("Move out of bounds: " + Global::intToString(move.x) + "," + Global::intToString(move.y));
       moves.emplace_back(Location::getLoc(move.x,move.y,xSize),move.pla);
@@ -246,8 +286,10 @@ void SgfNode::accumMoves(vector<Move>& moves, int xSize, int ySize) const {
   }
   if(move.pla == C_WHITE) {
     if((move.x == COORD_MAX && move.y == COORD_MAX) ||
-       (move.x == 19 && move.y == 19 && (xSize <= 19 || ySize <= 19))) //handle "tt"
+       (move.x == 19 && move.y == 19 && (xSize <= 19 || ySize <= 19))) { //handle "tt"
+      markedPassIdx = moves.size();
       moves.emplace_back(Board::PASS_LOC,move.pla);
+    }
     else {
       if(move.x >= xSize || move.y >= ySize) propertyFail("Move out of bounds: " + Global::intToString(move.x) + "," + Global::intToString(move.y));
       moves.emplace_back(Location::getLoc(move.x,move.y,xSize),move.pla);
@@ -260,6 +302,12 @@ void SgfNode::accumMoves(vector<Move>& moves, int xSize, int ySize) const {
       Loc loc = parseSgfLocOrPass(w[i],xSize,ySize);
       moves.emplace_back(loc,P_WHITE);
     }
+  }
+  if(passForKoLocs != nullptr) {
+    passForKoLocs->resize(moves.size(),Board::NULL_LOC);
+    Loc passForKoLoc;
+    if(markedPassIdx != SIZE_MAX && tryGetPassForKoLoc(props.get(),xSize,ySize,passForKoLoc))
+      (*passForKoLocs)[markedPassIdx] = passForKoLoc;
   }
 }
 
@@ -457,6 +505,11 @@ float SgfNode::getKomiOrDefault(float defaultKomi) const {
   bool suc = Global::tryStringToFloat(getSingleProperty("KM"), komi);
   if(!suc)
     propertyFail("Could not parse komi in sgf");
+  //Also rejects NaN. Checked before anything converts komi to an integer, which would be undefined for huge values.
+  //Only a coarse bound here: foxwq and SGFC files write komi such as 7.5 as KM[750], which is decoded below, so the
+  //range accepted elsewhere is checked at the end, on the decoded komi.
+  if(!(komi >= -1e6f && komi <= 1e6f))
+    propertyFail("Komi in sgf is out of range: " + getSingleProperty("KM"));
 
   if(!Rules::komiIsIntOrHalfInt(komi)) {
     //Hack - if the komi is a quarter integer and it looks like a Chinese GoGoD file, then double komi and accept
@@ -476,7 +529,11 @@ float SgfNode::getKomiOrDefault(float defaultKomi) const {
   if(hasProperty("AP")) {
     auto ap = getProperties("AP");
     if (contains(ap,"foxwq") || contains(ap, "SGFC:2.0")) {
-      if(komi == 550 || komi == 275)
+      if(komi == 175)
+        komi = 3.5f;
+      else if(komi == 450 || komi == 225)
+        komi = 4.5f;
+      else if(komi == 550 || komi == 275)
         komi = 5.5f;
       else if(komi == 325 || komi == 650)
         komi = 6.5f;
@@ -484,14 +541,16 @@ float SgfNode::getKomiOrDefault(float defaultKomi) const {
         komi = 7.5f;
       else if(komi == 350 || komi == 700)
         komi = 7.0f;
-      else if(komi == 0)
-        komi = 0.0f;
-      else if(komi == 6.5 || komi == 7.5 || komi == 7)
-      {}
+      else if(komi >= -20.0f && komi <= 20.0f) {
+        //Already an ordinary komi, use it as is
+      }
       else
         propertyFail("Currently no case implemented for foxwq or SGFC komi: " + Global::floatToString(komi));
     }
   }
+
+  if(!(komi >= Rules::MIN_USER_KOMI && komi <= Rules::MAX_USER_KOMI))
+    propertyFail("Komi in sgf is out of range: " + getSingleProperty("KM"));
 
   return komi;
 }
@@ -710,19 +769,21 @@ void Sgf::getPlacements(vector<Move>& moves, int xSize, int ySize) const {
 }
 
 //Gets the longest child if the sgf has branches
-void Sgf::getMoves(vector<Move>& moves, int xSize, int ySize) const {
+void Sgf::getMoves(vector<Move>& moves, int xSize, int ySize, vector<Loc>* passForKoLocs) const {
   moves.clear();
-  getMovesHelper(moves,xSize,ySize);
+  if(passForKoLocs != nullptr)
+    passForKoLocs->clear();
+  getMovesHelper(moves,xSize,ySize,passForKoLocs);
 }
 
-void Sgf::getMovesHelper(vector<Move>& moves, int xSize, int ySize) const {
+void Sgf::getMovesHelper(vector<Move>& moves, int xSize, int ySize, vector<Loc>* passForKoLocs) const {
   const Sgf* sgf = this;
   while(true) {
     checkNonEmpty(sgf->nodes);
     for(size_t i = 0; i<sgf->nodes.size(); i++) {
       if(i > 0 && sgf->nodes[i]->hasPlacements())
         propertyFail("Found stone placements after the root, game records that are not simply ordinary play not currently supported");
-      sgf->nodes[i]->accumMoves(moves,xSize,ySize);
+      sgf->nodes[i]->accumMoves(moves,xSize,ySize,passForKoLocs);
     }
 
     if(sgf->children.size() == 0)
@@ -793,7 +854,7 @@ void Sgf::iterAllUniquePositions(
   bool isRoot = true;
   bool requireUnique = true;
   iterAllPositionsHelper(
-    board,hist,nextPla,rules,xSize,ySize,sampleBuf,uniqueHashes,requireUnique,hashComments,hashParent,flipIfPassOrWFirst,allowGameOver,tolerateIllegalMoves,isRoot,rand,variationTraceNodesBranch,f
+    board,hist,nextPla,rules,xSize,ySize,sampleBuf,uniqueHashes,requireUnique,hashComments,hashParent,flipIfPassOrWFirst,allowGameOver,tolerateIllegalMoves,isRoot,fileName,rand,variationTraceNodesBranch,f
   );
 }
 void Sgf::iterAllPositions(
@@ -824,7 +885,7 @@ void Sgf::iterAllPositions(
   bool hashComments = false;
   bool hashParent = false;
   iterAllPositionsHelper(
-    board,hist,nextPla,rules,xSize,ySize,sampleBuf,uniqueHashes,requireUnique,hashComments,hashParent,flipIfPassOrWFirst,allowGameOver,tolerateIllegalMoves,isRoot,rand,variationTraceNodesBranch,f
+    board,hist,nextPla,rules,xSize,ySize,sampleBuf,uniqueHashes,requireUnique,hashComments,hashParent,flipIfPassOrWFirst,allowGameOver,tolerateIllegalMoves,isRoot,fileName,rand,variationTraceNodesBranch,f
   );
 }
 
@@ -840,6 +901,7 @@ void Sgf::iterAllPositionsHelper(
   bool allowGameOver,
   bool tolerateIllegalMoves,
   bool isRoot,
+  const std::string& rootFileName,
   Rand* rand,
   std::vector<std::pair<int64_t,int64_t>>& variationTraceNodesBranch,
   const std::function<void(PositionSample&,const BoardHistory&,const std::string&)>& f
@@ -895,7 +957,7 @@ void Sgf::iterAllPositionsHelper(
           // Apply the setup faithfully, then simultaneously remove any zero-liberty stones, warning if any were removed.
           int numRemoved = board.setStonesTolerant(buf);
           if(numRemoved > 0) {
-            cerr << "WARNING: Removed " << numRemoved << " zero-liberty stone(s) from illegal setup in " << fileName
+            cerr << "WARNING: Removed " << numRemoved << " zero-liberty stone(s) from illegal setup in " << rootFileName
                  << " SGF trace (branches 0-indexed): " << buildTrace(i) << endl;
           }
         }
@@ -903,7 +965,7 @@ void Sgf::iterAllPositionsHelper(
           bool suc = board.setStonesFailIfNoLibs(buf);
           if(!suc) {
             throw StringError(
-              "Illegal placements in " + fileName + " SGF trace (branches 0-indexed): " + buildTrace(i)
+              "Illegal placements in " + rootFileName + " SGF trace (branches 0-indexed): " + buildTrace(i)
             );
           }
         }
@@ -931,6 +993,15 @@ void Sgf::iterAllPositionsHelper(
         hist.clear(board,nextPla,rules,0);
         hist.setInitialTurnNumber(initialTurnNumber);
       }
+      samplePositionHelper(board,hist,nextPla,sampleBuf,uniqueHashes,requireUnique,hashComments,hashParent,flipIfPassOrWFirst,allowGameOver,comments,f);
+    }
+    //A node that changes nothing but has a PL (naming the side already to move) or a %MARKER% in its comment is
+    //sampled too, so that the marker is seen. Usually this is a duplicate of the previous sample and gets dropped,
+    //but not if that sample was %NOSAMPLE% or if hashComments makes this node's comment count. Plain comments, such
+    //as the result comment on the last node of a resigned game, do not count. Only when requiring uniqueness:
+    //otherwise it would simply repeat the previous sample.
+    else if(requireUnique && !(isRoot && i == 0) && nodes[i]->move.pla == C_EMPTY &&
+            (nodes[i]->hasProperty("PL") || hasPercentMarker(comments))) {
       samplePositionHelper(board,hist,nextPla,sampleBuf,uniqueHashes,requireUnique,hashComments,hashParent,flipIfPassOrWFirst,allowGameOver,comments,f);
     }
 
@@ -968,7 +1039,7 @@ void Sgf::iterAllPositionsHelper(
       // Strict mode: throw on any move that is illegal under tolerance or that violates simple ko
       if(!tolerateIllegalMoves && (!tolerantLegal || simpleKoBanned)) {
         throw StringError(
-          "Illegal move in " + fileName + " effective turn " + Global::int64ToString((int64_t)(hist.moveHistory.size())+hist.initialTurnNumber) + " move " +
+          "Illegal move in " + rootFileName + " effective turn " + Global::int64ToString((int64_t)(hist.moveHistory.size())+hist.initialTurnNumber) + " move " +
           Location::toString(moveLoc, board.x_size, board.y_size) + " SGF trace (branches 0-indexed): " + buildTrace(i)
         );
       }
@@ -977,7 +1048,7 @@ void Sgf::iterAllPositionsHelper(
       // that did nothing - leave the board unchanged but interrupt/reset history. Warn, and do not sample (the
       // position is unchanged from the prior node).
       if(tolerateIllegalMoves && !tolerantLegal) {
-        cerr << "WARNING: Skipping illegal move in " << fileName << " effective turn "
+        cerr << "WARNING: Skipping illegal move in " << rootFileName << " effective turn "
              << ((int64_t)(hist.moveHistory.size())+hist.initialTurnNumber) << " move "
              << Location::toString(moveLoc, board.x_size, board.y_size)
              << " SGF trace (branches 0-indexed): " << buildTrace(i) << endl;
@@ -988,7 +1059,7 @@ void Sgf::iterAllPositionsHelper(
       // We will play the move (it is at least tolerant-legal). In tolerant mode, warn for simple ko violations only;
       // tolerated superko or multi-stone-suicide violations are played silently.
       if(tolerateIllegalMoves && simpleKoBanned) {
-        cerr << "WARNING: Tolerating simple ko violation in " << fileName << " effective turn "
+        cerr << "WARNING: Tolerating simple ko violation in " << rootFileName << " effective turn "
              << ((int64_t)(hist.moveHistory.size())+hist.initialTurnNumber) << " move "
              << Location::toString(moveLoc, board.x_size, board.y_size)
              << " SGF trace (branches 0-indexed): " << buildTrace(i) << endl;
@@ -1029,7 +1100,7 @@ void Sgf::iterAllPositionsHelper(
     std::unique_ptr<BoardHistory> histCopy = std::make_unique<BoardHistory>(hist);
     variationTraceNodesBranch.emplace_back((int64_t)nodes.size(),(int64_t)i);
     children[i]->iterAllPositionsHelper(
-      *copy,*histCopy,nextPla,rules,xSize,ySize,sampleBuf,uniqueHashes,requireUnique,hashComments,hashParent,flipIfPassOrWFirst,allowGameOver,tolerateIllegalMoves,false,rand,variationTraceNodesBranch,f
+      *copy,*histCopy,nextPla,rules,xSize,ySize,sampleBuf,uniqueHashes,requireUnique,hashComments,hashParent,flipIfPassOrWFirst,allowGameOver,tolerateIllegalMoves,false,rootFileName,rand,variationTraceNodesBranch,f
     );
     testAssert(variationTraceNodesBranch.size() > 0);
     variationTraceNodesBranch.erase(variationTraceNodesBranch.begin()+(variationTraceNodesBranch.size()-1));
@@ -1114,6 +1185,11 @@ void Sgf::samplePositionHelper(
     situationHash ^= mixed;
   }
 
+  //Track %NOSAMPLE% positions apart from the rest: each is still delivered only once, but does not count as an
+  //occurrence of its position for a later node that is not %NOSAMPLE%.
+  if(comments.find("%NOSAMPLE%") != string::npos)
+    situationHash.hash1 ^= 0x5bd1e9955bd1e995ULL;
+
   if(requireUnique && contains(uniqueHashes,situationHash))
     return;
   uniqueHashes.insert(situationHash);
@@ -1192,13 +1268,21 @@ string Sgf::PositionSample::toJsonLine(const Sgf::PositionSample& sample) {
     data["metadata"] = sample.metadata;
   if(sample.trainingWeight != 1.0)
     data["trainingWeight"] = sample.trainingWeight;
+  if(sample.rules.size() > 0)
+    data["rules"] = sample.rules;
+  if(sample.encorePhase != 0)
+    data["encorePhase"] = sample.encorePhase;
+  if(sample.exactStart == 1)
+    data["exactStart"] = true;
+  else if(sample.exactStart != 0)
+    data["exactStart"] = sample.exactStart;
   return data.dump();
 }
 
 Sgf::PositionSample Sgf::PositionSample::ofJsonLine(const string& s) {
-  json data = json::parse(s);
   PositionSample sample;
   try {
+    json data = json::parse(s);
     int xSize = data["xSize"].get<int>();
     int ySize = data["ySize"].get<int>();
     sample.board = Board::parseBoard(xSize,ySize,data["board"].get<string>(),'/');
@@ -1234,6 +1318,28 @@ Sgf::PositionSample Sgf::PositionSample::ofJsonLine(const string& s) {
       sample.trainingWeight = data["trainingWeight"].get<double>();
     else
       sample.trainingWeight = 1.0;
+
+    //rules and encorePhase are not validated here, and a value of the wrong type does not fail the whole line,
+    //since a contribute client parses start positions in bulk from the server. Users of the sample validate them.
+    sample.rules = string();
+    if(data.find("rules") != data.end() && !data["rules"].is_null())
+      sample.rules = data["rules"].is_string() ? data["rules"].get<string>() : data["rules"].dump();
+    sample.encorePhase = 0;
+    if(data.find("encorePhase") != data.end() && !data["encorePhase"].is_null()) {
+      sample.encorePhase = -1;
+      if(data["encorePhase"].is_number_integer()) {
+        int64_t encorePhase = data["encorePhase"].get<int64_t>();
+        if(encorePhase >= 0 && encorePhase <= 2)
+          sample.encorePhase = (int)encorePhase;
+      }
+    }
+    sample.exactStart = 0;
+    if(data.find("exactStart") != data.end() && !data["exactStart"].is_null()) {
+      if(data["exactStart"].is_boolean())
+        sample.exactStart = data["exactStart"].get<bool>() ? 1 : 0;
+      else
+        sample.exactStart = -1;
+    }
   }
   catch(nlohmann::detail::exception& e) {
     throw StringError("Error parsing position sample json\n" + s + "\n" + e.what());
@@ -1276,12 +1382,70 @@ Sgf::PositionSample Sgf::PositionSample::previousPosition(double newWeight) cons
   return other;
 }
 
-bool Sgf::PositionSample::tryGetCurrentBoardHistory(const Rules& rules, Player& nextPlaToMove, BoardHistory& hist, const BoardHistoryModes& modes) const {
-  int encorePhase = 0;
+bool Sgf::PositionSample::isValidTrainingWeight(double trainingWeight) {
+  return std::isfinite(trainingWeight) && trainingWeight > 0.0 && trainingWeight < 5.0;
+}
+
+bool Sgf::PositionSample::hasValidWeights(string& errorMessage) const {
+  if(!std::isfinite(weight) || weight < 0.0) {
+    errorMessage = "weight must be finite and nonnegative, got " + Global::doubleToString(weight);
+    return false;
+  }
+  if(!isValidTrainingWeight(trainingWeight)) {
+    errorMessage = "trainingWeight must be greater than 0 and less than 5, got " + Global::doubleToString(trainingWeight);
+    return false;
+  }
+  return true;
+}
+
+bool Sgf::PositionSample::tryGetRulesAndEncorePhase(
+  const Rules& defaultRules, Rules& rulesOut, int& encorePhaseOut, string& errorMessage
+) const {
+  rulesOut = defaultRules;
+  encorePhaseOut = 0;
+
+  Rules parsedRules = defaultRules;
+  if(rules.size() > 0) {
+    if(!Rules::tryParseRules(rules, parsedRules)) {
+      errorMessage = "could not parse rules: " + rules;
+      return false;
+    }
+    parsedRules.komi = defaultRules.komi;
+    parsedRules.friendlyPassOk = defaultRules.friendlyPassOk;
+    parsedRules.whiteHandicapBonusRule = defaultRules.whiteHandicapBonusRule;
+  }
+
+  if(encorePhase < 0 || encorePhase > 2) {
+    errorMessage = "encorePhase must be 0, 1, or 2";
+    return false;
+  }
+  if(exactStart < 0 || exactStart > 1) {
+    errorMessage = "exactStart must be true or false";
+    return false;
+  }
+  int initialEncorePhase = 0;
+  if(encorePhase > 0) {
+    if(parsedRules.scoringRule == Rules::SCORING_TERRITORY)
+      initialEncorePhase = encorePhase;
+    else if(rules.size() > 0) {
+      errorMessage = "encorePhase " + Global::intToString(encorePhase) + " requires territory scoring, but rules are " + rules;
+      return false;
+    }
+  }
+
+  rulesOut = parsedRules;
+  encorePhaseOut = initialEncorePhase;
+  return true;
+}
+
+bool Sgf::PositionSample::tryGetCurrentBoardHistory(const Rules& histRules, Player& nextPlaToMove, BoardHistory& hist, const BoardHistoryModes& modes) const {
+  if(encorePhase < 0 || encorePhase > 2)
+    return false;
+  int initialEncorePhase = histRules.scoringRule == Rules::SCORING_TERRITORY ? encorePhase : 0;
   Player pla = nextPla;
   Board boardCopy = board;
   hist.setModes(modes);
-  hist.clear(boardCopy,pla,rules,encorePhase);
+  hist.clear(boardCopy,pla,histRules,initialEncorePhase);
   int numSampleMoves = (int)moves.size();
   for(int i = 0; i<numSampleMoves; i++) {
     if(!hist.isLegal(boardCopy,moves[i].loc,moves[i].pla))
@@ -1316,6 +1480,12 @@ bool Sgf::PositionSample::isEqualForTesting(const Sgf::PositionSample& other, bo
   if(hintLoc != other.hintLoc)
     return false;
   if(weight != other.weight)
+    return false;
+  if(rules != other.rules)
+    return false;
+  if(encorePhase != other.encorePhase)
+    return false;
+  if(exactStart != other.exactStart)
     return false;
   return true;
 }
@@ -1669,6 +1839,7 @@ CompactSgf::CompactSgf(const Sgf& sgf)
    rootNode(),
    placements(),
    moves(),
+   passForKoLocs(),
    xSize(),
    ySize(),
    depth(),
@@ -1681,7 +1852,7 @@ CompactSgf::CompactSgf(const Sgf& sgf)
   depth = sgf.depth();
 
   sgf.getPlacements(placements, xSize, ySize);
-  sgf.getMoves(moves, xSize, ySize);
+  sgf.getMoves(moves, xSize, ySize, &passForKoLocs);
 
   checkNonEmpty(sgf.nodes);
   rootNode = *(sgf.nodes[0]);
@@ -1694,6 +1865,7 @@ CompactSgf::CompactSgf(Sgf&& sgf)
    rootNode(),
    placements(),
    moves(),
+   passForKoLocs(),
    xSize(),
    ySize(),
    depth(),
@@ -1706,7 +1878,7 @@ CompactSgf::CompactSgf(Sgf&& sgf)
   depth = sgf.depth();
 
   sgf.getPlacements(placements, xSize, ySize);
-  sgf.getMoves(moves, xSize, ySize);
+  sgf.getMoves(moves, xSize, ySize, &passForKoLocs);
 
   checkNonEmpty(sgf.nodes);
   rootNode = std::move(*sgf.nodes[0]);
@@ -1815,7 +1987,24 @@ Rules CompactSgf::getRulesOrWarn(const Rules& defaultRules, const std::function<
 }
 
 
-void CompactSgf::setupInitialBoardAndHist(const Rules& initialRules, Board& board, Player& nextPla, BoardHistory& hist, const BoardHistoryModes& modes) const {
+int CompactSgf::getBeganInEncorePhase() const {
+  if(!rootNode.hasProperty("C"))
+    return 0;
+  const string key = "beganInEncorePhase=";
+  for(const string& comment: rootNode.getProperties("C")) {
+    size_t pos = comment.find(key);
+    if(pos == string::npos)
+      continue;
+    pos += key.size();
+    if(pos < comment.size() && (comment[pos] == '1' || comment[pos] == '2'))
+      return comment[pos] - '0';
+  }
+  return 0;
+}
+
+void CompactSgf::setupInitialBoardAndHist(
+  const Rules& initialRules, Board& board, Player& nextPla, BoardHistory& hist, const BoardHistoryModes& modes, bool useBeganInEncorePhase
+) const {
   Color plPlayer = rootNode.getPLSpecifiedColor();
   if(plPlayer == P_BLACK || plPlayer == P_WHITE)
     nextPla = plPlayer;
@@ -1842,9 +2031,18 @@ void CompactSgf::setupInitialBoardAndHist(const Rules& initialRules, Board& boar
   bool suc = board.setStonesFailIfNoLibs(placements);
   if(!suc)
     throw StringError("setupInitialBoardAndHist: initial board position contains invalid stones or zero-liberty stones");
-  hist = BoardHistory(board,nextPla,initialRules,0,modes);
+  //The cleanup phases exist only under territory scoring. If the caller chose other rules, start in the main phase.
+  int encorePhase = (useBeganInEncorePhase && initialRules.scoringRule == Rules::SCORING_TERRITORY) ? getBeganInEncorePhase() : 0;
+  hist = BoardHistory(board,nextPla,initialRules,encorePhase,modes);
   if(hist.initialTurnNumber < board.numStonesOnBoard())
     hist.initialTurnNumber = board.numStonesOnBoard();
+}
+
+Loc CompactSgf::getReplayLoc(const Board& board, const BoardHistory& hist, int64_t turnIdx) const {
+  Loc passForKoLoc = passForKoLocs[turnIdx];
+  if(moves[turnIdx].loc == Board::PASS_LOC && passForKoLoc != Board::NULL_LOC && hist.isPassForKo(board,passForKoLoc,moves[turnIdx].pla))
+    return passForKoLoc;
+  return moves[turnIdx].loc;
 }
 
 void CompactSgf::playMovesAssumeLegal(Board& board, Player& nextPla, BoardHistory& hist, int64_t turnIdx) const {
@@ -1857,7 +2055,7 @@ void CompactSgf::playMovesAssumeLegal(Board& board, Player& nextPla, BoardHistor
     );
 
   for(int64_t i = 0; i<turnIdx; i++) {
-    hist.makeBoardMoveAssumeLegal(board,moves[i].loc,moves[i].pla,NULL);
+    hist.makeBoardMoveAssumeLegal(board,getReplayLoc(board,hist,i),moves[i].pla,NULL);
     nextPla = getOpp(moves[i].pla);
   }
 }
@@ -1872,20 +2070,22 @@ void CompactSgf::playMovesTolerant(Board& board, Player& nextPla, BoardHistory& 
     );
 
   for(int64_t i = 0; i<turnIdx; i++) {
-    bool suc = hist.makeBoardMoveTolerant(board,moves[i].loc,moves[i].pla,preventEncore);
+    Loc loc = getReplayLoc(board,hist,i);
+    bool suc = hist.makeBoardMoveTolerant(board,loc,moves[i].pla,preventEncore);
     if(!suc)
-      throw StringError("Illegal move in " + fileName + " turn " + Global::int64ToString(i) + " move " + Location::toString(moves[i].loc, board.x_size, board.y_size));
+      throw StringError("Illegal move in " + fileName + " turn " + Global::int64ToString(i) + " move " + Location::toString(loc, board.x_size, board.y_size));
     nextPla = getOpp(moves[i].pla);
   }
 }
 
 void CompactSgf::setupBoardAndHistAssumeLegal(const Rules& initialRules, Board& board, Player& nextPla, BoardHistory& hist, int64_t turnIdx, const BoardHistoryModes& modes) const {
-  setupInitialBoardAndHist(initialRules, board, nextPla, hist, modes);
+  const bool useBeganInEncorePhase = true;
+  setupInitialBoardAndHist(initialRules, board, nextPla, hist, modes, useBeganInEncorePhase);
   playMovesAssumeLegal(board, nextPla, hist, turnIdx);
 }
 
 void CompactSgf::setupBoardAndHistTolerant(const Rules& initialRules, Board& board, Player& nextPla, BoardHistory& hist, int64_t turnIdx, bool preventEncore, const BoardHistoryModes& modes) const {
-  setupInitialBoardAndHist(initialRules, board, nextPla, hist, modes);
+  setupInitialBoardAndHist(initialRules, board, nextPla, hist, modes, !preventEncore);
   playMovesTolerant(board, nextPla, hist, turnIdx, preventEncore);
 }
 
@@ -1994,16 +2194,19 @@ void WriteSgf::writeSgf(
   );
 }
 
-void WriteSgf::writeSgf(
+//Writes the game given by initialBoard, initialPla, initialEncorePhase and moves, as described for writeSgfForMoves.
+static void writeSgfHelper(
   ostream& out, const string& bName, const string& wName,
   const BoardHistory& endHist,
+  const Board& initialBoard, Player initialPla, int initialEncorePhase, int handicapForSgf,
+  const vector<Move>& moves, const vector<Loc>& passForKoLocs,
   const FinishedGameData* gameData,
   bool tryNicerRulesString,
   bool omitResignPlayerMove,
   double overrideFinishedWhiteScore,
   const std::vector<std::string>& extraComments
 ) {
-  const Board& initialBoard = endHist.initialBoard;
+  testAssert(moves.size() == passForKoLocs.size());
   const Rules& rules = endHist.rules;
 
   int xSize = initialBoard.x_size;
@@ -2015,20 +2218,11 @@ void WriteSgf::writeSgf(
     out << "SZ[" << xSize << ":" << ySize << "]";
   out << "PB[" << bName << "]";
   out << "PW[" << wName << "]";
-
-  if(gameData != NULL) {
-    out << "HA[" << gameData->handicapForSgf << "]";
-  }
-  else {
-    BoardHistory histCopy(endHist);
-    //Always use true for computing the handicap value that goes into an sgf
-    histCopy.setAssumeMultipleStartingBlackMovesAreHandicap(true);
-    out << "HA[" << histCopy.computeNumHandicapStones() << "]";
-  }
+  out << "HA[" << handicapForSgf << "]";
 
   out << "KM[" << rules.komi << "]";
   out << "RU[" << (tryNicerRulesString ? rules.toStringNoKomiMaybeNice() : rules.toStringNoKomi()) << "]";
-  printGameResult(out,endHist,overrideFinishedWhiteScore);
+  WriteSgf::printGameResult(out,endHist,overrideFinishedWhiteScore);
 
   bool hasAB = false;
   for(int y = 0; y<ySize; y++) {
@@ -2060,6 +2254,21 @@ void WriteSgf::writeSgf(
         out << "]";
       }
     }
+  }
+
+  //Readers take the first player from the first move, or if there are no moves, assume white if the setup stones
+  //are all black and black otherwise. Record it explicitly only when that would be wrong.
+  {
+    const bool firstMoveIsOmittedResign =
+      omitResignPlayerMove && moves.size() == 1 && endHist.isGameFinished && endHist.isResignation &&
+      endHist.winner == getOpp(moves[0].pla);
+    Player inferredPla;
+    if(moves.size() > 0 && !firstMoveIsOmittedResign)
+      inferredPla = moves[0].pla;
+    else
+      inferredPla = (hasAB && !hasAW) ? P_WHITE : P_BLACK;
+    if(inferredPla != initialPla)
+      out << "PL[" << (initialPla == P_WHITE ? "W" : "B") << "]";
   }
 
   size_t startTurnIdx = 0;
@@ -2105,7 +2314,14 @@ void WriteSgf::writeSgf(
       commentOut << "," << "bTimeUsed=" << gameData->bTimeUsed;
       commentOut << "," << "wTimeUsed=" << gameData->wTimeUsed;
     }
-    testAssert(endHist.moveHistory.size() <= startTurnIdx + gameData->whiteValueTargetsByTurn.size());
+    testAssert(moves.size() <= startTurnIdx + gameData->whiteValueTargetsByTurn.size());
+  }
+
+  //Self-play game data records this above. Otherwise record it here, so that reading the SGF back starts in that phase.
+  if(gameData == NULL && initialEncorePhase != 0) {
+    if(commentOut.str().length() > 0)
+      commentOut << ",";
+    commentOut << "beganInEncorePhase=" << initialEncorePhase;
   }
 
   if(extraComments.size() > 0) {
@@ -2118,33 +2334,25 @@ void WriteSgf::writeSgf(
     out << "C[" << commentOut.str() << "]";
 
   string comment;
-  Board board(initialBoard);
-  //Replay faithfully under the same BoardHistoryModes the game was played with.
-  BoardHistory hist(board,endHist.initialPla,endHist.rules,endHist.initialEncorePhase,endHist.modes);
-  for(size_t i = 0; i<endHist.moveHistory.size(); i++) {
+  for(size_t i = 0; i<moves.size(); i++) {
     comment.clear();
     out << ";";
 
-    Loc loc = endHist.moveHistory[i].loc;
-    Player pla = endHist.moveHistory[i].pla;
+    Loc loc = moves[i].loc;
+    Player pla = moves[i].pla;
 
-    bool isResignMove = endHist.isGameFinished && endHist.isResignation && endHist.winner == getOpp(pla) && i+1 == endHist.moveHistory.size();
+    bool isResignMove = endHist.isGameFinished && endHist.isResignation && endHist.winner == getOpp(pla) && i+1 == moves.size();
     if(!(omitResignPlayerMove && isResignMove)) {
       if(pla == P_BLACK)
         out << "B[";
       else
         out << "W[";
-
-      bool isPassForKo = hist.isPassForKo(board,loc,pla);
-      if(isPassForKo)
-        writeSgfLoc(out,Board::PASS_LOC,xSize,ySize);
-      else
-        writeSgfLoc(out,loc,xSize,ySize);
+      writeSgfLoc(out,loc,xSize,ySize);
       out << "]";
 
-      if(isPassForKo) {
+      if(passForKoLocs[i] != Board::NULL_LOC) {
         out << "TR[";
-        writeSgfLoc(out,loc,xSize,ySize);
+        writeSgfLoc(out,passForKoLocs[i],xSize,ySize);
         out << "]";
         comment += "Pass for ko";
       }
@@ -2204,7 +2412,7 @@ void WriteSgf::writeSgf(
       }
     }
 
-    if(endHist.isGameFinished && i+1 == endHist.moveHistory.size()) {
+    if(endHist.isGameFinished && i+1 == moves.size()) {
       if(comment.length() > 0)
         comment += " ";
       comment += "result=" + WriteSgf::gameResultNoSgfTag(endHist,overrideFinishedWhiteScore);
@@ -2218,9 +2426,77 @@ void WriteSgf::writeSgf(
 
     if(comment.length() > 0)
       out << "C[" << comment << "]";
-
-    hist.makeBoardMoveAssumeLegal(board,loc,pla,NULL);
-
   }
   out << ")";
+}
+
+void WriteSgf::writeSgf(
+  ostream& out, const string& bName, const string& wName,
+  const BoardHistory& endHist,
+  const FinishedGameData* gameData,
+  bool tryNicerRulesString,
+  bool omitResignPlayerMove,
+  double overrideFinishedWhiteScore,
+  const std::vector<std::string>& extraComments
+) {
+  int handicapForSgf;
+  if(gameData != NULL)
+    handicapForSgf = gameData->handicapForSgf;
+  else {
+    BoardHistory histCopy(endHist);
+    //Always use true for computing the handicap value that goes into an sgf
+    histCopy.setAssumeMultipleStartingBlackMovesAreHandicap(true);
+    handicapForSgf = histCopy.computeNumHandicapStones();
+  }
+
+  //BoardHistory records a pass for ko as a move at the ko. Write it as a marked pass.
+  //Replay faithfully from the same initial state the game was played from.
+  vector<Move> moves;
+  vector<Loc> passForKoLocs;
+  Board board(endHist.initialBoard);
+  BoardHistory hist = endHist.copyToInitial();
+  for(size_t i = 0; i<endHist.moveHistory.size(); i++) {
+    Loc loc = endHist.moveHistory[i].loc;
+    Player pla = endHist.moveHistory[i].pla;
+    if(hist.isPassForKo(board,loc,pla)) {
+      moves.push_back(Move(Board::PASS_LOC,pla));
+      passForKoLocs.push_back(loc);
+    }
+    else {
+      moves.push_back(Move(loc,pla));
+      passForKoLocs.push_back(Board::NULL_LOC);
+    }
+    hist.makeBoardMoveAssumeLegal(board,loc,pla,NULL);
+  }
+
+  writeSgfHelper(
+    out,bName,wName,endHist,endHist.initialBoard,endHist.initialPla,endHist.initialEncorePhase,handicapForSgf,
+    moves,passForKoLocs,gameData,tryNicerRulesString,omitResignPlayerMove,overrideFinishedWhiteScore,extraComments
+  );
+}
+
+void WriteSgf::writeSgfForMoves(
+  ostream& out, const string& bName, const string& wName,
+  const BoardHistory& endHist,
+  const Board& initialBoard, Player initialPla, int initialEncorePhase,
+  const vector<Move>& moves, const vector<Loc>& passForKoLocs,
+  bool tryNicerRulesString,
+  double overrideFinishedWhiteScore
+) {
+  //Count handicap stones from the game being written, which may differ from the one endHist was made from. Count them
+  //the way endHist does, so that the handicap agrees with the result.
+  int handicapForSgf;
+  {
+    BoardHistory hist(initialBoard,initialPla,endHist.rules,0,endHist.modes);
+    hist.setAssumeMultipleStartingBlackMovesAreHandicap(endHist.assumeMultipleStartingBlackMovesAreHandicap);
+    hist.setOverrideNumHandicapStones(endHist.overrideNumHandicapStones);
+    for(size_t i = 0; i<moves.size() && !hist.scoringState.handicapCountIsFinal(); i++)
+      hist.scoringState.updateHandicapCountAfterMove(moves[i].loc,moves[i].pla);
+    handicapForSgf = hist.computeNumHandicapStones();
+  }
+
+  writeSgfHelper(
+    out,bName,wName,endHist,initialBoard,initialPla,initialEncorePhase,handicapForSgf,
+    moves,passForKoLocs,NULL,tryNicerRulesString,false,overrideFinishedWhiteScore,std::vector<std::string>()
+  );
 }

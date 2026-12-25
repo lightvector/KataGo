@@ -4,7 +4,9 @@ training step, so that throughput benchmarks measure the same code that real
 training runs.
 
 Optimization toggles are controlled by environment variables.
-Set to "0" to disable an optimization.
+Set to "0" to disable an optimization. The toggles whose best value depends on the hardware and setup can also
+come from a performance config written by tune_training_perf.py, selected with KATAGO_PERF_CONFIG=<path>; see
+katago/train/perf_config.py. An environment variable takes precedence over the config.
 
 Model-side flags (read in katago/train/model_pytorch.py):
 KATAGO_FUSED_QKV_PROJ (default 1):
@@ -17,18 +19,28 @@ KATAGO_FUSED_ROPE_BACKWARD (default 1):
   katago/train/fused_rope.py: one forward kernel writing Q/K/V in attention layout, and one backward
   kernel writing the packed Q/K/V gradient directly. Only safe under torch.compile when the trunk is
   compiled per block (KATAGO_COMPILE_PER_BLOCK). See configure_model_for_compile.
+KATAGO_FUSED_QK_NORM (default 1):
+  With attention_qk_norm and KATAGO_FUSED_ROPE_BACKWARD, fold the per-head Q/K RMSNorm into the
+  fused RoPE Triton kernels (katago/train/fused_rope.py:learnable_rope_qkn), avoiding extra passes
+  and saved Q/K activations.
+KATAGO_FLEX_KERNEL_OPTIONS (default 1):
+  For head dim 32, run flex attention with launch options measured faster than flex's built-in
+  defaults (katago/train/model_pytorch.py:get_flex_kernel_options).
+KATAGO_FUSED_ROPE_PENALTY_NORMS (default 1):
+  With the attention logit penalty and KATAGO_FUSED_ROPE_BACKWARD, compute the squared Q/K row norms
+  the penalty uses inside the fused RoPE kernels, and add the penalty's gradient in their backward
+  kernel, instead of an extra pass over the Q and K gradients.
 
 KATAGO_COMPILE_MODE (default "default"):
   torch.compile mode for the model and compiled loss.
   "max-autotune-no-cudagraphs" trades minutes of extra compile/tuning time for a few percent throughput.
   It retunes per GPU model, per batch size, so it should be re-measured on each machine.
+  "max-autotune" adds CUDA graphs and only works with KATAGO_COMPILE_PER_BLOCK=0.
 KATAGO_MODEL_NORMS_ONLY_AT_PRINT (default 1):
   Compute model norm metrics only on logging batches instead of every batch.
 KATAGO_COMPILE_TRAINING_LOSS (default 1):
   torch.compile the loss/metrics computation separately from the model.
 KATAGO_DDP_STATIC_GRAPH (default 1): enable DDP static-graph mode.
-KATAGO_DDP_GRADIENT_AS_BUCKET_VIEW (default 1):
-  Gradients are views of DDP reduction buckets, saving a copy.
 KATAGO_DDP_BROADCAST_BUFFERS (default depends on norm kind):
   Skip DDP's per-forward buffer broadcast for plain batch norm, where training-mode
   forwards do not consume the running statistics. Batch renorm does consume
@@ -45,6 +57,10 @@ KATAGO_DDP_BF16_GRAD_COMPRESSION (default 0):
   Under DDP, all-reduce gradients in bf16 (PyTorch's bf16_compress_hook) instead of fp32,
   halving gradient communication. This rounds each gradient to bf16 before averaging, a
   numerics change, so it is opt-in.
+KATAGO_DDP_BUCKET_CAP_MB (default: PyTorch's DDP default, 25):
+  Size of DDP's gradient all-reduce buckets in MB.
+KATAGO_PREFERRED_BLAS (default: PyTorch's choice):
+  "cublas" or "cublaslt", the library PyTorch uses for matmuls (torch.backends.cuda.preferred_blas_library).
 KATAGO_COMPILE_PER_BLOCK (default 1):
   Under torch.compile, compile the model as one graph per trunk block (plus an embedding graph and
   a heads graph) instead of one graph for the whole model. See Model.compile_per_block_trunk.
@@ -62,6 +78,20 @@ KATAGO_COMPILE_PER_BLOCK (default 1):
   as a single graph. This is a separate mechanism from DDPOptimizer's graph splitting, which
   stays at its own setting. With -no-compile none of this applies and the fused kernels simply run
   in eager mode.
+KATAGO_ATTENTION_KERNEL (default "flex"):
+  Attention kernel of the unpacked trunk: "flex" for flex attention, or "board" for the Triton kernels in
+  katago/train/board_attention.py, faster on some GPUs. Packed tokens (below) use their own kernel.
+KATAGO_FUSED_SWIGLU_PERSISTENT (default 0):
+  "1" uses the persistent variant of the fused SwiGLU kernel (katago/train/fused_swiglu.py), on GPUs of
+  compute capability 9.0 or higher where a trial launch succeeds; faster on H100/H200. Set by
+  tune_training_perf.py where it measures faster.
+KATAGO_PACKED_TOKENS (default 1):
+  Run the trunk on the on-board tokens only, all boards of the batch packed into one sequence (see
+  Model.packed_tokens). Skips the work on off-board positions, about 9% of all positions in typical
+  training data. Used when the model is on a CUDA device, the trunk is compiled per block and every
+  attention layer uses the fused RoPE kernels (Model.supports_packed_tokens). Same outputs up to
+  rounding, except the attention logit penalty, which then ignores off-board positions and always
+  takes its norms from the fused RoPE kernels (KATAGO_FUSED_ROPE_PENALTY_NORMS has no effect).
 """
 
 import logging
@@ -73,10 +103,13 @@ import torch
 import torch._dynamo
 from torch.nn.parallel import DistributedDataParallel
 
+from . import perf_config
+
 
 def env_flag(name: str, default: bool) -> bool:
-    """Read a boolean environment flag, accepting only the exact values 0 and 1."""
-    value = os.environ.get(name)
+    """Read a boolean environment flag, accepting only the exact values 0 and 1. Performance toggles
+    (perf_config.SETTING_NAMES) can also come from the performance config, see katago/train/perf_config.py."""
+    value = perf_config.get_setting(name) if name in perf_config.SETTING_NAMES else os.environ.get(name)
     if value is None:
         return default
     if value == "0":
@@ -94,7 +127,7 @@ _ALLOWED_COMPILE_MODES = (
 
 
 def get_compile_mode() -> str:
-    mode = os.environ.get("KATAGO_COMPILE_MODE", "default")
+    mode = perf_config.get_setting("KATAGO_COMPILE_MODE") or "default"
     if mode in _ALLOWED_COMPILE_MODES:
         return mode
     allowed = "|".join(_ALLOWED_COMPILE_MODES)
@@ -147,13 +180,43 @@ def align_conv1x1_weight_strides_for_ddp(raw_model) -> int:
     return aligned_count
 
 
+def apply_preferred_blas():
+    """Apply KATAGO_PREFERRED_BLAS ("cublas" or "cublaslt"), the library torch uses for matmuls. Unset leaves
+    torch's own choice."""
+    blas = perf_config.get_setting("KATAGO_PREFERRED_BLAS")
+    if blas is None:
+        return
+    if blas not in ("cublas", "cublaslt"):
+        raise ValueError(f"KATAGO_PREFERRED_BLAS must be cublas or cublaslt, got {blas!r}")
+    torch.backends.cuda.preferred_blas_library(blas)
+
+
+def disable_compiled_backward_autocast():
+    """Make compiled models run each backward op in the precision of its forward op, as uncompiled models do.
+
+    By default torch.compile assumes that backward() is called inside the autocast region of the forward pass. The backward
+    matmuls of the output heads then run in FP16 even though the heads disable autocast to run in FP32.
+    This is a global setting that is read when a model is first traced, so it must be set before the first forward pass.
+    """
+    import torch._functorch.config
+    if hasattr(torch._functorch.config, "backward_pass_autocast"):
+        torch._functorch.config.backward_pass_autocast = "off"
+    else:
+        logging.warning(
+            "This PyTorch version has no backward_pass_autocast setting, so the compiled backward pass of the output "
+            "heads may run in FP16 instead of FP32"
+        )
+
+
 def wrap_model_for_training(raw_model, device, world_size: int, no_compile: bool):
     """Apply torch.compile and DDP without changing ownership of raw_model.
 
     Must be called before the optimizer is constructed because 1x1 conv stride alignment can replace Parameter objects.
     """
+    apply_preferred_blas()
     compile_mode = None if no_compile else get_compile_mode()
     if not no_compile:
+        disable_compiled_backward_autocast()
         configure_model_for_compile(raw_model)
     if world_size <= 1:
         logging.info(
@@ -165,7 +228,6 @@ def wrap_model_for_training(raw_model, device, world_size: int, no_compile: bool
         return torch.compile(raw_model, mode=compile_mode)
 
     static_graph = env_flag("KATAGO_DDP_STATIC_GRAPH", default=True)
-    gradient_as_bucket_view = env_flag("KATAGO_DDP_GRADIENT_AS_BUCKET_VIEW", default=True)
     align_conv1x1_weight_strides = env_flag("KATAGO_DDP_ALIGN_CONV1X1_WEIGHT_STRIDES", default=True)
     aligned_conv1x1_count = (
         align_conv1x1_weight_strides_for_ddp(raw_model)
@@ -200,7 +262,6 @@ def wrap_model_for_training(raw_model, device, world_size: int, no_compile: bool
     logging.info(
         f"Training model wrapper: DDP world_size={world_size}, compile={not no_compile}, "
         f"compile_mode={compile_mode}, static_graph={static_graph}, "
-        f"gradient_as_bucket_view={gradient_as_bucket_view}, "
         f"broadcast_buffers={broadcast_buffers}, aligned_conv1x1_weights={aligned_conv1x1_count}, "
         f"dynamo_optimize_ddp={optimize_ddp if not no_compile else 'n/a'}"
     )
@@ -208,11 +269,14 @@ def wrap_model_for_training(raw_model, device, world_size: int, no_compile: bool
     ddp_kwargs = {
         "device_ids": [device],
         "broadcast_buffers": broadcast_buffers,
+        # Gradients are views of DDP's reduction buckets, saving a copy into and out of them every step.
+        "gradient_as_bucket_view": True,
     }
     if static_graph:
         ddp_kwargs["static_graph"] = True
-    if gradient_as_bucket_view:
-        ddp_kwargs["gradient_as_bucket_view"] = True
+    bucket_cap_mb = perf_config.get_setting("KATAGO_DDP_BUCKET_CAP_MB")
+    if bucket_cap_mb is not None:
+        ddp_kwargs["bucket_cap_mb"] = float(bucket_cap_mb)
 
     if no_compile:
         ddp_model = DistributedDataParallel(raw_model, **ddp_kwargs)
@@ -232,20 +296,36 @@ def configure_model_for_compile(raw_model, per_block=None):
     per_block None means KATAGO_COMPILE_PER_BLOCK decides. True/False forces it (when supported).
 
     With per-block compilation the trunk blocks are compiled without the input-embedding and head
-    convolutions in their graphs. That matters for the fused RoPE custom ops (KATAGO_FUSED_ROPE_BACKWARD):
-    in a graph that also contains convolutions, inductor's convolution layout optimization copies the
-    ops' 4D outputs into channels-last order for flex attention, and the flex attention backward
-    template then produces garbage gradients for some head counts (observed with PyTorch 2.10 on a
-    6-head model: every gradient nonfinite at batch sizes of 128 or more). Disabling that inductor
-    optimization instead costs several percent of throughput on these models. So when the model is
-    compiled as a single graph, the fused Q/K/V projection and RoPE path is turned off here.
+    convolutions in their graphs. That matters for flex attention: in a graph that also contains
+    convolutions, inductor's convolution layout optimization reorders tensors feeding the flex
+    attention kernels into channels-last order, and the compiled model then computes wrong outputs
+    and gradients for many models, with or without the fused RoPE custom ops
+    (KATAGO_FUSED_ROPE_BACKWARD). This is an inductor bug, seen with PyTorch 2.10. Disabling that
+    optimization costs several percent of throughput, so it is only done when a flex-attention model
+    is compiled as a single graph, where the fused Q/K/V projection and RoPE path is also turned off.
     """
     if per_block is None:
         per_block = env_flag("KATAGO_COMPILE_PER_BLOCK", default=True)
     if per_block and not raw_model.supports_per_block_compile():
         logging.info("Model does not support per-block compilation, compiling it as a single graph instead")
         per_block = False
+    if per_block and get_compile_mode() == "max-autotune":
+        # CUDA graph trees reuse a graph's output memory on its next replay, and the per-block trunk replays one
+        # compiled graph for every block, so each block's output would be overwritten while it is still needed.
+        raise ValueError(
+            "KATAGO_COMPILE_MODE=max-autotune uses CUDA graphs, which do not work with the per-block compiled trunk "
+            "(KATAGO_COMPILE_PER_BLOCK, on by default for transformers): one compiled graph runs every block, and each "
+            "run overwrites the previous block's output. Use KATAGO_COMPILE_MODE=max-autotune-no-cudagraphs instead.")
     raw_model.compile_per_block_trunk = per_block
+    _configure_persistent_swiglu(raw_model)
+    raw_model.packed_tokens = False
+    if env_flag("KATAGO_PACKED_TOKENS", default=True):
+        on_cuda = next(raw_model.parameters()).device.type == "cuda"
+        if per_block and on_cuda and raw_model.supports_packed_tokens():
+            raw_model.packed_tokens = True
+            logging.info("Running the trunk on packed on-board tokens (KATAGO_PACKED_TOKENS=1)")
+        elif raw_model.supports_per_block_compile():
+            logging.info("Not packing on-board tokens: needs the per-block compiled trunk and the fused RoPE attention kernels")
     if per_block:
         # Without the attention logit penalty the block unit compiles to a few variants (first
         # block or not, train/eval). With the penalty, dynamo guards on the length of the list the
@@ -258,8 +338,15 @@ def configure_model_for_compile(raw_model, per_block=None):
         logging.info("Compiling the trunk as one graph per block (KATAGO_COMPILE_PER_BLOCK=1)")
     else:
         # The fused SwiGLU kernel stays on. Its custom op's output is 2D and feeds an ordinary
-        # matmul, so the layout re-ordering that breaks the RoPE op's outputs does not apply to it.
+        # matmul, so the layout re-ordering that breaks flex attention does not apply to it.
         logging.info("Compiling the model as a single graph")
+        if getattr(raw_model, "use_flex_attention", False):
+            import torch._inductor.config as inductor_config
+            inductor_config.layout_optimization = False
+            logging.info(
+                "Disabled inductor's convolution layout optimization: it makes flex attention compute wrong "
+                "results in a single-graph compile (see configure_model_for_compile)"
+            )
         if raw_model.disable_fused_attention_kernels():
             logging.info(
                 "Disabled the fused Q/K/V projection and RoPE kernels: they are only safe under "
@@ -267,19 +354,33 @@ def configure_model_for_compile(raw_model, per_block=None):
             )
 
 
+def _configure_persistent_swiglu(raw_model):
+    from .model_pytorch import TransformerFFNBlock
+    from . import fused_swiglu
+    blocks = [m for m in raw_model.modules() if isinstance(m, TransformerFFNBlock) and m.fused_swiglu_kernel]
+    for m in blocks:
+        m.fused_swiglu_persistent = False
+    if not fused_swiglu.PERSISTENT or not blocks:
+        return
+    device = next(raw_model.parameters()).device
+    used = 0
+    for m in blocks:
+        if device.type == "cuda" and fused_swiglu.persistent_usable(device, m.c_main, m.ffn_dim):
+            m.fused_swiglu_persistent = True
+            used += 1
+    if used == len(blocks):
+        logging.info("Using the persistent fused SwiGLU kernels (KATAGO_FUSED_SWIGLU_PERSISTENT=1)")
+    else:
+        logging.warning(f"KATAGO_FUSED_SWIGLU_PERSISTENT=1, but the persistent fused SwiGLU kernels are usable in only {used} "
+                        f"of {len(blocks)} FFN blocks on this GPU (see the warnings above, if any). The others use the "
+                        "default fused kernel.")
+
+
 def _maybe_register_ddp_comm_hook(ddp_model):
     if env_flag("KATAGO_DDP_BF16_GRAD_COMPRESSION", default=False):
         from torch.distributed.algorithms.ddp_comm_hooks import default_hooks
         ddp_model.register_comm_hook(state=None, hook=default_hooks.bf16_compress_hook)
         logging.info("DDP: all-reducing gradients in bf16 (KATAGO_DDP_BF16_GRAD_COMPRESSION=1)")
-
-
-def maybe_enable_compiled_autograd():
-    """Experimental: capture the backward pass (including DDP hooks) with
-    compiled autograd for additional fusion. Off by default."""
-    if env_flag("KATAGO_COMPILED_AUTOGRAD", default=False):
-        torch._dynamo.config.compiled_autograd = True
-        logging.info("Compiled autograd enabled")
 
 
 def get_model_norms_only_at_print() -> bool:

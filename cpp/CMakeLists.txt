@@ -804,7 +804,6 @@ elseif(USE_BACKEND STREQUAL "METAL")
   if(NOT "${CMAKE_CXX_COMPILER_ID}" STREQUAL "AppleClang")
     message(FATAL_ERROR "Project requires building with AppleClang. Have ${CMAKE_CXX_COMPILER_ID}")
   endif()
-  add_subdirectory(external/katagocoreml)
   list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/external/macos/cmake/modules")
 
   if (NOT CMAKE_OSX_SYSROOT)
@@ -814,6 +813,18 @@ elseif(USE_BACKEND STREQUAL "METAL")
   include(InitializeSwift)
   include(AddSwift)
   set(CMAKE_OSX_DEPLOYMENT_TARGET 13.0)
+  # CMake does not pass the deployment target to swiftc, which also links katago.
+  if(NOT CMAKE_Swift_FLAGS MATCHES "-target " AND NOT CMAKE_Swift_COMPILER_TARGET)
+    list(LENGTH CMAKE_OSX_ARCHITECTURES numOsxArchs)
+    if(numOsxArchs EQUAL 1)
+      set(swiftTargetArch "${CMAKE_OSX_ARCHITECTURES}")
+    else()
+      set(swiftTargetArch "${CMAKE_SYSTEM_PROCESSOR}")
+    endif()
+    string(APPEND CMAKE_Swift_FLAGS " -target ${swiftTargetArch}-apple-macosx${CMAKE_OSX_DEPLOYMENT_TARGET}")
+  endif()
+  # After the deployment target is set, so that katagocoreml is built for it too.
+  add_subdirectory(external/katagocoreml)
   set(NEURALNET_BACKEND_SOURCES
     neuralnet/metalbackend.cpp
     )
@@ -850,6 +861,9 @@ elseif(USE_BACKEND STREQUAL "DISTRIBUTED")
     )
 elseif(USE_BACKEND STREQUAL "ONNX")
   message(STATUS "-DUSE_BACKEND=ONNX, using ONNX Runtime backend.")
+  if(BUILD_DISTRIBUTED)
+    message(FATAL_ERROR "BUILD_DISTRIBUTED is not supported with the ONNX backend. Its execution providers and drivers vary widely and can be buggy or unreliable. Use a different backend to contribute to distributed training.")
+  endif()
   set(NEURALNET_BACKEND_SOURCES
     neuralnet/onnxbackend.cpp
     )
@@ -904,10 +918,14 @@ elseif(USE_BACKEND STREQUAL "ROCM")
   # rocmbackend.cpp, rocmutils.cpp, and rocmhelpers.hip are thin wrappers around
   # cudaandrocmbackend.inc, cudaandrocmutils.inc, and cudaandrocmhelpers.inc, which are shared
   # with the CUDA backend (tracked via compiler depfiles, so they do not appear here).
+  # rocmkernels.hip holds the ROCm-only kernels with no CUDA counterpart, and rocmmmagemm.hip the
+  # matrix core GEMMs with fused epilogues (built for every arch, with bodies only where they apply).
   set(NEURALNET_BACKEND_SOURCES
     neuralnet/rocmbackend.cpp
     neuralnet/rocmutils.cpp
     neuralnet/rocmhelpers.hip
+    neuralnet/rocmkernels.hip
+    neuralnet/rocmmmagemm.hip
   )
 
 elseif(USE_BACKEND STREQUAL "")
@@ -1203,12 +1221,10 @@ elseif(USE_BACKEND STREQUAL "TENSORRT")
 
   find_library(TENSORRT_LIBRARY NAMES nvinfer nvinfer_${TENSORRT_VERSION_MAJOR} HINTS ${TENSORRT_ROOT_DIR} PATH_SUFFIXES lib)
 
-  # Version 8 is required for serializing the builder timing cache.
-  # Version 8.2 is required for eliminating the global logger for Builder and Runtime.
-  # Version 8.5 is required for eliminating many deprecated APIs and adopting new features.
-  # Version 8.6 is for CUDA 12 support and further reduction in initialization time.
-  if(TENSORRT_VERSION VERSION_LESS 8.5)
-    message(FATAL_ERROR "TensorRT 8.5 or greater is required but ${TENSORRT_VERSION} was found.")
+  # TensorRT versions before 10 cannot parse the ONNX graphs this backend builds (see the version check
+  # at the top of trtbackend.cpp).
+  if(TENSORRT_VERSION VERSION_LESS 10.0)
+    message(FATAL_ERROR "TensorRT 10.0 or greater is required but ${TENSORRT_VERSION} was found.")
   endif()
   include_directories(SYSTEM ${CUDAToolkit_INCLUDE_DIRS} ${TENSORRT_INCLUDE_DIR}) #SYSTEM is for suppressing some compiler warnings in thrust libraries
   target_link_libraries(katago CUDA::cudart_static ${TENSORRT_LIBRARY})
@@ -1317,7 +1333,7 @@ elseif(USE_BACKEND STREQUAL "ROCM")
                    HINTS ${CMAKE_PREFIX_PATH} ENV ROCM_PATH ENV HIP_PATH /opt/rocm
                    PATH_SUFFIXES lib lib64)
     endif()
-    
+
     if(NOT HIP_INCLUDE_DIR OR NOT HIP_RUNTIME_LIB)
       if(WIN32)
         message(FATAL_ERROR "HIP headers or runtime NOT found; install HIP SDK for Windows or set CMAKE_PREFIX_PATH to HIP SDK installation path.")
@@ -1344,7 +1360,7 @@ elseif(USE_BACKEND STREQUAL "ROCM")
         else()
           set(_lib_names MIOpen)
         endif()
-        find_library(${_pkg}_LIB 
+        find_library(${_pkg}_LIB
                      NAMES ${_lib_names}
                      HINTS ${CMAKE_PREFIX_PATH} ENV HIP_PATH ENV ROCM_PATH
                      PATH_SUFFIXES lib bin)
@@ -1361,7 +1377,7 @@ elseif(USE_BACKEND STREQUAL "ROCM")
                      HINTS ${CMAKE_PREFIX_PATH} ENV ROCM_PATH ENV HIP_PATH /opt/rocm
                      PATH_SUFFIXES lib lib64)
       endif()
-      
+
       if(${_pkg}_LIB)
         add_library(roc::${_pkg} UNKNOWN IMPORTED)
         set_target_properties(roc::${_pkg} PROPERTIES
@@ -1387,7 +1403,7 @@ elseif(USE_BACKEND STREQUAL "ROCM")
   else()
     message(FATAL_ERROR "Neither 'MIOpen' nor 'roc::miopen' imported target exists after find_package + fallback. This is a bug in the ROCM backend detection logic in cpp/CMakeLists.txt.")
   endif()
-  
+
   target_link_libraries(katago
     hip::device          # HIP runtime & kernel offload
     roc::hipblas         # BLAS
@@ -1631,6 +1647,123 @@ elseif(USE_BACKEND STREQUAL "ROCM")
     endif()
     target_compile_definitions(katago PRIVATE KATAGO_ROCM_HAS_CK_FMHA=0)
   endif()
+
+  # ---------- Optional CK DPP GEMM (RDNA2) ----------
+  # Composable Kernel's DPP GEMM kernels beat rocBLAS on many transformer projection GEMM shapes on
+  # gfx103x (the backend picks per shape at runtime, see rocmckgemm.h). Newer GPUs have matrix cores,
+  # which the backend's own kernels (rocmmmagemm.hip) use instead, and CK's headers are slow to
+  # compile, so rocmckgemm.hip is built as a separate object for just the gfx103x archs of the build,
+  # after a one-time configure probe (cached) that it compiles against the installed CK headers.
+  find_path(KATAGO_CK_INCLUDE_DIR
+    NAMES ck/tensor_operation/gpu/device/impl/device_gemm_dpp.hpp
+    HINTS ${CMAKE_PREFIX_PATH} ENV HIP_PATH ENV ROCM_PATH
+    PATH_SUFFIXES include
+  )
+  # As for KATAGO_CK_TILE_INCLUDE_DIR above: find_path keeps a cached or user-provided value without
+  # checking it, and the probe signature below hashes the header, which fails hard if it is missing.
+  if(KATAGO_CK_INCLUDE_DIR AND NOT EXISTS "${KATAGO_CK_INCLUDE_DIR}/ck/tensor_operation/gpu/device/impl/device_gemm_dpp.hpp")
+    message(WARNING "KATAGO_CK_INCLUDE_DIR=${KATAGO_CK_INCLUDE_DIR} does not contain ck/tensor_operation/gpu/device/impl/device_gemm_dpp.hpp; ignoring it")
+    set(KATAGO_CK_INCLUDE_DIR "KATAGO_CK_INCLUDE_DIR-NOTFOUND")
+  endif()
+  # CK supports the gfx103x archs that its ck/ck.hpp names, which depends on the CK version (ROCm
+  # 7.2's CK leaves out gfx1033). Any other arch would make the probe below fail, disabling CK GEMM
+  # for every arch, so only the archs that the installed ck.hpp names are used. If ck.hpp names no
+  # gfx103x arch at all, the list is somewhere else, so keep every arch and let the probe decide.
+  set(_katago_ck_hpp_text "")
+  if(KATAGO_CK_INCLUDE_DIR AND EXISTS "${KATAGO_CK_INCLUDE_DIR}/ck/ck.hpp")
+    file(READ "${KATAGO_CK_INCLUDE_DIR}/ck/ck.hpp" _katago_ck_hpp_text)
+  endif()
+  string(FIND "${_katago_ck_hpp_text}" "defined(__gfx103" _katago_ck_hpp_gfx103_pos)
+  set(KATAGO_CK_GEMM_ARCHS "")
+  foreach(_arch ${CMAKE_HIP_ARCHITECTURES})
+    string(REGEX REPLACE ":.*$" "" _arch_base "${_arch}")
+    if(_arch_base MATCHES "^gfx103[0-6]$")
+      string(FIND "${_katago_ck_hpp_text}" "defined(__${_arch_base}__)" _katago_ck_arch_pos)
+      if(NOT _katago_ck_hpp_gfx103_pos EQUAL -1 AND _katago_ck_arch_pos EQUAL -1)
+        message(STATUS "CK headers in ${KATAGO_CK_INCLUDE_DIR} do not support ${_arch_base}; ROCm backend will not use the CK DPP GEMM kernels on it")
+      else()
+        list(APPEND KATAGO_CK_GEMM_ARCHS "${_arch}")
+      endif()
+    endif()
+  endforeach()
+  set(_katago_ck_gemm_enabled FALSE)
+  if(KATAGO_CK_GEMM_ARCHS AND NOT KATAGO_CK_INCLUDE_DIR)
+    message(STATUS "CK headers (ck/tensor_operation/gpu/device/impl/device_gemm_dpp.hpp) not found; ROCm backend will not use the CK DPP GEMM kernels on ${KATAGO_CK_GEMM_ARCHS}")
+  elseif(KATAGO_CK_GEMM_ARCHS)
+    # As for the CK FMHA probe above: the signature covers everything the verdict depends on, and
+    # the probe compiles with the per-configuration flags the real build will use.
+    # rocmckgemm.hip and the headers it includes from this repo.
+    set(_ck_gemm_src_hash "")
+    foreach(_ck_gemm_src rocmckgemm.hip rocmckgemm.h rocmgemmepilogue.h rocmgemmepilogue_device.h rocmfastactivation.h)
+      file(SHA1 "${CMAKE_SOURCE_DIR}/neuralnet/${_ck_gemm_src}" _ck_gemm_one_hash)
+      string(APPEND _ck_gemm_src_hash "${_ck_gemm_one_hash}")
+    endforeach()
+    file(SHA1 "${KATAGO_CK_INCLUDE_DIR}/ck/tensor_operation/gpu/device/impl/device_gemm_dpp.hpp" _ck_gemm_hdr_hash)
+    set(_ck_gemm_probe_sig "${KATAGO_CK_INCLUDE_DIR}|${CMAKE_HIP_COMPILER}|${CMAKE_HIP_COMPILER_VERSION}|${CMAKE_BUILD_TYPE}|${CMAKE_HIP_FLAGS}|${KATAGO_CK_GEMM_ARCHS}|${_ck_gemm_src_hash}|${_ck_gemm_hdr_hash}")
+    if(NOT DEFINED KATAGO_CK_GEMM_COMPILE_OK OR NOT "${KATAGO_CK_GEMM_PROBED_SIG}" STREQUAL "${_ck_gemm_probe_sig}")
+      message(STATUS "Probing whether the CK DPP GEMM kernels compile for ${KATAGO_CK_GEMM_ARCHS} (may take a little while)...")
+      set(_ck_gemm_probe_dir "${CMAKE_BINARY_DIR}/_katago_ck_gemm_probe")
+      file(MAKE_DIRECTORY "${_ck_gemm_probe_dir}")
+      separate_arguments(_ck_gemm_probe_flags NATIVE_COMMAND "${CMAKE_HIP_FLAGS}")
+      string(TOUPPER "${CMAKE_BUILD_TYPE}" _ck_gemm_probe_build_type)
+      if(NOT _ck_gemm_probe_build_type)
+        set(_ck_gemm_probe_build_type "RELEASE")
+      endif()
+      if(CMAKE_HIP_FLAGS_${_ck_gemm_probe_build_type})
+        separate_arguments(_ck_gemm_probe_config_flags NATIVE_COMMAND "${CMAKE_HIP_FLAGS_${_ck_gemm_probe_build_type}}")
+        list(APPEND _ck_gemm_probe_flags ${_ck_gemm_probe_config_flags})
+      else()
+        list(APPEND _ck_gemm_probe_flags "-O3")
+      endif()
+      if(KATAGO_HIP_SYSTEM_INCLUDE_DIR)
+        list(APPEND _ck_gemm_probe_flags "-isystem${KATAGO_HIP_SYSTEM_INCLUDE_DIR}")
+      endif()
+      set(_ck_gemm_probe_arch_flags "")
+      foreach(_arch ${KATAGO_CK_GEMM_ARCHS})
+        list(APPEND _ck_gemm_probe_arch_flags "--offload-arch=${_arch}")
+      endforeach()
+      # The arch list macro only feeds rocmCkGemmSupportsArch, so any value compiles the same.
+      execute_process(
+        COMMAND "${CMAKE_HIP_COMPILER}" -x hip ${_ck_gemm_probe_arch_flags} -std=c++17 -c
+                "-isystem${KATAGO_CK_INCLUDE_DIR}" -DCK_ENABLE_FP16 "-DKATAGO_ROCM_CK_GEMM_ARCHS=\"probe\""
+                ${_ck_gemm_probe_flags}
+                "${CMAKE_SOURCE_DIR}/neuralnet/rocmckgemm.hip" -o "${_ck_gemm_probe_dir}/probe.o"
+        RESULT_VARIABLE _ck_gemm_rc
+        OUTPUT_QUIET
+        ERROR_VARIABLE _ck_gemm_err)
+      if(_ck_gemm_rc EQUAL 0)
+        set(KATAGO_CK_GEMM_COMPILE_OK TRUE CACHE INTERNAL "")
+      else()
+        file(WRITE "${_ck_gemm_probe_dir}/probe_error.log" "${_ck_gemm_err}")
+        set(KATAGO_CK_GEMM_COMPILE_OK FALSE CACHE INTERNAL "")
+      endif()
+      set(KATAGO_CK_GEMM_PROBED_SIG "${_ck_gemm_probe_sig}" CACHE INTERNAL "")
+    endif()
+    if(KATAGO_CK_GEMM_COMPILE_OK)
+      set(_katago_ck_gemm_enabled TRUE)
+    else()
+      message(STATUS "The CK DPP GEMM kernels failed to compile against ${KATAGO_CK_INCLUDE_DIR} (see ${CMAKE_BINARY_DIR}/_katago_ck_gemm_probe/probe_error.log); ROCm backend will not use the CK DPP GEMM kernels")
+    endif()
+  endif()
+  if(_katago_ck_gemm_enabled)
+    message(STATUS "Enabling CK DPP GEMM kernels for ${KATAGO_CK_GEMM_ARCHS}")
+    add_library(katago_ck_gemm OBJECT neuralnet/rocmckgemm.hip)
+    set_target_properties(katago_ck_gemm PROPERTIES HIP_ARCHITECTURES "${KATAGO_CK_GEMM_ARCHS}")
+    target_include_directories(katago_ck_gemm SYSTEM PRIVATE ${KATAGO_CK_INCLUDE_DIR})
+    string(REPLACE ";" "\\;" _ck_gemm_archs_escaped "${KATAGO_CK_GEMM_ARCHS}")
+    target_compile_definitions(katago_ck_gemm PRIVATE CK_ENABLE_FP16 "KATAGO_ROCM_CK_GEMM_ARCHS=\"${_ck_gemm_archs_escaped}\"")
+    # Same stale-/usr/include/hip workaround as for katago_ck_fmha_kernels above.
+    if(KATAGO_HIP_SYSTEM_INCLUDE_DIR)
+      target_compile_options(katago_ck_gemm PRIVATE "-isystem${KATAGO_HIP_SYSTEM_INCLUDE_DIR}")
+    endif()
+    target_link_libraries(katago katago_ck_gemm)
+    target_compile_definitions(katago PRIVATE KATAGO_ROCM_HAS_CK_GEMM=1)
+  else()
+    if(NOT KATAGO_CK_GEMM_ARCHS)
+      message(STATUS "No gfx103x arch targeted; ROCm backend will not use the CK DPP GEMM kernels")
+    endif()
+    target_compile_definitions(katago PRIVATE KATAGO_ROCM_HAS_CK_GEMM=0)
+  endif()
   # On Windows plain clang++ (not hipcc) is the CXX compiler, so rocmbackend.cpp - which contains
   # the device-code-including shared backend - must get real HIP compilation via a source property,
   # CK or no CK. (The CK generated files get the same property inside the CK branch above.)
@@ -1720,12 +1853,14 @@ elseif(USE_BACKEND STREQUAL "ONNX")
           $<TARGET_FILE_DIR:katago>)
     endforeach()
   endif()
+elseif(USE_BACKEND STREQUAL "")
+  target_compile_definitions(katago PRIVATE USE_DUMMY_BACKEND)
 endif()
 
 # The TensorRT and ONNX backends both build their network by emitting an ONNX ModelProto with
 # OnnxModelBuilder and handing the serialized bytes to nvonnxparser or to Ort::Session, so both
 # compile the vendored schema external/onnx/onnx.proto with protoc and link our own protobuf.
-# Serialized bytes are not ABI contact, so our protobuf never meets the one TensorRT links into
+# Serialized bytes are not an ABI contract, so our protobuf never meets the one TensorRT links into
 # nvonnxparser, or whichever one lives inside the ONNX Runtime library.
 if(USE_BACKEND STREQUAL "TENSORRT" OR USE_BACKEND STREQUAL "ONNX")
   # Static by default for ONNX only, and deliberately so - do not unify this with the TensorRT

@@ -26,7 +26,7 @@ void Tests::runSgfTests() {
     Rules rules;
     Player pla;
     rules = sgf->getRulesOrFailAllowUnspecified(rules);
-    sgf->setupInitialBoardAndHist(rules,board,pla,hist,BoardHistoryModes(false,false));
+    sgf->setupInitialBoardAndHist(rules,board,pla,hist,BoardHistoryModes(false,false),false);
 
     out << "placements" << endl;
     for(int i = 0; i < sgf->placements.size(); i++) {
@@ -1814,6 +1814,314 @@ MoveNum: 1 HASH: 6D3FECD79FBE0D23D46B38EFCF8EAB6D
     }
 
     cout << "Sgf tolerateIllegalMoves tests passed" << endl;
+  }
+
+  {
+    //Passes marked with a single triangle and "Pass for ko" in the comment record the marked location, case-insensitively.
+    //Other marks on passes are ignored.
+    std::unique_ptr<CompactSgf> sgf = CompactSgf::parse(
+      "(;FF[4]GM[1]SZ[9];B[cc];W[]TR[dd]C[Pass for ko 0.50 0.50 0.00 0.0 v=100];B[]TR[ee]C[some PASS FOR KO text]"
+      ";W[]TR[dd]C[just a comment];B[]TR[dd][ee]C[Pass for ko];W[]TR[dd];B[]C[Pass for ko];W[]TR[zz]C[Pass for ko])"
+    );
+    testAssert(sgf->moves.size() == 8 && sgf->passForKoLocs.size() == 8);
+    testAssert(sgf->moves[0].loc == Location::getLoc(2,2,9) && sgf->passForKoLocs[0] == Board::NULL_LOC);
+    testAssert(sgf->moves[1].loc == Board::PASS_LOC && sgf->passForKoLocs[1] == Location::getLoc(3,3,9));
+    testAssert(sgf->moves[2].loc == Board::PASS_LOC && sgf->passForKoLocs[2] == Location::getLoc(4,4,9));
+    for(int i = 3; i<8; i++)
+      testAssert(sgf->moves[i].loc == Board::PASS_LOC && sgf->passForKoLocs[i] == Board::NULL_LOC);
+
+    //A marked location that is not a legal pass for ko in the replayed position is replayed as a pass, not as a stone.
+    sgf = CompactSgf::parse("(;FF[4]GM[1]SZ[9]RU[Japanese]KM[6.5];B[cc];W[]TR[ee]C[Pass for ko];B[dd])");
+    Board board;
+    Player nextPla;
+    BoardHistory hist;
+    sgf->setupBoardAndHistTolerant(sgf->getRulesOrFail(),board,nextPla,hist,sgf->moves.size(),false,BoardHistoryModes());
+    testAssert(hist.moveHistory.size() == 3);
+    testAssert(hist.moveHistory[1].loc == Board::PASS_LOC);
+    testAssert(board.colors[Location::getLoc(4,4,9)] == C_EMPTY);
+  }
+
+  {
+    //A real pass for ko in the cleanup phase round-trips through writing and reading an SGF.
+    Board board = Board::parseBoard(5,5,R"%%(
+.xo..
+xo.o.
+.xo..
+.....
+.....
+)%%");
+    Rules rules = Rules::parseRules("japanese");
+    BoardHistory hist(board,P_BLACK,rules,0,BoardHistoryModes());
+    Loc koCapture = Location::getLoc(2,1,5);
+    Loc koRecapture = Location::getLoc(1,1,5);
+    hist.makeBoardMoveAssumeLegal(board,Board::PASS_LOC,P_BLACK,NULL);
+    hist.makeBoardMoveAssumeLegal(board,Board::PASS_LOC,P_WHITE,NULL);
+    testAssert(hist.encorePhase == 1);
+    testAssert(hist.isLegal(board,koCapture,P_BLACK));
+    hist.makeBoardMoveAssumeLegal(board,koCapture,P_BLACK,NULL);
+    testAssert(hist.isPassForKo(board,koRecapture,P_WHITE));
+    hist.makeBoardMoveAssumeLegal(board,koRecapture,P_WHITE,NULL);
+    hist.makeBoardMoveAssumeLegal(board,Board::PASS_LOC,P_BLACK,NULL);
+
+    ostringstream sgfOut;
+    WriteSgf::writeSgf(sgfOut,"foo","bar",hist,NULL,false,false);
+    std::unique_ptr<CompactSgf> sgf = CompactSgf::parse(sgfOut.str());
+    testAssert(sgf->moves.size() == 5);
+    testAssert(sgf->moves[3].loc == Board::PASS_LOC && sgf->passForKoLocs[3] == koRecapture);
+
+    Board board2;
+    Player nextPla2;
+    BoardHistory hist2;
+    sgf->setupBoardAndHistTolerant(sgf->getRulesOrFail(),board2,nextPla2,hist2,sgf->moves.size(),false,BoardHistoryModes());
+    testAssert(hist2.moveHistory.size() == hist.moveHistory.size());
+    for(size_t i = 0; i<hist.moveHistory.size(); i++)
+      testAssert(hist2.moveHistory[i].loc == hist.moveHistory[i].loc && hist2.moveHistory[i].pla == hist.moveHistory[i].pla);
+    testAssert(board2.pos_hash == board.pos_hash);
+    testAssert(hist2.encorePhase == hist.encorePhase);
+  }
+
+  {
+    //A game that self-play started directly in a cleanup phase replays starting in that phase.
+    std::unique_ptr<CompactSgf> sgf = CompactSgf::parse(
+      "(;FF[4]GM[1]SZ[5]RU[Japanese]KM[0.5]AB[ba][ab][bc]AW[ca][bb][db][cc]C[startTurnIdx=0,gtype=cleanuptraining,beganInEncorePhase=2];B[cb])"
+    );
+    testAssert(sgf->getBeganInEncorePhase() == 2);
+    Board board;
+    Player nextPla;
+    BoardHistory hist;
+    sgf->setupInitialBoardAndHist(sgf->getRulesOrFail(),board,nextPla,hist,BoardHistoryModes(),true);
+    testAssert(hist.encorePhase == 2 && hist.initialEncorePhase == 2);
+    sgf->setupInitialBoardAndHist(sgf->getRulesOrFail(),board,nextPla,hist,BoardHistoryModes(),false);
+    testAssert(hist.encorePhase == 0);
+    sgf->setupInitialBoardAndHist(Rules::parseRules("chinese"),board,nextPla,hist,BoardHistoryModes(),true);
+    testAssert(hist.encorePhase == 0);
+  }
+
+  {
+    //Replaying while preventing cleanup phases also ignores a recorded starting cleanup phase, and a marked pass
+    //for ko is then an ordinary pass.
+    std::unique_ptr<CompactSgf> sgf = CompactSgf::parse(
+      "(;FF[4]GM[1]SZ[9]KM[6.5]RU[Japanese]AB[ce][dd][df]AW[fe][ed][ef][de]C[beganInEncorePhase=1];B[ee];W[]TR[de]C[Pass for ko];B[ia])"
+    );
+    Loc koLoc = Location::getLoc(3,4,9);
+    Board board;
+    Player nextPla;
+    BoardHistory hist;
+    sgf->setupBoardAndHistTolerant(sgf->getRulesOrFail(),board,nextPla,hist,sgf->moves.size(),false,BoardHistoryModes());
+    testAssert(hist.initialEncorePhase == 1 && hist.encorePhase == 1);
+    testAssert(hist.moveHistory[1].loc == koLoc);
+    sgf->setupBoardAndHistTolerant(sgf->getRulesOrFail(),board,nextPla,hist,sgf->moves.size(),true,BoardHistoryModes());
+    testAssert(hist.initialEncorePhase == 0 && hist.encorePhase == 0);
+    testAssert(hist.moveHistory[1].loc == Board::PASS_LOC);
+    testAssert(board.colors[koLoc] == C_EMPTY);
+    cout << "Sgf pass for ko and cleanup phase tests passed" << endl;
+  }
+
+  {
+    //Start position weights must be in the ranges self-play requires.
+    auto isValid = [](const string& extraFields) {
+      Sgf::PositionSample sample = Sgf::PositionSample::ofJsonLine(
+        "{\"xSize\":9,\"ySize\":9,\"board\":\"" + Board::toStringSimple(Board(9,9),'/') + "\",\"nextPla\":\"B\",\"moveLocs\":[],\"movePlas\":[],"
+        "\"initialTurnNumber\":0,\"hintLoc\":\"\"" + extraFields + "}"
+      );
+      string errorMessage;
+      return sample.hasValidWeights(errorMessage);
+    };
+    testAssert(isValid(""));
+    testAssert(isValid(",\"weight\":0,\"trainingWeight\":4.99"));
+    testAssert(!isValid(",\"weight\":-1"));
+    testAssert(!isValid(",\"trainingWeight\":0"));
+    testAssert(!isValid(",\"trainingWeight\":5"));
+    testAssert(!isValid(",\"trainingWeight\":-0.5"));
+    cout << "Sgf position sample weight validation tests passed" << endl;
+  }
+
+  {
+    //Unique position sampling: a node that changes nothing still gets a sample (normally dropped as a duplicate),
+    //and a position seen only in %NOSAMPLE% nodes does not count as seen for later nodes.
+    auto sampledComments = [](const string& sgfStr, bool hashComments) {
+      std::unique_ptr<Sgf> sgf = Sgf::parse(sgfStr);
+      std::set<Hash128> uniqueHashes;
+      vector<string> comments;
+      sgf->iterAllUniquePositions(
+        uniqueHashes, hashComments, false, false, false, NULL,
+        [&comments](Sgf::PositionSample&, const BoardHistory&, const string& c) { comments.push_back(c); }
+      );
+      return comments;
+    };
+    //Setup marked %NOSAMPLE%, then a node that only repeats PL[B] with a marker: the marked node is sampled.
+    string pastNoSample = "(;GM[1]FF[4]SZ[9]AB[cc]C[%NOSAMPLE%];C[%SAMPLELIGHT%]PL[B])";
+    testAssert((sampledComments(pastNoSample,false) == vector<string>{"%NOSAMPLE%","%SAMPLELIGHT%"}));
+    testAssert((sampledComments(pastNoSample,true) == vector<string>{"%NOSAMPLE%","%SAMPLELIGHT%"}));
+    //Without %NOSAMPLE%, the node that changes nothing duplicates the setup's sample unless comments are hashed.
+    string plainSetup = "(;GM[1]FF[4]SZ[9]AB[cc];C[%SAMPLE%]PL[B])";
+    testAssert((sampledComments(plainSetup,false) == vector<string>{""}));
+    testAssert((sampledComments(plainSetup,true) == vector<string>{"","%SAMPLE%"}));
+    //The same position reached in two branches, first in a %NOSAMPLE% node: the second branch is still sampled.
+    string twoBranches = "(;GM[1]FF[4]SZ[9](;B[cc]C[%NOSAMPLE%])(;B[cc]))";
+    testAssert((sampledComments(twoBranches,false) == vector<string>{"","%NOSAMPLE%",""}));
+    //A node that changes nothing and has neither PL nor a %MARKER% (here a result comment after a resignation) is
+    //not sampled, even with comments hashed.
+    string trailingComment = "(;GM[1]FF[4]SZ[9];B[cc]C[0.6 v=100];C[0.6 v=100 result=B+R])";
+    testAssert((sampledComments(trailingComment,true) == vector<string>{"","0.6 v=100"}));
+    string markerOnly = "(;GM[1]FF[4]SZ[9];B[cc]C[0.6 v=100];C[50% chance %SAMPLE%])";
+    testAssert((sampledComments(markerOnly,true) == vector<string>{"","0.6 v=100","50% chance %SAMPLE%"}));
+    //A %NOSAMPLE% position is itself still delivered only once.
+    string noSampleTwice = "(;GM[1]FF[4]SZ[9](;B[cc]C[%NOSAMPLE%])(;B[cc]C[%NOSAMPLE%]))";
+    testAssert((sampledComments(noSampleTwice,false) == vector<string>{"","%NOSAMPLE%"}));
+    cout << "Sgf unique sampling of unchanged nodes and %NOSAMPLE% positions tests passed" << endl;
+  }
+
+  {
+    //Komi outside the range accepted elsewhere is a parse error rather than undefined behavior.
+    auto komiFails = [](const string& km) {
+      std::unique_ptr<CompactSgf> sgf = CompactSgf::parse("(;FF[4]GM[1]SZ[9]KM[" + km + "])");
+      try {
+        sgf->getRulesOrFailAllowUnspecified(Rules());
+      }
+      catch(const StringError&) {
+        return true;
+      }
+      return false;
+    };
+    testAssert(!komiFails("6.5"));
+    testAssert(!komiFails("-400"));
+    testAssert(komiFails("1e20"));
+    testAssert(komiFails("-500"));
+    testAssert(komiFails("nan"));
+
+    //foxwq and SGFC files write komi such as 7.5 as KM[750]. The range is that of the decoded komi.
+    auto foxKomi = [](const string& km) {
+      std::unique_ptr<CompactSgf> sgf = CompactSgf::parse("(;FF[4]GM[1]SZ[9]AP[foxwq]KM[" + km + "])");
+      return sgf->getRulesOrFailAllowUnspecified(Rules()).komi;
+    };
+    testAssert(foxKomi("175") == 3.5f);
+    testAssert(foxKomi("225") == 4.5f);
+    testAssert(foxKomi("450") == 4.5f);
+    testAssert(foxKomi("275") == 5.5f);
+    testAssert(foxKomi("375") == 7.5f);
+    testAssert(foxKomi("550") == 5.5f);
+    testAssert(foxKomi("650") == 6.5f);
+    testAssert(foxKomi("700") == 7.0f);
+    testAssert(foxKomi("750") == 7.5f);
+    testAssert(foxKomi("7.5") == 7.5f);
+    //They may also write an ordinary komi, which is used as is.
+    testAssert(foxKomi("5.5") == 5.5f);
+    testAssert(foxKomi("0.5") == 0.5f);
+    testAssert(foxKomi("6") == 6.0f);
+    testAssert(foxKomi("0") == 0.0f);
+    testAssert(foxKomi("-5.5") == -5.5f);
+    cout << "Sgf komi range tests passed" << endl;
+  }
+
+  {
+    //SGFs written without self-play game data still read back with the right first player and starting phase.
+    auto roundTrip = [](const BoardHistory& hist, string& sgfStr) {
+      ostringstream out2;
+      WriteSgf::writeSgf(out2,"foo","bar",hist,NULL,false,false);
+      sgfStr = out2.str();
+      std::unique_ptr<CompactSgf> sgf = CompactSgf::parse(sgfStr);
+      Board board;
+      Player nextPla;
+      BoardHistory hist2;
+      sgf->setupBoardAndHistTolerant(sgf->getRulesOrFail(),board,nextPla,hist2,sgf->moves.size(),false,BoardHistoryModes());
+      return hist2;
+    };
+    string sgfStr;
+
+    //White to move, no moves, and setup stones of both colors.
+    Board board = Board::parseBoard(5,5,R"%%(
+.x...
+.o...
+.....
+.....
+.....
+)%%");
+    BoardHistory hist(board,P_WHITE,Rules::parseRules("chinese"),0,BoardHistoryModes());
+    BoardHistory hist2 = roundTrip(hist,sgfStr);
+    testAssert(sgfStr.find("PL[W]") != string::npos);
+    testAssert(hist2.initialPla == P_WHITE);
+
+    //An ordinary game needs no PL.
+    Board emptyBoard(5,5);
+    BoardHistory normalHist(emptyBoard,P_BLACK,Rules::parseRules("chinese"),0,BoardHistoryModes());
+    normalHist.makeBoardMoveAssumeLegal(emptyBoard,Location::getLoc(2,2,5),P_BLACK,NULL);
+    roundTrip(normalHist,sgfStr);
+    testAssert(sgfStr.find("PL[") == string::npos);
+
+    //A history that starts in a cleanup phase.
+    Board encoreBoard = board;
+    BoardHistory encoreHist(encoreBoard,P_BLACK,Rules::parseRules("japanese"),1,BoardHistoryModes());
+    encoreHist.makeBoardMoveAssumeLegal(encoreBoard,Location::getLoc(3,3,5),P_BLACK,NULL);
+    hist2 = roundTrip(encoreHist,sgfStr);
+    testAssert(sgfStr.find("beganInEncorePhase=1") != string::npos);
+    testAssert(hist2.initialEncorePhase == 1);
+    testAssert(hist2.encorePhase == encoreHist.encorePhase);
+    cout << "Sgf first player and starting phase round trip tests passed" << endl;
+  }
+
+  {
+    //Writing a game given by its moves rather than by one history, as GTP does for its game record.
+    Board board = Board::parseBoard(9,9,R"%%(
+.........
+.........
+.........
+.........
+....x....
+.........
+..o......
+.........
+.........
+)%%");
+    auto loc = [](int x, int y) { return Location::getLoc(x,y,9); };
+    //White moves first although black was to move, and black later moves twice in a row.
+    vector<Move> moves = {
+      Move(loc(6,2),P_WHITE), Move(loc(6,6),P_BLACK), Move(loc(3,5),P_BLACK), Move(Board::PASS_LOC,P_WHITE), Move(loc(2,2),P_BLACK)
+    };
+    vector<Loc> passForKoLocs = {Board::NULL_LOC, Board::NULL_LOC, Board::NULL_LOC, loc(3,4), Board::NULL_LOC};
+    //Only the rules, the result and how handicap is counted come from endHist.
+    BoardHistory endHist(board,P_BLACK,Rules::parseRules("japanese"),0,BoardHistoryModes());
+    endHist.setAssumeMultipleStartingBlackMovesAreHandicap(true);
+
+    ostringstream sgfOut;
+    WriteSgf::writeSgfForMoves(sgfOut,"","",endHist,board,P_BLACK,1,moves,passForKoLocs,false,std::numeric_limits<double>::quiet_NaN());
+    string sgfStr = sgfOut.str();
+    testAssert(sgfStr.find("PL[B]") != string::npos);
+    testAssert(sgfStr.find("HA[0]") != string::npos);
+    testAssert(sgfStr.find("beganInEncorePhase=1") != string::npos);
+    testAssert(sgfStr.find(";B[gg];B[df];W[]TR[de]") != string::npos);
+
+    std::unique_ptr<CompactSgf> sgf = CompactSgf::parse(sgfStr);
+    testAssert(sgf->getBeganInEncorePhase() == 1);
+    testAssert(sgf->moves.size() == moves.size());
+    for(size_t i = 0; i<moves.size(); i++) {
+      testAssert(sgf->moves[i].loc == moves[i].loc && sgf->moves[i].pla == moves[i].pla);
+      testAssert(sgf->passForKoLocs[i] == passForKoLocs[i]);
+    }
+
+    //Handicap stones played as consecutive black moves are counted from the moves, even if endHist has none.
+    Board emptyBoard(9,9);
+    vector<Move> handicapMoves = {
+      Move(loc(2,2),P_BLACK), Move(loc(6,6),P_BLACK), Move(loc(2,6),P_BLACK), Move(loc(6,2),P_WHITE)
+    };
+    vector<Loc> noPassForKoLocs(handicapMoves.size(),Board::NULL_LOC);
+    ostringstream handicapSgfOut;
+    WriteSgf::writeSgfForMoves(
+      handicapSgfOut,"","",endHist,emptyBoard,P_BLACK,0,handicapMoves,noPassForKoLocs,false,std::numeric_limits<double>::quiet_NaN()
+    );
+    testAssert(handicapSgfOut.str().find("HA[3]") != string::npos);
+    testAssert(handicapSgfOut.str().find("PL[") == string::npos);
+    testAssert(handicapSgfOut.str().find("TR[") == string::npos);
+    testAssert(handicapSgfOut.str().find("beganInEncorePhase") == string::npos);
+
+    //If endHist does not count black's opening moves as handicap, neither does the sgf.
+    endHist.setAssumeMultipleStartingBlackMovesAreHandicap(false);
+    ostringstream noHandicapSgfOut;
+    WriteSgf::writeSgfForMoves(
+      noHandicapSgfOut,"","",endHist,emptyBoard,P_BLACK,0,handicapMoves,noPassForKoLocs,false,std::numeric_limits<double>::quiet_NaN()
+    );
+    testAssert(noHandicapSgfOut.str().find("HA[0]") != string::npos);
+    cout << "Sgf writing a game from its moves tests passed" << endl;
   }
 
 }

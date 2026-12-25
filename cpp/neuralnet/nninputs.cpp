@@ -1,4 +1,5 @@
 #include "../neuralnet/nninputs.h"
+#include "../neuralnet/modelversion.h"
 
 #include "../core/test.h"
 
@@ -709,7 +710,7 @@ void SymmetryHelpers::markDuplicateMoveLocs(
         Loc symLoc = getSymLoc(x, y, board,symmetry);
         bool isStoneSym = (board.colors[loc] == board.colors[symLoc]);
         bool isKoRecapBlockedSym = hist.encorePhase > 0 ? hist.koRecapBlocked[loc] == hist.koRecapBlocked[symLoc] : true;
-        bool isSecondEncoreStartColorsSym = hist.encorePhase == 2 ? hist.secondEncoreStartColors[loc] == hist.secondEncoreStartColors[symLoc] : true;
+        bool isSecondEncoreStartColorsSym = hist.encorePhase == 2 ? hist.scoringState.secondEncoreStartColors[loc] == hist.scoringState.secondEncoreStartColors[symLoc] : true;
         if(!isStoneSym || !isKoRecapBlockedSym || !isSecondEncoreStartColorsSym) {
           isBoardSym = false;
           break;
@@ -891,11 +892,11 @@ Hash128 NNInputs::getHash(
     //the game end effect of a pass during search, hash this in.
     if(hist.shouldSuppressEndGameFromFriendlyPass(board,nextPlayer))
       hash ^= MiscNNInputParams::ZOBRIST_FRIENDLY_PASS;
-
-    //Passing hacks can also affect things at game or phase end.
-    if(nnInputParams.enablePassingHacks)
-      hash ^= MiscNNInputParams::ZOBRIST_PASSING_HACKS;
   }
+  //Passing hacks affect the input features at game or phase end, and also cap the pass policy in every position.
+  if(nnInputParams.enablePassingHacks)
+    hash ^= MiscNNInputParams::ZOBRIST_PASSING_HACKS;
+
   //Fold in whether the game is over or not, since this affects how we compute input features
   //but is not a function necessarily of previous hashed values.
   //If the history is in a weird prolonged state, also treat it similarly.
@@ -963,6 +964,26 @@ BoardHistoryModes MiscNNInputParams::getModes(const BoardHistory& hist) const {
 
 bool MiscNNInputParams::getSuicideLegalForPassAlive(const BoardHistory& hist) const {
   return hist.rules.multiStoneSuicideLegal || getAlwaysComputePassAliveUnderSuicideRules(hist);
+}
+
+void NNInputs::fillRow(
+  int inputsVersion,
+  const Board& board, const BoardHistory& hist, Player nextPlayer,
+  const MiscNNInputParams& nnInputParams, int nnXLen, int nnYLen, bool useNHWC, float* rowBin, float* rowGlobal
+) {
+  static_assert(NNModelVersion::latestInputsVersionImplemented == 7, "");
+  if(inputsVersion == 3)
+    fillRowV3(board, hist, nextPlayer, nnInputParams, nnXLen, nnYLen, useNHWC, rowBin, rowGlobal);
+  else if(inputsVersion == 4)
+    fillRowV4(board, hist, nextPlayer, nnInputParams, nnXLen, nnYLen, useNHWC, rowBin, rowGlobal);
+  else if(inputsVersion == 5)
+    fillRowV5(board, hist, nextPlayer, nnInputParams, nnXLen, nnYLen, useNHWC, rowBin, rowGlobal);
+  else if(inputsVersion == 6)
+    fillRowV6(board, hist, nextPlayer, nnInputParams, nnXLen, nnYLen, useNHWC, rowBin, rowGlobal);
+  else if(inputsVersion == 7)
+    fillRowV7(board, hist, nextPlayer, nnInputParams, nnXLen, nnYLen, useNHWC, rowBin, rowGlobal);
+  else
+    ASSERT_UNREACHABLE;
 }
 
 //===========================================================================================
@@ -1040,7 +1061,7 @@ void NNInputs::fillRowV3(
     }
   }
   else {
-    //Feature 6,7,8 - in the encore, no-second-ko-capture locations, encore ko prohibitions where we have to pass for ko
+    //Features 6,7 - in the encore, no-second-ko-capture locations, and encore ko prohibitions where we have to pass for ko. Feature 8 is unused.
     for(int y = 0; y<ySize; y++) {
       for(int x = 0; x<xSize; x++) {
         Loc loc = Location::getLoc(x,y,xSize);
@@ -1055,6 +1076,7 @@ void NNInputs::fillRowV3(
 
   //Hide history from the net if a pass would end things and we're behaving as if a pass won't.
   //Or if the game is in fact over right now!
+  //This input version ignores nnInputParams.maxHistory, so ignorePreRootHistory and ignoreAllHistory have no effect.
   bool hideHistory =
     hist.isGameFinished ||
     hist.isPastNormalPhaseEnd ||
@@ -1192,9 +1214,9 @@ void NNInputs::fillRowV3(
       for(int x = 0; x<xSize; x++) {
         Loc loc = Location::getLoc(x,y,xSize);
         int pos = NNPos::locToPos(loc,xSize,nnXLen,nnYLen);
-        if(hist.secondEncoreStartColors[loc] == pla)
+        if(hist.scoringState.secondEncoreStartColors[loc] == pla)
           setRowBin(rowBin,pos,20, 1.0f, posStride, featureStride);
-        else if(hist.secondEncoreStartColors[loc] == opp)
+        else if(hist.scoringState.secondEncoreStartColors[loc] == opp)
           setRowBin(rowBin,pos,21, 1.0f, posStride, featureStride);
       }
     }
@@ -1390,7 +1412,7 @@ void NNInputs::fillRowV4(
     }
   }
   else {
-    //Feature 6,7,8 - in the encore, no-second-ko-capture locations, encore ko prohibitions where we have to pass for ko
+    //Features 6,7 - in the encore, no-second-ko-capture locations, and encore ko prohibitions where we have to pass for ko. Feature 8 is unused.
     for(int y = 0; y<ySize; y++) {
       for(int x = 0; x<xSize; x++) {
         Loc loc = Location::getLoc(x,y,xSize);
@@ -1405,6 +1427,7 @@ void NNInputs::fillRowV4(
 
   //Hide history from the net if a pass would end things and we're behaving as if a pass won't.
   //Or if the game is in fact over right now!
+  //This input version ignores nnInputParams.maxHistory, so ignorePreRootHistory and ignoreAllHistory have no effect.
   bool hideHistory =
     hist.isGameFinished ||
     hist.isPastNormalPhaseEnd ||
@@ -1531,9 +1554,9 @@ void NNInputs::fillRowV4(
       for(int x = 0; x<xSize; x++) {
         Loc loc = Location::getLoc(x,y,xSize);
         int pos = NNPos::locToPos(loc,xSize,nnXLen,nnYLen);
-        if(hist.secondEncoreStartColors[loc] == pla)
+        if(hist.scoringState.secondEncoreStartColors[loc] == pla)
           setRowBin(rowBin,pos,20, 1.0f, posStride, featureStride);
-        else if(hist.secondEncoreStartColors[loc] == opp)
+        else if(hist.scoringState.secondEncoreStartColors[loc] == opp)
           setRowBin(rowBin,pos,21, 1.0f, posStride, featureStride);
       }
     }
@@ -1722,7 +1745,7 @@ void NNInputs::fillRowV5(
     }
   }
   else {
-    //Feature 3,4,5 - in the encore, no-second-ko-capture locations, encore ko prohibitions where we have to pass for ko
+    //Features 3,4 - in the encore, no-second-ko-capture locations, and encore ko prohibitions where we have to pass for ko. Feature 5 is unused.
     for(int y = 0; y<ySize; y++) {
       for(int x = 0; x<xSize; x++) {
         Loc loc = Location::getLoc(x,y,xSize);
@@ -1737,6 +1760,7 @@ void NNInputs::fillRowV5(
 
   //Hide history from the net if a pass would end things and we're behaving as if a pass won't.
   //Or if the game is in fact over right now!
+  //This input version ignores nnInputParams.maxHistory, so ignorePreRootHistory and ignoreAllHistory have no effect.
   bool hideHistory =
     hist.isGameFinished ||
     hist.isPastNormalPhaseEnd ||
@@ -1802,9 +1826,9 @@ void NNInputs::fillRowV5(
       for(int x = 0; x<xSize; x++) {
         Loc loc = Location::getLoc(x,y,xSize);
         int pos = NNPos::locToPos(loc,xSize,nnXLen,nnYLen);
-        if(hist.secondEncoreStartColors[loc] == pla)
+        if(hist.scoringState.secondEncoreStartColors[loc] == pla)
           setRowBin(rowBin,pos,11, 1.0f, posStride, featureStride);
-        else if(hist.secondEncoreStartColors[loc] == opp)
+        else if(hist.scoringState.secondEncoreStartColors[loc] == opp)
           setRowBin(rowBin,pos,12, 1.0f, posStride, featureStride);
       }
     }
@@ -1932,7 +1956,7 @@ void NNInputs::fillRowV6(
     }
   }
   else {
-    //Feature 6,7,8 - in the encore, no-second-ko-capture locations, encore ko prohibitions where we have to pass for ko
+    //Features 6,7 - in the encore, no-second-ko-capture locations, and encore ko prohibitions where we have to pass for ko. Feature 8 is unused.
     for(int y = 0; y<ySize; y++) {
       for(int x = 0; x<xSize; x++) {
         Loc loc = Location::getLoc(x,y,xSize);
@@ -2016,11 +2040,11 @@ void NNInputs::fillRowV6(
         else {
           if(hist.rules.scoringRule == Rules::SCORING_TERRITORY) {
             //Also we must be in the second encore phase, based on the logic above.
-            if(board.colors[loc] == pla && hist.secondEncoreStartColors[loc] == pla) {
+            if(board.colors[loc] == pla && hist.scoringState.secondEncoreStartColors[loc] == pla) {
               setRowBin(rowBin,pos,18, 1.0f, posStride, featureStride);
               boardScoreForPla += 1;
             }
-            else if(board.colors[loc] == opp && hist.secondEncoreStartColors[loc] == opp) {
+            else if(board.colors[loc] == opp && hist.scoringState.secondEncoreStartColors[loc] == opp) {
               setRowBin(rowBin,pos,19, 1.0f, posStride, featureStride);
               boardScoreForPla -= 1;
             }
@@ -2162,9 +2186,9 @@ void NNInputs::fillRowV6(
       for(int x = 0; x<xSize; x++) {
         Loc loc = Location::getLoc(x,y,xSize);
         int pos = NNPos::locToPos(loc,xSize,nnXLen,nnYLen);
-        if(hist.secondEncoreStartColors[loc] == pla)
+        if(hist.scoringState.secondEncoreStartColors[loc] == pla)
           setRowBin(rowBin,pos,20, 1.0f, posStride, featureStride);
-        else if(hist.secondEncoreStartColors[loc] == opp)
+        else if(hist.scoringState.secondEncoreStartColors[loc] == opp)
           setRowBin(rowBin,pos,21, 1.0f, posStride, featureStride);
       }
     }
@@ -2370,7 +2394,7 @@ void NNInputs::fillRowV7(
     }
   }
   else {
-    //Feature 6,7,8 - in the encore, no-second-ko-capture locations, encore ko prohibitions where we have to pass for ko
+    //Features 6,7 - in the encore, no-second-ko-capture locations, and encore ko prohibitions where we have to pass for ko. Feature 8 is unused.
     for(int y = 0; y<ySize; y++) {
       for(int x = 0; x<xSize; x++) {
         Loc loc = Location::getLoc(x,y,xSize);
@@ -2456,11 +2480,11 @@ void NNInputs::fillRowV7(
         else {
           if(hist.rules.scoringRule == Rules::SCORING_TERRITORY) {
             //Also we must be in the second encore phase, based on the logic above.
-            if(board.colors[loc] == pla && hist.secondEncoreStartColors[loc] == pla) {
+            if(board.colors[loc] == pla && hist.scoringState.secondEncoreStartColors[loc] == pla) {
               setRowBin(rowBin,pos,18, 1.0f, posStride, featureStride);
               boardScoreForPla += 1;
             }
-            else if(board.colors[loc] == opp && hist.secondEncoreStartColors[loc] == opp) {
+            else if(board.colors[loc] == opp && hist.scoringState.secondEncoreStartColors[loc] == opp) {
               setRowBin(rowBin,pos,19, 1.0f, posStride, featureStride);
               boardScoreForPla -= 1;
             }
@@ -2504,9 +2528,10 @@ void NNInputs::fillRowV7(
     const vector<Move>& moveHistory = hist.moveHistory;
     size_t moveHistoryLen = moveHistory.size();
     assert(moveHistoryLen >= hist.numApproxValidTurnsThisPhase);
+    assert(moveHistoryLen >= hist.numConsecValidTurnsThisGame);
 
-    //Effectively wipe history as we change phase by also capping it
-    int amountOfHistoryToTryToUse = std::min(maxTurnsOfHistoryToInclude, hist.numApproxValidTurnsThisPhase);
+    //Effectively wipe history as we change phase by also capping it, and also on any historical rules violations
+    int amountOfHistoryToTryToUse = std::min(maxTurnsOfHistoryToInclude, std::min(hist.numApproxValidTurnsThisPhase,hist.numConsecValidTurnsThisGame));
 
     if(amountOfHistoryToTryToUse >= 1 && moveHistory[moveHistoryLen-1].pla == opp) {
       Loc prev1Loc = moveHistory[moveHistoryLen-1].loc;
@@ -2601,9 +2626,9 @@ void NNInputs::fillRowV7(
       for(int x = 0; x<xSize; x++) {
         Loc loc = Location::getLoc(x,y,xSize);
         int pos = NNPos::locToPos(loc,xSize,nnXLen,nnYLen);
-        if(hist.secondEncoreStartColors[loc] == pla)
+        if(hist.scoringState.secondEncoreStartColors[loc] == pla)
           setRowBin(rowBin,pos,20, 1.0f, posStride, featureStride);
-        else if(hist.secondEncoreStartColors[loc] == opp)
+        else if(hist.scoringState.secondEncoreStartColors[loc] == opp)
           setRowBin(rowBin,pos,21, 1.0f, posStride, featureStride);
       }
     }
@@ -2676,7 +2701,7 @@ void NNInputs::fillRowV7(
   }
 
   //Button
-  if(hist.hasButton)
+  if(hist.scoringState.hasButton)
     rowGlobal[17] = 1.0;
 
   //Provide parity information about the board size and komi

@@ -387,6 +387,7 @@ static SearchParams getNoiselessParams(const SearchParams& oldParams, int64_t nu
   newParams.rootNumSymmetriesToSample = 1;
   newParams.searchFactorAfterOnePass = 1.0;
   newParams.searchFactorAfterTwoPass = 1.0;
+  newParams.visitCapContempt = 0;
   if(newParams.numThreads > (numVisits+7)/8)
     newParams.numThreads = (int)((numVisits+7)/8);
   return newParams;
@@ -505,7 +506,7 @@ static double getNaiveEvenKomiHelper(
     lastShift = shift;
 
     //If the score and winrate would like to move in opposite directions, quit immediately.
-    if((shift > 0 && winLoss > 0) || (shift < 0 && lead < 0))
+    if((shift > 0 && winLoss > 0) || (shift < 0 && winLoss < 0))
       break;
 
     // cout << "Shifting by " << shift << endl;
@@ -724,6 +725,34 @@ vector<double> PlayUtils::computeOwnership(
   bot->clearSearch();
 
   return ownerships;
+}
+
+bool PlayUtils::isGameNearEndByOwnership(
+  const Board& board,
+  const vector<double>& ownershipIfBlackFirst,
+  const vector<double>& ownershipIfWhiteFirst,
+  int nnXLen
+) {
+  int blackCountUnsettled = 0;
+  int whiteCountUnsettled = 0;
+  int blackWhiteVeryDifferent = 0;
+  for(int y = 0; y<board.y_size; y++) {
+    for(int x = 0; x<board.x_size; x++) {
+      int pos = NNPos::xyToPos(x,y,nnXLen);
+      if(std::fabs(ownershipIfBlackFirst[pos]) < 0.9)
+        blackCountUnsettled += 1;
+      if(std::fabs(ownershipIfWhiteFirst[pos]) < 0.9)
+        whiteCountUnsettled += 1;
+      if(std::fabs(ownershipIfBlackFirst[pos] - ownershipIfWhiteFirst[pos]) > 1.0)
+        blackWhiteVeryDifferent += 1;
+    }
+  }
+  //Each count must be less than 10% of the board plus 6 locations
+  const double maxCount = 0.10 * (board.x_size * board.y_size) + 6.0;
+  return
+    blackCountUnsettled < maxCount &&
+    whiteCountUnsettled < maxCount &&
+    blackWhiteVeryDifferent < maxCount;
 }
 
 //Tromp-taylor-like scoring, except recognizes pass-dead stones.
@@ -969,7 +998,8 @@ PlayUtils::BenchmarkResults PlayUtils::benchmarkSearchOnPositionsAndPrint(
   Board board;
   Player nextPla;
   BoardHistory hist;
-  sgf.setupInitialBoardAndHist(initialRules, board, nextPla, hist, Search::resolveHistoryModes(params, nnEval));
+  const bool useBeganInEncorePhase = false;
+  sgf.setupInitialBoardAndHist(initialRules, board, nextPla, hist, Search::resolveHistoryModes(params, nnEval), useBeganInEncorePhase);
 
   int moveNum = 0;
 
@@ -1088,7 +1118,7 @@ Loc PlayUtils::maybeCleanupBeforePass(
     cleanupBeforePass == enabled_t::True ? true :
     cleanupBeforePass == enabled_t::False ? false :
     (rules.friendlyPassOk == false && rules.scoringRule == Rules::SCORING_AREA);
-  if(doCleanupBeforePass && moveLoc == Board::PASS_LOC && hist.isFinalPhase() && !hist.hasButton) {
+  if(doCleanupBeforePass && moveLoc == Board::PASS_LOC && hist.isFinalPhase() && !hist.scoringState.hasButton) {
     const Board& board = bot->getRootBoard();
     const Color* safeArea = bot->getSearch()->rootSafeArea;
     testAssert(safeArea != NULL);
@@ -1135,7 +1165,7 @@ Loc PlayUtils::maybeFriendlyPass(
       moveLoc != Board::PASS_LOC &&
       rules.scoringRule == Rules::SCORING_AREA &&
       hist.isFinalPhase() &&
-      !hist.hasButton &&
+      !hist.scoringState.hasButton &&
       hist.passWouldEndPhase(board,pla) &&
       hist.moveHistory.size() > 0 &&
       hist.moveHistory[hist.moveHistory.size()-1].pla == getOpp(pla) &&

@@ -99,7 +99,8 @@ namespace Client {
     void testConnection();
     RunParameters getRunParameters();
 
-    //Returns true if a task was obtained. Returns false if no task was obtained, but not due to an error (e.g. shouldStop).
+    //Returns true if a task was obtained. Returns false if no task was obtained, but not due to an error (e.g. shouldStop,
+    //or the server only has rating tasks and allowRatingTask is false). The caller should then check again later.
     //Raises an exception upon a repeated error that persists long enough.
     bool getNextTask(
       Task& task,
@@ -108,12 +109,15 @@ namespace Client {
       bool allowSelfplayTask,
       bool allowRatingTask,
       int taskRepFactor,
+      int dataBoardLen,
       std::function<bool()> shouldStop
     );
 
+    //Throws if the task is invalid, including if any board size it could use is larger than dataBoardLen.
     static void parseTask(
       Task& task,
-      const nlohmann::json& response
+      const nlohmann::json& response,
+      int dataBoardLen
     );
 
     static std::string getModelPath(const Client::ModelInfo& modelInfo, const std::string& modelDir);

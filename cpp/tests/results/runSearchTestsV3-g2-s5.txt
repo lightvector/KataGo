@@ -381,14 +381,14 @@ MoveNum: 88 HASH: E5DACB812E1F32182FE3B2783337B6CD
 koPOSITIONALscoreAREAtaxNONEsui1komi7.5 0
 Root visits: 500
 New playouts: 500
-NN rows: 385
-NN batches: 385
+NN rows: 384
+NN batches: 384
 NN avg batch size: 1
 PV: J7 F1 A1 D1 H5 E5 B1 D6
 Tree:
-: T  34.48c W  33.62c S   0.87c ( +1.0 L  +1.0) N     500  --  J7 F1 A1 D1 H5 E5 B1
+: T  34.44c W  33.58c S   0.87c ( +1.0 L  +1.0) N     500  --  J7 F1 A1 D1 H5 E5 B1
 ---Black(v)---
-J7  : T  33.25c W  32.42c S   0.83c ( +1.0 L  +1.0) LCB   41.33c P 60.07% WF 345.6 PSV     341 N     341  --  J7 F1 A1 D1 H5 E5 B1 D6
+J7  : T  33.19c W  32.37c S   0.83c ( +1.0 L  +1.0) LCB   41.27c P 60.07% WF 345.7 PSV     341 N     341  --  J7 F1 A1 D1 H5 E5 B1 D6
 A1  : T  34.44c W  33.59c S   0.85c ( +1.0 L  +1.0) LCB   54.66c P 13.67% WF  63.3 PSV      59 N      64  --  A1 J7 D1 F1 D6 E5 H5 D5
 D6  : T  36.49c W  35.54c S   0.94c ( +1.1 L  +1.1) LCB   63.65c P 11.29% WF  33.8 PSV      33 N      35  --  D6 E5 J7 F1 A1 D1 H5 D5
 H5  : T  33.06c W  32.23c S   0.83c ( +1.0 L  +1.0) LCB   57.83c P  3.67% WF  29.1 PSV      21 N      29  --  H5 J7 A1 E5 D1 F1 K4
@@ -427,7 +427,7 @@ A6  : T  72.58c W  71.04c S   1.54c ( +1.8 L  +1.8) LCB  332.81c P  0.23% WF   0
  -99.6  -99.6  -99.9  -99.4  -99.3   99.5   99.7  -99.6  -99.0  -99.7  -98.3 
  -99.0  -98.1  -99.8   34.6   98.2   97.3   99.7  -99.6  -99.5  -97.9  -97.5 
 
-J7 visits 341 edgeVisits 341 utilityNoBonus 33.25c utilityWithBonus 33.25c endingScoreBonus -0.00
+J7 visits 341 edgeVisits 341 utilityNoBonus 33.19c utilityWithBonus 33.19c endingScoreBonus -0.00
 A1 visits 64 edgeVisits 64 utilityNoBonus 34.44c utilityWithBonus 34.44c endingScoreBonus -0.00
 D6 visits 35 edgeVisits 35 utilityNoBonus 36.49c utilityWithBonus 36.78c endingScoreBonus 0.35
 H5 visits 29 edgeVisits 29 utilityNoBonus 33.06c utilityWithBonus 33.06c endingScoreBonus -0.00
@@ -1217,8 +1217,8 @@ MoveNum: 1 HASH: 137A716817733B150F2764B02A934A3A
 koPOSITIONALscoreAREAtaxNONEsui1komi0.5 0
 Root visits: 200
 New playouts: 200
-NN rows: 186
-NN batches: 186
+NN rows: 185
+NN batches: 185
 NN avg batch size: 1
 PV: J1 J9 J1 J2 G3 A5 A4 A6 F2 J8 F1 F7
 Tree:
@@ -1572,7 +1572,7 @@ G3  pss : T  19.62c W  19.15c S   0.47c ( +0.4 L  +0.4) LCB   40.19c P  1.87% WF
 G3  H6  : T  34.94c W  34.18c S   0.75c ( +0.6 L  +0.6) LCB   77.78c P  4.77% WF   3.6 PSV       4 N       4  --  H6 E3 F6
 G3  E3  : T  29.36c W  28.44c S   0.92c ( +0.8 L  +0.8) LCB  140.01c P  2.31% WF   1.9 PSV       2 N       2  --  E3 D4
 G3  D4  : T  32.27c W  31.99c S   0.29c ( +0.2 L  +0.2) LCB  292.27c P  2.35% WF   0.9 PSV       1 N       1  --  D4
-: GPU 0 finishing, processed 3868 rows 3868 batches
+: GPU 0 finishing, processed 3866 rows 3866 batches
 : GPU 0 finishing, processed 389 rows 389 batches
 : GPU 0 finishing, processed 1 rows 1 batches
 Done

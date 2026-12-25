@@ -11,6 +11,7 @@
 #include "../neuralnet/modelversion.h"
 #include "../program/setup.h"
 #include "../program/play.h"
+#include "../program/playutils.h"
 #include "../command/commandline.h"
 #include "../core/test.h"
 #include "../main.h"
@@ -659,6 +660,10 @@ int MainCmds::writetrainingdata(const vector<string>& args) {
     cerr << "Error: " << e.error() << " for argument " << e.argId() << endl;
     return 1;
   }
+  if(maxVisits < 1) {
+    cerr << "Error: -max-visits must be at least 1" << endl;
+    return 1;
+  }
 
   const bool logToStdout = true;
   const bool logToStderr = false;
@@ -1161,6 +1166,7 @@ int MainCmds::writetrainingdata(const vector<string>& args) {
       else if(sgfHandicapParsed == 1 && rules.komi != 0.0) {
         //Weird, let's filter this out.
         reportSgfDone(false,"GameHandicap1MismatchKomi");
+        return;
       }
       else {
         throw StringError(
@@ -1324,7 +1330,8 @@ int MainCmds::writetrainingdata(const vector<string>& args) {
 
         // If komi is unrecorded, just go ahead and use modern komi, maybe some results will differ but otherwise it's not too bad.
         if(sgfKomi != "") {
-          if(!Global::tryStringToFloat(sgfKomi,rules.komi)) {
+          //Also rejects NaN and huge values, for which the conversions to int below would be undefined.
+          if(!Global::tryStringToFloat(sgfKomi,rules.komi) || !(rules.komi >= Rules::MIN_USER_KOMI && rules.komi <= Rules::MAX_USER_KOMI)) {
             logger.write("Unable to handle rules, need more cases in sgf " + fileName + ": " + sgfRules + "|" + sgfKomi + "|" + sgfPlace + "|" + sgfEvent);
             reportSgfDone(false,"GameRulesParsing");
             return;
@@ -1385,7 +1392,10 @@ int MainCmds::writetrainingdata(const vector<string>& args) {
     try {
       //Set up before replaying so game replay/adjudication, featurization, and targets are all uniform
       //with each other and with the searches (whose setPosition resolves to the same value from params).
-      sgf->setupInitialBoardAndHist(rules, board, nextPla, hist, historyModes);
+      //Only main-phase positions are used below, where a game is cut off once it reaches a cleanup phase, so also
+      //start in the main phase even if the sgf records that the game began in a cleanup phase.
+      const bool useBeganInEncorePhase = false;
+      sgf->setupInitialBoardAndHist(rules, board, nextPla, hist, historyModes, useBeganInEncorePhase);
     }
     catch(const StringError& e) {
       logger.write("Bad initial setup in sgf " + fileName + " " + e.what());
@@ -1583,7 +1593,7 @@ int MainCmds::writetrainingdata(const vector<string>& args) {
       else if(s == "w+") {
         sgfGameEnded = true;
         sgfGameEndedButRecordIncomplete = true;
-        sgfGameWinner = P_BLACK;
+        sgfGameWinner = P_WHITE;
       }
       else {
         logger.write("Game ended with unknown result " + fileName + " result " + sgfResult);
@@ -2006,10 +2016,12 @@ int MainCmds::writetrainingdata(const vector<string>& args) {
       // that was basically finished.
       bool gameIsNearEnd = false;
       {
+        // Search with each player to move. The history only allows moves by hist.presumedNextMovePla, so for the other
+        // player, runWholeSearchAndGetMove keeps the board but clears the history.
         ReportedSearchValues valuesIfBlackFirst;
         vector<double> ownershipIfBlackFirst;
         {
-          search->setPosition(P_BLACK,board,hist);
+          search->setPosition(hist.presumedNextMovePla,board,hist);
           search->runWholeSearchAndGetMove(P_BLACK);
           valuesIfBlackFirst = search->getRootValuesRequireSuccess();
           ownershipIfBlackFirst = search->getAverageTreeOwnership();
@@ -2017,7 +2029,7 @@ int MainCmds::writetrainingdata(const vector<string>& args) {
         ReportedSearchValues valuesIfWhiteFirst;
         vector<double> ownershipIfWhiteFirst;
         {
-          search->setPosition(P_WHITE,board,hist);
+          search->setPosition(hist.presumedNextMovePla,board,hist);
           search->runWholeSearchAndGetMove(P_WHITE);
           valuesIfWhiteFirst = search->getRootValuesRequireSuccess();
           ownershipIfWhiteFirst = search->getAverageTreeOwnership();
@@ -2028,28 +2040,9 @@ int MainCmds::writetrainingdata(const vector<string>& args) {
         double winlossDiff = abs(valuesIfBlackFirst.winLossValue - valuesIfWhiteFirst.winLossValue);
         // Remaining difference between side to move is less than 4 pointsish, and the winrate is close
         if(leadDiff < 3.5 + 0.05 * absAvgLead && winlossDiff < 0.2) {
-          const double maxFractionOfBoardUnsettled = 0.10 + 6.0 / boardArea;
-          int blackCountUnsettled = 0;
-          int whiteCountUnsettled = 0;
-          int blackWhiteVeryDifferent = 0;
-          for(int y = 0; y<board.y_size; y++) {
-            for(int x = 0; x<board.x_size; x++) {
-              int pos = NNPos::xyToPos(x,y,nnEval->getNNXLen());
-              if(abs(ownershipIfBlackFirst[pos]) < 0.9)
-                blackCountUnsettled += 1;
-              if(abs(ownershipIfWhiteFirst[pos]) < 0.9)
-                whiteCountUnsettled += 1;
-              if(abs(ownershipIfBlackFirst[pos] - ownershipIfWhiteFirst[pos]) > 1.0)
-                blackWhiteVeryDifferent += 1;
-            }
-          }
-          if(
-            blackWhiteVeryDifferent / boardArea < maxFractionOfBoardUnsettled
-            && blackCountUnsettled / boardArea < maxFractionOfBoardUnsettled
-            && whiteCountUnsettled / boardArea < maxFractionOfBoardUnsettled
-          ) {
-            gameIsNearEnd = true;
-          }
+          gameIsNearEnd = PlayUtils::isGameNearEndByOwnership(
+            board, ownershipIfBlackFirst, ownershipIfWhiteFirst, nnEval->getNNXLen()
+          );
         }
       }
 
@@ -2074,7 +2067,9 @@ int MainCmds::writetrainingdata(const vector<string>& args) {
 
           moves.push_back(moveLoc);
           policyTargets.emplace_back();
-          Play::extractPolicyTarget(policyTargets[policyTargets.size()-1],search,search->rootNode,locsBuf,playSelectionValuesBuf);
+          // With -max-visits 1 the root has no children and the move above came from the raw policy, so use that as the target too.
+          const bool allowDirectPolicyMoves = true;
+          Play::extractPolicyTarget(policyTargets.back(),search,search->rootNode,locsBuf,playSelectionValuesBuf,allowDirectPolicyMoves);
 
           // KataGo cleanup moves get weighted a tiny bit, so we can preserve the instinct to cleanup
           // in the right way for strict rules as according to KataGo's cleanup instincts.
@@ -2316,6 +2311,9 @@ int MainCmds::writetrainingdata(const vector<string>& args) {
       }
     }
 
+    // No q value targets for sgf data, but the data writer expects an entry for every turn.
+    const std::vector<QValueTargets> whiteQValueTargets(whiteValueTargets.size());
+
     for(size_t m = 0; m<policyTargets.size(); m++) {
       int turnIdx = (int)m;
       int64_t unreducedNumVisits = 0;
@@ -2344,7 +2342,6 @@ int MainCmds::writetrainingdata(const vector<string>& args) {
       const std::vector<ChangedNeuralNet*> changedNeuralNets;
       const bool hitTurnLimit = false;
       const int mode = 0;
-      const std::vector<QValueTargets> whiteQValueTargets;
 
       if(
         trainingWeights[m] > 1e-8

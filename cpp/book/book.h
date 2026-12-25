@@ -193,6 +193,9 @@ class SymBookNode {
   bool isMoveInBook(Loc move) const;
   int numUniqueMovesInBook() const;
   std::vector<BookMove> getUniqueMovesInBook() const;
+  // Replace the raw policy prior recorded for a move that is in the book, or any move equivalent to it under the
+  // node's symmetries. Returns false and changes nothing if the move is not in the book.
+  bool setRawPolicyOfMoveInBook(Loc move, double rawPolicy);
 
   Player pla() const;
   BookHash hash() const;

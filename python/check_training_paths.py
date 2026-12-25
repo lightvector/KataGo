@@ -1,13 +1,15 @@
 #!/usr/bin/python3
 """Preflight check of the compiled training paths on this machine.
 
-Compiles a model exactly the way train.py compiles it (torch.compile, per-block trunk, DDP when
-several GPUs are given, the fused Triton kernels) and checks, with freed GPU memory NaN-poisoned
-first so that any kernel reading uninitialized memory shows up, that:
+Compiles a model exactly the way train.py compiles it (torch.compile, per-block trunk, packed tokens,
+DDP when several GPUs are given, the fused Triton kernels with the launch configs of any performance
+config) and checks, with freed GPU memory NaN-poisoned first so that any kernel reading uninitialized
+memory shows up, that:
 
   1. at a comparison batch size small enough for an eager fp32 reference to fit in memory, the
      compiled gradients are finite and match that reference at least as closely as the plain
-     eager AMP path does,
+     eager AMP path does. Both references run the plain PyTorch path (no fused kernels, flex
+     attention or packing), so a wrong custom kernel or launch config shows up as a mismatch,
   2. at the training batch size, the compiled gradients are finite and, when an eager AMP
      reference fits in memory, not grossly different from it, and
   3. one Muon step leaves every rank's parameters finite and bitwise identical across ranks.
@@ -26,6 +28,7 @@ Examples:
 """
 
 import argparse
+import contextlib
 import gc
 import os
 import sys
@@ -36,7 +39,7 @@ from torch.amp import autocast
 from katago.train import modelconfigs
 from katago.train import trainloop_helpers
 from katago.train.model_pytorch import Model, TransformerAttentionBlock, TransformerFFNBlock
-from benchmark_fresh_model import load_batch, build_train_param_groups, make_optimizer
+from benchmark_fresh_model import load_batch, build_train_param_groups, make_optimizer, apply_config_overrides
 
 DEFAULT_DATA = os.path.join(os.path.dirname(os.path.abspath(__file__)), "testdata", "benchmark_data_1024.npz")
 
@@ -45,6 +48,7 @@ def main():
     parser = argparse.ArgumentParser(description="Check the compiled training paths against eager on this machine")
     parser.add_argument("-model-kind", required=True, help="Model config name, e.g. b11c768h12nbt3tflrs-fson-silu")
     parser.add_argument("-batch-size", type=int, required=True, help="Batch size per GPU, as in the training run")
+    parser.add_argument("-override-config", default=None, help='Override model config params, as in benchmark_fresh_model.py, e.g. "attention_qk_norm=true"')
     parser.add_argument("-compare-batch-size", type=int, default=32,
                         help="Batch size for the comparison against an eager fp32 reference, which needs several times the memory of a training step")
     parser.add_argument("-data", default=DEFAULT_DATA, help="npz file to take the batches from")
@@ -109,6 +113,34 @@ def poison_freed_memory(device):
     del junk
 
 
+@contextlib.contextmanager
+def plain_path(raw_model):
+    """Run raw_model eagerly on the plain PyTorch path: one forward graph, no packed tokens, no flex attention
+    (masked scaled dot product attention instead), no fused projection, RoPE or SwiGLU kernels."""
+    saved = []
+
+    def set_attr(obj, name, value):
+        if hasattr(obj, name):
+            saved.append((obj, name, getattr(obj, name)))
+            setattr(obj, name, value)
+
+    set_attr(raw_model, "compile_per_block_trunk", False)
+    set_attr(raw_model, "packed_tokens", False)
+    set_attr(raw_model, "use_flex_attention", False)
+    for m in raw_model.modules():
+        if isinstance(m, TransformerAttentionBlock):
+            set_attr(m, "fused_qkv_proj", False)
+            set_attr(m, "fused_rope_backward", False)
+        if isinstance(m, TransformerFFNBlock):
+            set_attr(m, "fused_swiglu_kernel", False)
+            set_attr(m, "fused_swiglu_persistent", False)
+    try:
+        yield
+    finally:
+        for obj, name, value in reversed(saved):
+            setattr(obj, name, value)
+
+
 def worker(rank, world_size, args):
     device = torch.device(f"cuda:{args['gpu_ids'][rank]}")
     torch.cuda.set_device(device)
@@ -130,7 +162,8 @@ def worker(rank, world_size, args):
     amp_dtype = torch.bfloat16 if args["use_bf16"] else torch.float16
     poison = not args["no_poison"]
 
-    model_config = modelconfigs.config_of_name[args["model_kind"]].copy()
+    model_config = modelconfigs.get_config(args["model_kind"])
+    apply_config_overrides(model_config, args["override_config"])
     torch.manual_seed(20260904)
     raw_model = Model(model_config, args["pos_len"])
     raw_model.initialize()
@@ -163,8 +196,9 @@ def worker(rank, world_size, args):
     def nonfinite_params(grads):
         return [n for n, g in grads.items() if not torch.isfinite(g).all()]
 
-    grads_fp32 = run(raw_model, compare_batch, use_autocast=False)
-    err_eager = grad_rel(run(raw_model, compare_batch, use_autocast=True), grads_fp32)
+    with plain_path(raw_model):
+        grads_fp32 = run(raw_model, compare_batch, use_autocast=False)
+        err_eager = grad_rel(run(raw_model, compare_batch, use_autocast=True), grads_fp32)
 
     # DDP lays out its own gradient buffers, so leave no gradients from the eager runs behind.
     raw_model.zero_grad(set_to_none=True)
@@ -173,7 +207,7 @@ def worker(rank, world_size, args):
     fused_swiglu = any(m.fused_swiglu_kernel for m in raw_model.modules() if isinstance(m, TransformerFFNBlock))
     log(f"model={args['model_kind']} batch={args['batch_size']}/gpu compare_batch={compare_batch_size} "
         f"world_size={world_size} amp={amp_dtype} penalty_cap={penalty_cap} per_block_trunk={raw_model.compile_per_block_trunk} "
-        f"fused_rope={fused_rope} fused_swiglu={fused_swiglu}")
+        f"fused_rope={fused_rope} fused_swiglu={fused_swiglu} packed_tokens={raw_model.packed_tokens}")
 
     ok = True
     for iteration in range(2):
@@ -194,7 +228,8 @@ def worker(rank, world_size, args):
     # The eager AMP pass at the training batch size needs more memory than a compiled step and
     # may not fit. Without it only finiteness is checked at that batch size.
     try:
-        grads_eager_full = run(raw_model, full_batch, use_autocast=True)
+        with plain_path(raw_model):
+            grads_eager_full = run(raw_model, full_batch, use_autocast=True)
     except torch.OutOfMemoryError:
         grads_eager_full = None
     if grads_eager_full is None:

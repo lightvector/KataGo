@@ -36,7 +36,9 @@ struct SgfNode {
 
   bool hasPlacements() const;
   void accumPlacements(std::vector<Move>& moves, int xSize, int ySize) const;
-  void accumMoves(std::vector<Move>& moves, int xSize, int ySize) const;
+  //If passForKoLocs is provided, it is extended in parallel with moves: the location marked on a pass written the way
+  //KataGo writes a pass for ko in the cleanup phases, or Board::NULL_LOC for every other move.
+  void accumMoves(std::vector<Move>& moves, int xSize, int ySize, std::vector<Loc>* passForKoLocs = nullptr) const;
 
   Color getPLSpecifiedColor() const;
   Rules getRulesFromRUTagOrFail() const;
@@ -89,7 +91,7 @@ struct Sgf {
   void addRootProperty(const std::string& key, const std::string& value);
 
   void getPlacements(std::vector<Move>& moves, int xSize, int ySize) const;
-  void getMoves(std::vector<Move>& moves, int xSize, int ySize) const;
+  void getMoves(std::vector<Move>& moves, int xSize, int ySize, std::vector<Loc>* passForKoLocs = nullptr) const;
 
   template<typename T>
   T traverse(
@@ -121,6 +123,17 @@ struct Sgf {
     std::string metadata;
     //Scaling of training weight in the training data
     double trainingWeight = 1.0;
+    //Optional rules for games started from this sample, in any format Rules::parseRules accepts. Empty means
+    //unspecified. Kept unparsed so that each user of the sample decides how to handle rules it cannot parse
+    //or does not support. Any komi in the rules is ignored by self-play, which chooses komi itself.
+    std::string rules;
+    //Encore phase (0, 1, or 2) in effect at board, before any of the moves are played. Only meaningful with
+    //territory scoring. -1 if the json value was not one of those, which users of the sample should reject.
+    int encorePhase = 0;
+    //1 if games should start exactly at this sample, without the random policy moves and other randomization that
+    //self-play may otherwise apply to a start position without a hint. 0 by default. -1 if the json value was not
+    //a bool, which users of the sample should reject.
+    int exactStart = 0;
 
     static std::string toJsonLine(const PositionSample& sample);
     static PositionSample ofJsonLine(const std::string& s);
@@ -132,7 +145,23 @@ struct Sgf {
     Sgf::PositionSample previousPosition(double newWeight) const;
     bool hasPreviousPositions(int numPrevious) const;
 
-    bool tryGetCurrentBoardHistory(const Rules& rules, Player& nextPlaToMove, BoardHistory& hist, const BoardHistoryModes& modes) const;
+    //Determine the rules and initial encore phase for replaying this sample, where defaultRules are the rules
+    //that would otherwise be used. Rules in the sample replace defaultRules, except that komi, friendlyPassOk,
+    //and whiteHandicapBonusRule are kept from defaultRules, since self-play chooses komi itself and never varies
+    //the other two. encorePhase is used if the resulting rules have territory scoring and ignored otherwise.
+    //Returns false and sets errorMessage if the rules fail to parse, encorePhase is invalid, or a nonzero
+    //encorePhase comes with rules that use area scoring. In that case, the outputs are defaultRules and 0.
+    //Since all users of the optional fields run this check, it also returns false if exactStart is invalid.
+    bool tryGetRulesAndEncorePhase(const Rules& defaultRules, Rules& rulesOut, int& encorePhaseOut, std::string& errorMessage) const;
+
+    //Self-play requires the trainingWeight of every game it plays to be finite and strictly between 0 and 5.
+    static bool isValidTrainingWeight(double trainingWeight);
+    //Returns false and sets errorMessage unless weight is finite and nonnegative and isValidTrainingWeight(trainingWeight).
+    bool hasValidWeights(std::string& errorMessage) const;
+
+    //Replays the moves under histRules, starting from encorePhase if histRules has territory scoring.
+    //Returns false if a move is illegal or encorePhase is invalid.
+    bool tryGetCurrentBoardHistory(const Rules& histRules, Player& nextPlaToMove, BoardHistory& hist, const BoardHistoryModes& modes) const;
 
     int64_t getCurrentTurnNumber() const;
 
@@ -187,7 +216,7 @@ struct Sgf {
   static std::set<Hash128> readExcludes(const std::vector<std::string>& files);
 
   private:
-  void getMovesHelper(std::vector<Move>& moves, int xSize, int ySize) const;
+  void getMovesHelper(std::vector<Move>& moves, int xSize, int ySize, std::vector<Loc>* passForKoLocs) const;
 
 
   void iterAllPositionsHelper(
@@ -202,6 +231,7 @@ struct Sgf {
     bool allowGameOver,
     bool tolerateIllegalMoves,
     bool isRoot,
+    const std::string& rootFileName,
     Rand* rand,
     std::vector<std::pair<int64_t,int64_t>>& variationTraceNodesBranch,
     const std::function<void(PositionSample&,const BoardHistory&,const std::string&)>& f
@@ -225,6 +255,10 @@ struct CompactSgf {
   SgfNode rootNode;
   std::vector<Move> placements;
   std::vector<Move> moves;
+  //Parallel to moves. For a pass marked as a pass for ko, the marked location, else Board::NULL_LOC.
+  //The setup and playMoves functions below replay such a pass as a move at that location, which is how BoardHistory
+  //represents a pass for ko, but only if it is a legal pass for ko in the replayed position.
+  std::vector<Loc> passForKoLocs;
   int xSize;
   int ySize;
   int64_t depth;
@@ -247,11 +281,27 @@ struct CompactSgf {
   Rules getRulesOrFailAllowUnspecified(const Rules& defaultRules) const;
   Rules getRulesOrWarn(const Rules& defaultRules, const std::function<void(const std::string& msg)>& f) const;
 
-  void setupInitialBoardAndHist(const Rules& initialRules, Board& board, Player& nextPla, BoardHistory& hist, const BoardHistoryModes& modes) const;
+  //The cleanup phase (1 or 2) that the game began in, as recorded by "beganInEncorePhase" in the root comment.
+  //KataGo records this for self-play games that start directly in a cleanup phase, and for GTP games whose history
+  //starts in one. Returns 0 if there is no such record.
+  int getBeganInEncorePhase() const;
+
+  //If useBeganInEncorePhase is true and the rules use territory scoring, starts in the cleanup phase given by
+  //getBeganInEncorePhase(). Otherwise starts in the main phase. Callers that never enter cleanup phases, or that
+  //treat sgfs only as a source of ordinary positions, should pass false.
+  //Prisoners captured before the recorded start position are not in the SGF, so territory scores of games
+  //that start mid-game can differ from the original game's result.
+  void setupInitialBoardAndHist(
+    const Rules& initialRules, Board& board, Player& nextPla, BoardHistory& hist, const BoardHistoryModes& modes, bool useBeganInEncorePhase
+  ) const;
+  //Returns the location to play for moves[turnIdx] in the given position, resolving marked passes for ko.
+  Loc getReplayLoc(const Board& board, const BoardHistory& hist, int64_t turnIdx) const;
   void playMovesAssumeLegal(Board& board, Player& nextPla, BoardHistory& hist, int64_t turnIdx) const;
+  //Replays without preventing cleanup phases, so it also starts in the recorded cleanup phase.
   void setupBoardAndHistAssumeLegal(const Rules& initialRules, Board& board, Player& nextPla, BoardHistory& hist, int64_t turnIdx, const BoardHistoryModes& modes) const;
   //These throw a StringError upon illegal move.
   void playMovesTolerant(Board& board, Player& nextPla, BoardHistory& hist, int64_t turnIdx, bool preventEncore) const;
+  //Starts in the recorded cleanup phase only if preventEncore is false.
   void setupBoardAndHistTolerant(const Rules& initialRules, Board& board, Player& nextPla, BoardHistory& hist, int64_t turnIdx, bool preventEncore, const BoardHistoryModes& modes) const;
 };
 
@@ -289,6 +339,20 @@ namespace WriteSgf {
     bool omitResignPlayerMove,
     double overrideFinishedWhiteScore,
     const std::vector<std::string>& extraComments
+  );
+
+  //Write an SGF of a game given by its starting position and its moves, rather than by the history it was played
+  //with, for example when the moves include consecutive moves by the same player that restarted that history.
+  //passForKoLocs is parallel to moves. For a move made as a pass for ko, the move is a pass and the entry is the
+  //location of the pass for ko, which is marked the way KataGo marks passes for ko. Board::NULL_LOC for other moves.
+  //The rules and the result are taken from endHist, which must be the history at the end of the same game.
+  void writeSgfForMoves(
+    std::ostream& out, const std::string& bName, const std::string& wName,
+    const BoardHistory& endHist,
+    const Board& initialBoard, Player initialPla, int initialEncorePhase,
+    const std::vector<Move>& moves, const std::vector<Loc>& passForKoLocs,
+    bool tryNicerRulesString,
+    double overrideFinishedWhiteScore
   );
 
   //If hist is a finished game, print the result to out along with SGF tag, else do nothing

@@ -1,0 +1,1 @@
+{"xSize": 9, "ySize": 9, "board": "........./........./........./........./........./........./........./........./.........", "nextPla": "B", "moveLocs": [], "movePlas": [], "initialTurnNumber": 0, "hintLoc": "C3", "weight": 1.0}

@@ -29,6 +29,8 @@ cpp/program/gitinfo.h
 
 cpp/tests/results/matchsgfs/games.sgfs
 cpp/tests/results/matchsgfs2/games.sgfs
+cpp/tests/results/matchchecks/*
+!cpp/tests/results/matchchecks/summary.txt
 
 cpp/data/
 versions/

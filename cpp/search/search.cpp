@@ -232,12 +232,7 @@ void Search::setPlayerAndClearHistory(Player pla) {
   clearSearch();
   rootPla = pla;
   plaThatSearchIsFor = C_EMPTY;
-  rootBoard.clearSimpleKoLoc();
-  Rules rules = rootHistory.rules;
-  //Preserve this value even when we get multiple moves in a row by some player
-  bool assumeMultipleStartingBlackMovesAreHandicap = rootHistory.assumeMultipleStartingBlackMovesAreHandicap;
-  rootHistory.clear(rootBoard,rootPla,rules,rootHistory.encorePhase);
-  rootHistory.setAssumeMultipleStartingBlackMovesAreHandicap(assumeMultipleStartingBlackMovesAreHandicap);
+  rootHistory.restartWithPlayerToMove(rootBoard,rootPla);
   applyHistoryModesToRootHistory();
 
   rootKoHashTable->recompute(rootHistory);
@@ -389,6 +384,12 @@ void Search::clearSearch() {
 }
 
 bool Search::isLegalTolerant(Loc moveLoc, Player movePla) const {
+  //A move by the player not to move is made after restarting the history (setPlayerAndClearHistory), which removes
+  //all ko recapture blocks, so it can never be a pass for ko and must be an ordinary legal move.
+  if(movePla != rootPla) {
+    const bool multiStoneSuicideLegal = true;
+    return rootBoard.isLegalIgnoringKo(moveLoc,movePla,multiStoneSuicideLegal);
+  }
   return rootHistory.isLegalTolerant(rootBoard,moveLoc,movePla);
 }
 
@@ -414,7 +415,7 @@ bool Search::makeMove(Loc moveLoc, Player movePla, bool preventEncore) {
   //Compute these first so we can know if we need to set forceNonTerminal below.
   rootHistory.makeBoardMoveAssumeLegal(rootBoard,moveLoc,rootPla,rootKoHashTable,preventEncore);
   rootPla = getOpp(rootPla);
-  rootKoHashTable->recompute(rootHistory);
+  rootKoHashTable->updateAfterMove(rootHistory);
 
   if(rootNode != NULL) {
     SearchNode* child = NULL;
@@ -648,7 +649,7 @@ void Search::runWholeSearch(
         }
 
         double upperBoundVisitsLeft = 1e30;
-        if(hasTc)
+        if(hasTc || hasMaxTime)
           upperBoundVisitsLeft = upperBoundVisitsLeftDueToTime.load(std::memory_order_acquire);
         upperBoundVisitsLeft = std::min(upperBoundVisitsLeft, (double)maxPlayouts - numPlayouts);
         upperBoundVisitsLeft = std::min(upperBoundVisitsLeft, (double)maxVisits - numPlayouts - numNonPlayoutVisits);
@@ -687,7 +688,13 @@ void Search::runWholeSearch(
       const int threadIdx = 0;
       const bool isRoot = true;
       SearchThread thread(threadIdx,*this);
-      maybeRecomputeExistingNNOutput(thread,*rootNode,isRoot);
+      bool recomputeHappened = maybeRecomputeExistingNNOutput(thread,*rootNode,isRoot);
+      //Hand off the replaced root output instead of letting this thread free it, since other threads
+      //(e.g. an analysis callback) may still be reading it.
+      transferOldNNOutputs(thread);
+      //Normally the next playout through the root updates its stats to use the new output, but there was none.
+      if(recomputeHappened && rootNode->getChildren().iterateAndCountChildren() > 0)
+        recomputeNodeStats(*rootNode, thread, 0, isRoot);
     }
   }
 
@@ -1134,6 +1141,17 @@ void Search::recursivelyRecomputeStats(SearchNode& n) {
         double resultUtility = getResultUtility(winLossValueAvg, noResultValueAvg);
         double scoreUtility = getScoreUtility(scoreMeanAvg, scoreMeanSqAvg);
         double newUtilityAvg = resultUtility + scoreUtility;
+        //Apply the same subtree value bias that addLeafValue gives a leaf evaluated by the net, using the table entry's
+        //current value as recomputeNodeStats does for internal nodes. Terminal leaves have no net eval and get no bias.
+        if(searchParams.subtreeValueBiasFactor != 0 && node->subtreeValueBiasTableEntry != nullptr && node->getNNOutput() != nullptr) {
+          SubtreeValueBiasEntry& entry = *(node->subtreeValueBiasTableEntry);
+          while(entry.entryLock.test_and_set(std::memory_order_acquire));
+          double entryDeltaUtilitySum = entry.deltaUtilitySum;
+          double entryWeightSum = entry.weightSum;
+          entry.entryLock.clear(std::memory_order_release);
+          if(entryWeightSum > 0.001)
+            newUtilityAvg += searchParams.subtreeValueBiasFactor * entryDeltaUtilitySum / entryWeightSum;
+        }
         newUtilityAvg += getPatternBonus(node->patternBonusHash,getOpp(node->nextPla));
         double newUtilitySqAvg = newUtilityAvg * newUtilityAvg;
 

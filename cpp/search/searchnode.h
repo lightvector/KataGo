@@ -64,8 +64,12 @@ struct NodeStats {
   inline static double childWeight(int64_t edgeVisits, int64_t childVisits, double rawChildWeight) {
     return rawChildWeight * ((double)edgeVisits / (double)std::max(childVisits,(int64_t)1));
   }
+  //The edge's value is the child's full average, so the edge should have the child's effective sample size
+  //weightSum^2 / weightSqSum. Since childWeight scales weightSum linearly by the edge's share of visits,
+  //weightSqSum must scale by the square of that share, as recomputeNodeStats does when aggregating children.
   inline static double childWeightSq(int64_t edgeVisits, int64_t childVisits, double rawChildWeightSq) {
-    return rawChildWeightSq * ((double)edgeVisits / (double)std::max(childVisits,(int64_t)1));
+    double share = (double)edgeVisits / (double)std::max(childVisits,(int64_t)1);
+    return rawChildWeightSq * share * share;
   }
   double getChildWeight(int64_t edgeVisits) const {
     return childWeight(edgeVisits, visits, weightSum);

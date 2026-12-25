@@ -5,12 +5,14 @@ Vendored glue headers + pre-generated kernel instantiations from AMD's Composabl
 (mirrors the CUDA backend's optional cudnn-frontend SDPA graph path). Requires the ck_tile base
 headers from a `composablekernel-dev`/`amdrocm-ck*` system package (not vendored here). If not
 found at configure time (see `KATAGO_CK_TILE_INCLUDE_DIR` in `cpp/CMakeLists.txt`), the ROCm
-backend just always uses its own plain (non-fused) attention kernel instead - this is a pure
-performance optimization, not required for correctness. Measured ~2x speedup in nnEvals/s on a gfx1100
+backend uses its own built-in attention kernels instead (the dot2 kernels where they apply, else a
+plain kernel) - this is a pure performance optimization, not required for correctness. Measured ~2x speedup in nnEvals/s on a gfx1100
 (RX 7900 XTX) with a small transformer test model, FP16.
 
-Runtime opt-out: set `rocmDisableFusedAttention = true` in the KataGo config to force the plain
-kernel even when the fused path is compiled in and available.
+Runtime opt-out: set `rocmDisableFusedAttention = true` in the KataGo config to use the built-in
+kernels even when the fused path is compiled in and available. With `rocmUseDot2Attention = auto`,
+the fused path is also skipped for head dim 32 on the GPUs where the dot2 kernels measured faster
+(see `rocmDot2AttentionPreferredArch` in `cpp/neuralnet/rocmkernels.h`).
 
 Known unavailable on Windows as of TheRock 7.14: ck_tile's `cast_to_amdgpu_buffer_rsrc_t` calls
 `std::memcpy` from device code, which requires a standard library whose `memcpy` is host+device.
@@ -24,7 +26,7 @@ Source: https://github.com/ROCm/rocm-libraries, tag `therock-7.13`,
 `projects/composablekernel/example/ck_tile/01_fmha/`. Must be API-compatible with the ck_tile core
 headers from the installed system package (`fmha_fwd.hpp` etc. reference internal ck_tile core APIs
 that can change between releases) - if they aren't compatible, the CMake configure-time compile
-probe disables the fused path and the backend falls back to its plain attention kernel. When
+probe disables the fused path and the backend falls back to its built-in attention kernels. When
 regenerating from a different tag, verify against the installed
 `.../include/ck_tile/ops/fmha_fwd.hpp`.
 
@@ -58,8 +60,9 @@ regenerating from a different tag, verify against the installed
 - hdim buckets: 32, 64 (covers KataGo's (qHeadDim, vHeadDim) combos of 32/32, 32/16, 64/64, 64/32,
   32/64 - smaller actual head dims like 16 are handled via CK's own padding within the 32 bucket)
 - targets: gfx9, gfx950, gfx11, gfx115, gfx12 (as of `therock-7.13`; CK has no FMHA codegen support
-  for gfx10/RDNA2 - gfx1030/1031/1032 always use the plain kernel fallback. gfx125 doesn't exist as
-  a target in this codegen version either.)
+  for gfx10/RDNA2 - gfx1030/1031/1032 always use the built-in attention kernels, the dot2 ones of
+  `cpp/neuralnet/rocmkernels.h` where they apply. gfx125 doesn't exist as a target in this codegen
+  version either.)
 
 ## Regenerating
 

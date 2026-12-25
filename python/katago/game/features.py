@@ -200,12 +200,17 @@ class Features:
 
         #Features 18,19 - area
         area = [0 for i in range(board.arrsize)]
+        #Pass-alive area is always computed as if multi-stone suicide were legal, regardless of the actual rules,
+        #and territory excludes empty points adjacent to the owner's chains in atari (rules version 3).
+        #This matches the C++ engine with alwaysComputePassAliveUnderSuicideRules and excludeTerritoryAdjacentToAtari enabled.
+        passAliveSuicideLegal = True
+        excludeTerritoryAdjacentToAtari = True
 
         if rules["scoringRule"] == "SCORING_AREA" and rules["taxRule"] == "TAX_NONE":
             safeBigTerritories = True
             nonPassAliveStones = True
             unsafeBigTerritories = True
-            board.calculateArea(area,nonPassAliveStones,safeBigTerritories,unsafeBigTerritories,rules["multiStoneSuicideLegal"])
+            board.calculateArea(area,nonPassAliveStones,safeBigTerritories,unsafeBigTerritories,passAliveSuicideLegal)
         else:
             hasAreaFeature = False
             keepTerritories = False
@@ -232,8 +237,8 @@ class Features:
                     area,
                     keepTerritories,
                     keepStones,
-                    rules.get("excludeTerritoryAdjacentToAtari",False),
-                    rules["multiStoneSuicideLegal"]
+                    excludeTerritoryAdjacentToAtari,
+                    passAliveSuicideLegal
                 )
 
         for y in range(y_size):
@@ -265,12 +270,20 @@ class Features:
             whiteSelfKomi = whiteKomi + board.num_non_pass_moves_made[Board.BLACK] - board.num_non_pass_moves_made[Board.WHITE]
             selfKomi = (whiteSelfKomi if pla == Board.WHITE else -whiteSelfKomi)
         else:
-            selfKomi = (whiteKomi if pla == Board.WHITE else -whiteKomi)
+            whiteSelfKomi = whiteKomi
+            #Under button rules, the first pass of the game takes the button, worth half a point to that player.
+            if "hasButton" in rules and rules["hasButton"]:
+                for (movePla, moveLoc) in moves[:move_idx]:
+                    if moveLoc == Board.PASS_LOC:
+                        whiteSelfKomi += (0.5 if movePla == Board.WHITE else -0.5)
+                        break
+            selfKomi = (whiteSelfKomi if pla == Board.WHITE else -whiteSelfKomi)
 
-        if selfKomi > bArea+1:
-            selfKomi = bArea+1
-        if selfKomi < -bArea-1:
-            selfKomi = -bArea-1
+        komiClipRadius = 20.0
+        if selfKomi > bArea+komiClipRadius:
+            selfKomi = bArea+komiClipRadius
+        if selfKomi < -bArea-komiClipRadius:
+            selfKomi = -bArea-komiClipRadius
         global_input_data[idx,5] = selfKomi/20.0
 
         if rules["koRule"] == "KO_SIMPLE":
@@ -311,10 +324,11 @@ class Features:
         passWouldEndPhase = rules["passWouldEndPhase"]
         global_input_data[idx,14] = (1.0 if passWouldEndPhase else 0.0)
 
+        #asymPowersOfTwo is the playout doubling advantage for the player to move, which the net sees halved.
         global_input_data[idx,15] = 1.0 if rules["asymPowersOfTwo"] != 0 else 0.0
-        global_input_data[idx,16] = rules["asymPowersOfTwo"]
+        global_input_data[idx,16] = 0.5 * rules["asymPowersOfTwo"]
 
-        if "hasButton" in rules and rules["hasButton"] and Board.PASS_LOC not in [move[1] for move in moves]:
+        if "hasButton" in rules and rules["hasButton"] and Board.PASS_LOC not in [move[1] for move in moves[:move_idx]]:
             global_input_data[idx,17] = 1.0
 
         if rules["scoringRule"] == "SCORING_AREA" or rules["encorePhase"] > 1:

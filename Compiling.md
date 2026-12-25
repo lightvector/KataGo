@@ -34,7 +34,7 @@ As also mentioned in the instructions below but repeated here for visibility, if
       * If using the CUDA backend, CUDA 11 or later and a compatible version of CUDNN based on your CUDA version (https://developer.nvidia.com/cuda-toolkit) (https://developer.nvidia.com/cudnn) and a GPU capable of supporting them.
       * If using the TensorRT backend, in addition to a compatible CUDA Toolkit (https://developer.nvidia.com/cuda-toolkit), you also need TensorRT (https://developer.nvidia.com/tensorrt) version 10 or newer (as of KataGo v1.17.0, TensorRT versions older than 10 are no longer supported).
       * If using the ROCm backend, ROCm 6.4 or later (https://rocm.docs.amd.com/projects/install-on-linux/en/latest/) and a GPU capable of supporting it. Install the ROCm developer packages, not just the ROCm runtime packages.
-      * If using the Eigen backend, Eigen3. With Debian packages, (i.e. apt or apt-get), this should be `libeigen3-dev`.
+      * If using the Eigen backend, Eigen3, version 3.4 or newer recommended. With Debian packages, (i.e. apt or apt-get), this should be `libeigen3-dev`.
       * zlib, libzip. With Debian packages (i.e. apt or apt-get), these should be `zlib1g-dev`, `libzip-dev`.
       * If you want to do self-play training and research, probably Google perftools `libgoogle-perftools-dev` for TCMalloc or some other better malloc implementation. For unknown reasons, the allocation pattern in self-play with large numbers of threads and parallel games causes a lot of memory fragmentation under glibc malloc that will eventually run your machine out of memory, but better mallocs handle it fine.
       * If compiling to contribute to public distributed training runs, OpenSSL is required (`libssl-dev`).
@@ -85,13 +85,14 @@ As also mentioned in the instructions below but repeated here for visibility, if
         generic `/opt/rocm/lib` path is included as a fallback after the pinned path, so the binary
         can also run on a machine with a different (soname-compatible) ROCm version installed.
       * On first run, MIOpen will search for optimal convolution algorithms for your specific GPU and network size. This may take up to a minute and results are cached (compiled kernels in `~/.cache/miopen/`, the tuning find-db in `~/.config/miopen/`) for subsequent runs.
-      * **Transformer/attention models (model version 17+):** supported on all architectures via a
-        built-in kernel. If a matching version of AMD's Composable Kernel (CK, packaged as
-        `composablekernel-dev` / `amdrocm-ck*`) is also installed, the build additionally enables a fused-attention fast path
-        (measured ~2x faster on a gfx1100/RX 7900 XTX) for CDNA and RDNA3/RDNA3.5/RDNA4 GPUs -
-        RDNA1/RDNA2 always use the built-in kernel, as does any GPU if the fused path isn't
-        available or is explicitly disabled with `rocmDisableFusedAttention = true` in the config.
-        See `cpp/external/composable_kernel_fmha/README.md` for details.
+      * **Transformer models (model version 17+)** run on all supported GPUs with no extra setup.
+        Optionally, install AMD's Composable Kernel library (CK, packaged as `composablekernel-dev` or
+        `amdrocm-ck*`) before building. The build then also uses CK's kernels where they are faster,
+        which mainly helps RDNA2 (RX 6000 series) GPUs and some AMD Instinct GPUs. The cmake output says
+        which CK kernels were enabled. See `cpp/external/composable_kernel_fmha/README.md` for details.
+      * The config options `rocmUseDot2Attention`, `rocmDisableFusedAttention`, `rocmUseCkGemm`,
+        `rocmUseMmaGemm` and `rocmUseGraphs` turn individual GPU code paths on or off. The defaults use
+        whatever was tested to be usually fastest, so these are only for troubleshooting.
 
 ## Windows
    * TLDR:
@@ -102,7 +103,7 @@ As also mentioned in the instructions below but repeated here for visibility, if
       * If using the OpenCL backend, a modern GPU that supports OpenCL 1.2 or greater, or else something like [this](https://software.intel.com/en-us/opencl-sdk) for CPU. But if using CPU, Eigen should be better.
       * If using the CUDA backend, CUDA 11 or later and a compatible version of CUDNN based on your CUDA version (https://developer.nvidia.com/cuda-toolkit) (https://developer.nvidia.com/cudnn) and a GPU capable of supporting them. I'm unsure how version compatibility works with CUDA, there's a good chance that later versions than these work just as well, but they have not been tested.
       * If using the TensorRT backend, in addition to a compatible CUDA Toolkit (https://developer.nvidia.com/cuda-toolkit), you also need TensorRT (https://developer.nvidia.com/tensorrt) version 10 or newer (as of KataGo v1.17.0, TensorRT versions older than 10 are no longer supported).
-      * If using the Eigen backend, Eigen3, version 3.3.x. (http://eigen.tuxfamily.org/index.php?title=Main_Page#Download).
+      * If using the Eigen backend, Eigen3, version 3.4 or newer. (http://eigen.tuxfamily.org/index.php?title=Main_Page#Download). Version 3.3 also works, but runs slightly slower.
       * zlib. Easy way to build zlib on Windows is to use vcpkg. Run in Powershell:
          * git clone https://github.com/microsoft/vcpkg.git
          * cd .\vcpkg\

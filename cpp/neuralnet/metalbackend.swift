@@ -43,7 +43,12 @@ public func createMetalComputeContext(
 
 /// Handle that wraps the loaded MLModel for inference
 public class CoreMLComputeHandle {
-    let model: MLModel
+    // Optional only so that deinit can release it before deleting its compiled bundle.
+    private var model: MLModel?
+    /// The compiled .mlmodelc that the model was loaded from. MLModel may read it lazily while the
+    /// model is alive, so it is deleted in deinit. Each handle compiles its own bundle, and bundles
+    /// are never reused across runs.
+    let compiledModelURL: URL
     let nnXLen: Int32
     let nnYLen: Int32
     let optimizeIdentityMask: Bool
@@ -69,7 +74,7 @@ public class CoreMLComputeHandle {
         static let scoreValueOutput = "value_sv3_bias"
     }
 
-    init(model: MLModel, nnXLen: Int32, nnYLen: Int32,
+    init(model: MLModel, compiledModelURL: URL, nnXLen: Int32, nnYLen: Int32,
          optimizeIdentityMask: Bool,
          numInputChannels: Int,
          numInputGlobalChannels: Int,
@@ -79,6 +84,7 @@ public class CoreMLComputeHandle {
          numScoreValueChannels: Int,
          numOwnershipChannels: Int) {
         self.model = model
+        self.compiledModelURL = compiledModelURL
         self.nnXLen = nnXLen
         self.nnYLen = nnYLen
         self.optimizeIdentityMask = optimizeIdentityMask
@@ -89,6 +95,11 @@ public class CoreMLComputeHandle {
         self.numValueChannels = numValueChannels
         self.numScoreValueChannels = numScoreValueChannels
         self.numOwnershipChannels = numOwnershipChannels
+    }
+
+    deinit {
+        model = nil
+        try? FileManager.default.removeItem(at: compiledModelURL)
     }
 
     /// Run inference on a batch of inputs
@@ -192,7 +203,7 @@ public class CoreMLComputeHandle {
 
         // Run prediction
         let featureProvider = try MLDictionaryFeatureProvider(dictionary: inputDict)
-        let prediction = try model.prediction(from: featureProvider)
+        let prediction = try model!.prediction(from: featureProvider)
 
         // Extract outputs and copy to output buffers
         extractOutputs(
@@ -367,6 +378,9 @@ public func createCoreMLComputeHandle(
     // Ensure temp file is deleted regardless of success/failure
     defer { deleteSourceModel(at: mlpackagePath, serverThreadIdx: serverThreadIdx) }
 
+    // The compiled bundle, once it exists, so that a failed load below can delete it.
+    var compiledBundleURL: URL? = nil
+
     // Load Core ML model (already converted by C++ katagocoreml library)
     do {
         let config = MLModelConfiguration()
@@ -374,14 +388,35 @@ public func createCoreMLComputeHandle(
 
         printError("Metal backend \(serverThreadIdx): Compiling model...")
         let compiledURL = try MLModel.compileModel(at: mlpackagePath)
+        compiledBundleURL = compiledURL
+
+        // compileModel(at:) writes the .mlmodelc into NSTemporaryDirectory(), which
+        // ignores TMPDIR. Move it next to the .mlpackage the C++ side passed in
+        // (temp_directory_path(), which honors TMPDIR) before loading, so the bundle
+        // shares that directory's lifetime. Derive the destination from that path
+        // rather than resolving the temp directory again here.
+        // A failed move is not fatal: load from where compileModel left the bundle.
+        // The handle deletes the bundle when it is freed (see CoreMLComputeHandle).
+        let stagedURL = mlpackagePath.deletingLastPathComponent()
+            .appendingPathComponent(compiledURL.lastPathComponent)
+        let modelURL: URL
+        do {
+            try FileManager.default.moveItem(at: compiledURL, to: stagedURL)
+            modelURL = stagedURL
+            compiledBundleURL = stagedURL
+        } catch {
+            printError("Metal backend \(serverThreadIdx): Warning: Failed to move compiled model to \(stagedURL.path), loading it from \(compiledURL.path): \(error)")
+            modelURL = compiledURL
+        }
 
         printError("Metal backend \(serverThreadIdx): Loading compiled model...")
-        let model = try MLModel(contentsOf: compiledURL, configuration: config)
+        let model = try MLModel(contentsOf: modelURL, configuration: config)
 
         printError("Metal backend \(serverThreadIdx): Model loaded successfully, \(context.nnXLen)x\(context.nnYLen)")
 
         return CoreMLComputeHandle(
             model: model,
+            compiledModelURL: modelURL,
             nnXLen: context.nnXLen,
             nnYLen: context.nnYLen,
             optimizeIdentityMask: optimizeMask,
@@ -395,13 +430,16 @@ public func createCoreMLComputeHandle(
         )
     } catch {
         printError("Metal backend: Failed to load model: \(error)")
+        if let url = compiledBundleURL {
+            try? FileManager.default.removeItem(at: url)
+        }
         return nil
     }
 }
 
 /// Print available Metal compute devices
 public func printMetalDevices() {
-    printError("Metal backend: Available modes - GPU (MPSGraph), CPU+ANE (CoreML)")
+    printError("Metal backend: Available devices: 0 = GPU, 100 = Apple Neural Engine (through Core ML)")
 }
 
 // MARK: - MPSGraph-based Model for GPU Inference
@@ -430,12 +468,14 @@ public class MPSGraphModelHandle {
     let policyHead: PolicyHead
     let valueHead: ValueHead
     let targetTensors: [MPSGraphTensor]
+    let executionDescriptor: MPSGraphExecutionDescriptor
 
     public init?(
         modelDesc: SWModelDesc,
         nnXLen: Int32,
         nnYLen: Int32,
-        optimizeIdentityMask: Bool = false
+        optimizeIdentityMask: Bool = false,
+        useFP16: Bool = false
     ) {
         guard let device = MTLCreateSystemDefaultDevice() else {
             printError("Metal backend: Failed to create Metal device")
@@ -511,23 +551,31 @@ public class MPSGraphModelHandle {
                 maskSumSqrtS14M01: maskSumSqrtS14M01)
         }
 
+        // With FP16, the inputs are cast to FP16 at the start of the trunk, and the trunk runs in
+        // FP16 except for the sums in global pooling and RMSNorm, and Mish, which run in FP32.
+        // Attention scores and their softmax are FP16. The mask sums and the heads
+        // stay FP32. The heads cost little and produce the outputs that the search uses directly.
+        // Unlike the CUDA and OpenCL backends, this does not apply applyScale8ToReduceActivations:
+        // FP16 errors measured no worse than CUDA's on the deepest convolutional nets without it.
+        let computeType: MPSDataType = useFP16 ? .float16 : .float32
         trunk = Trunk(
             graph: graph,
             descriptor: modelDesc.trunk,
-            inputTensor: input.tensor,
-            inputGlobalTensor: inputGlobal.tensor,
-            inputMetaTensor: inputMeta.tensor,
-            maskTensor: mask.tensor,
+            inputTensor: graph.castIfNeeded(input.tensor, to: computeType),
+            inputGlobalTensor: graph.castIfNeeded(inputGlobal.tensor, to: computeType),
+            inputMetaTensor: graph.castIfNeeded(inputMeta.tensor, to: computeType),
+            maskTensor: graph.castIfNeeded(mask.tensor, to: computeType),
             maskSumTensor: maskSum.tensor,
             maskSumSqrtS14M01Tensor: maskSumSqrtS14M01.tensor,
             nnXLen: nnXLenNS,
             nnYLen: nnYLenNS,
             optimizeIdentityMask: optimizeIdentityMask)
+        let trunkOutput = graph.castIfNeeded(trunk.resultTensor, to: .float32)
 
         policyHead = PolicyHead(
             graph: graph,
             descriptor: modelDesc.policyHead,
-            sourceTensor: trunk.resultTensor,
+            sourceTensor: trunkOutput,
             maskTensor: mask.tensor,
             maskSumTensor: maskSum.tensor,
             maskSumSqrtS14M01Tensor: maskSumSqrtS14M01.tensor,
@@ -538,7 +586,7 @@ public class MPSGraphModelHandle {
         valueHead = ValueHead(
             graph: graph,
             descriptor: modelDesc.valueHead,
-            sourceTensor: trunk.resultTensor,
+            sourceTensor: trunkOutput,
             maskTensor: mask.tensor,
             maskSumTensor: maskSum.tensor,
             maskSumSqrtS14M01Tensor: maskSumSqrtS14M01.tensor,
@@ -555,7 +603,16 @@ public class MPSGraphModelHandle {
             valueHead.ownershipTensor,
         ]
 
-        printError("Metal backend: MPSGraph initialized on \(device.name)\(optimizeIdentityMask ? " (mask optimized)" : "")")
+        // The default optimization level, level1, adds a placement pass that may move parts of an
+        // FP16 graph to the Neural Engine. On some Macs that made the outputs much less accurate
+        // and slower, so keep the whole graph on the GPU. Core ML threads are the way to use the
+        // Neural Engine.
+        let compilationDescriptor = MPSGraphCompilationDescriptor()
+        compilationDescriptor.optimizationLevel = .level0
+        executionDescriptor = MPSGraphExecutionDescriptor()
+        executionDescriptor.compilationDescriptor = compilationDescriptor
+
+        printError("Metal backend: MPSGraph initialized on \(device.name)\(optimizeIdentityMask ? " (mask optimized)" : "")\(useFP16 ? " (FP16)" : " (FP32)")")
     }
 
     /// Run inference on a batch using MPSGraph (GPU).
@@ -648,7 +705,7 @@ public class MPSGraphModelHandle {
             feeds: feeds,
             targetTensors: targetTensors,
             targetOperations: nil,
-            executionDescriptor: nil)
+            executionDescriptor: executionDescriptor)
 
         commandBuffer.commit()
         commandBuffer.waitUntilCompleted()
@@ -686,7 +743,8 @@ public func createMPSGraphOnlyHandle(
         modelDesc: modelDesc,
         nnXLen: context.nnXLen,
         nnYLen: context.nnYLen,
-        optimizeIdentityMask: requireExactNNLen
+        optimizeIdentityMask: requireExactNNLen,
+        useFP16: context.useFP16
     ) else {
         printError("Metal backend \(serverThreadIdx): Failed to create MPSGraph handle")
         return nil

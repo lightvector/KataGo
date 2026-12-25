@@ -20,6 +20,8 @@ struct PlaySettings {
 
   //Use this many visits in a short search to estimate the score, for adjusting komi
   int compensateKomiVisits;
+  //Matches only, instead of komiAuto. Each bot bids a fair komi, the higher bidder plays black, and komi is the average bid.
+  bool komiBidding;
   //When NOT compensating komi, set the fair komi for white playing first rather than black playing first.
   double flipKomiProbWhenNoCompensate;
 
@@ -83,10 +85,11 @@ struct PlaySettings {
   double reanalyzePolicySurpriseWeight;
   double reanalyzeValueSurpriseWeight;
   double reanalyzeSurpriseExponent;
-  //If true, reanalyzed positions are recorded exactly like normal full-search positions. If false, they omit the
+  //If true, reanalyzed positions are recorded exactly like normal full-search positions. If false, they omit many of the
   //targets derived from the final board and the actual game continuation (ownership, final score, future board
   //positions), but still record policy, lead, and value targets (which as usual blend the searched values of this
-  //and later turns with the game outcome).
+  //and later turns with the game outcome). This split is somewhat arbitrary (maybe some of the ownership and future board
+  //targets are more specific-move-chosen-dependent).
   bool reanalyzeUseOutcomeTargets;
 
   //Record positions from within the search tree that had at least this many visits, recording only with this weight.
@@ -100,7 +103,7 @@ struct PlaySettings {
   //Resign conditions
   bool allowResignation;
   double resignThreshold; //Require that mcts win value is less than this
-  double resignConsecTurns; //Require that both players have agreed on it continuously for this many turns
+  double resignConsecTurns; //Require that both players have agreed on it continuously for this many turns, counting both players' turns
 
   //Enable full data recording and a variety of other minor tweaks applying only for self-play training.
   bool forSelfPlay;
@@ -109,7 +112,10 @@ struct PlaySettings {
   double handicapAsymmetricPlayoutProb; //Probability of asymmetric playouts on handicap games
   double normalAsymmetricPlayoutProb; //Probability of asymmetric playouts on normal games
   double maxAsymmetricRatio;
-  double minAsymmetricCompensateKomiProb; //Minimum probability to make game fair if asymmetric (other probs will also override)
+  //Minimum probability of makeGameFair for asymmetric games (a larger probability from another setting takes precedence).
+  //With komiAuto, asymmetric games always start with komi that offsets the playout advantage, whether or not makeGameFair
+  //is chosen. So for asymmetric games without handicap, this only sets how often komi is re-evened after the opening policy moves.
+  double minAsymmetricCompensateKomiProb;
 
   //Dynamic komi for matches
   double dynamicSelfKomiBonusMin;
