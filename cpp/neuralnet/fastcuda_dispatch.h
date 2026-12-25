@@ -1,0 +1,44 @@
+#ifndef NEURALNET_FASTCUDA_DISPATCH_H_
+#define NEURALNET_FASTCUDA_DISPATCH_H_
+
+#include "../neuralnet/nninterface.h"
+#include "../neuralnet/fastcuda_kernels.h"
+
+#include <memory>
+#include <string>
+#include <utility>
+#include <vector>
+
+// FastCUDA is a set of INT8 kernels for transformer blocks, which the CUDA backend uses if the config sets cudaUseInt8.
+// This header is the interface between the CUDA backend and those kernels. Blocks that they do not support run in FP16.
+namespace fc {
+
+enum class Mode {
+  Off,        // No INT8.
+  Generic     // INT8 with every weight rounded to nearest.
+};
+// Reads cudaUseInt8.
+Mode getMode(ConfigParser& cfg);
+// Whether the current device can run the kernels, and this executable contains them for it.
+bool supportsFastKernels(int majorComputeCapability);
+
+// Whether the kernels can run this attention block and the FFN block after it.
+bool matchesPair(const TransformerAttentionDesc& attn, const TransformerFFNDesc& ffn);
+// The weights of the pair as the kernels expect them, with zeros for the padding of the FFN.
+HostPair packPair(const TransformerAttentionDesc& attn, const TransformerFFNDesc& ffn, int paddedFfn);
+// Applies a fixed orthogonal rotation of the columns to each row of w. In stacks where usesHadamard is true, the
+// inputs of the first projections are rotated in the same way, which spreads outliers over several channels.
+void rotateRows(std::vector<float>& w, int channels);
+// Scales each V row and inversely the matching column of the output projection, so that the values of all channels
+// have similar magnitudes. Returns the factor applied to each V row.
+std::vector<float> balanceValues(HostPair& pair, int channels);
+
+// Finds the longest run of supported pairs starting at blocks[start], uploads it, and sets consumed to its number of
+// blocks. Returns null if there is none.
+std::shared_ptr<Stack> makeStack(
+  int sm, int channels, const std::vector<std::pair<int,unique_ptr_void>>& blocks,
+  int start, int& consumed, cudaStream_t stream);
+
+} // namespace fc
+
+#endif
