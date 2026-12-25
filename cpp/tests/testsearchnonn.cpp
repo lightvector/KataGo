@@ -2943,6 +2943,77 @@ x.x.x
     }
   }
 
+  {
+    cout << "===================================================================" << endl;
+    cout << "Negative humanSLChosenMovePiklLambda" << endl;
+    cout << "===================================================================" << endl;
+
+    NNEvaluator* nnEval = startNNEval(modelFile,logger,"",NNPos::MAX_BOARD_LEN,NNPos::MAX_BOARD_LEN,0,true,false,false,true,false);
+    NNEvaluator* humanEval = startNNEval(modelFile,logger,"human",NNPos::MAX_BOARD_LEN,NNPos::MAX_BOARD_LEN,0,true,false,false,true,false);
+    Rules rules = Rules::getTrompTaylorish();
+    Board board(9,9);
+    BoardHistory hist(board,P_BLACK,rules,0,BoardHistoryModes(false,false));
+
+    SearchParams params;
+    params.maxVisits = 200;
+    params.humanSLChosenMoveProp = 1.0;
+    params.humanSLChosenMoveIgnorePass = true;
+    Search search(params, nnEval, humanEval, &logger, "negativePiklSeed");
+    search.setPosition(P_BLACK,board,hist);
+    search.runWholeSearch(P_BLACK);
+
+    //Normalized selection probabilities of the searched moves, reusing the same finished search for every lambda.
+    auto getProbs = [&](double lambda) {
+      search.searchParams.humanSLChosenMovePiklLambda = lambda;
+      vector<Loc> locs;
+      vector<double> values;
+      testAssert(search.getPlaySelectionValues(locs,values,0.0));
+      double sum = 0.0;
+      for(double value: values) {
+        testAssert(std::isfinite(value) && value >= 0.0);
+        sum += value;
+      }
+      std::map<Loc,double> probs;
+      for(size_t i = 0; i<locs.size(); i++)
+        probs[locs[i]] = values[i] / sum;
+      return probs;
+    };
+    //Utility for black of the searched non-pass moves.
+    std::map<Loc,double> utilities;
+    ConstSearchNodeChildrenReference children = search.getRootNode()->getChildren();
+    for(int i = 0; i<children.getCapacity(); i++) {
+      const SearchNode* child = children[i].getIfAllocated();
+      if(child == NULL)
+        break;
+      if(children[i].getMoveLoc() != Board::PASS_LOC)
+        utilities[children[i].getMoveLoc()] = -child->stats.utilityAvg.load(std::memory_order_acquire);
+    }
+    testAssert(utilities.size() >= 3);
+    auto byUtility = [](const std::pair<const Loc,double>& a, const std::pair<const Loc,double>& b) { return a.second < b.second; };
+    const Loc worst = std::min_element(utilities.begin(),utilities.end(),byUtility)->first;
+    const Loc best = std::max_element(utilities.begin(),utilities.end(),byUtility)->first;
+
+    std::map<Loc,double> human = getProbs(1e9);
+    std::map<Loc,double> negHuman = getProbs(-1e9);
+    for(const auto& locAndProb: human)
+      testAssert(std::fabs(locAndProb.second - negHuman[locAndProb.first]) < 1e-6);
+
+    //Moderate lambdas of both signs follow the same formula.
+    for(double lambda: {0.5, -0.5}) {
+      std::map<Loc,double> probs = getProbs(lambda);
+      double expectedRatio = human[best] / human[worst] * exp((utilities[best] - utilities[worst]) / lambda);
+      testAssert(std::fabs(probs[best] / probs[worst] / expectedRatio - 1.0) < 1e-6);
+    }
+    //Tiny lambdas go all the way to the best or worst move, without overflowing.
+    testAssert(getProbs(1e-6)[best] > 0.99);
+    testAssert(getProbs(-1e-6)[worst] > 0.99);
+    testAssert(getProbs(-0.0)[worst] > 0.99);
+
+    delete humanEval;
+    delete nnEval;
+    cout << endl;
+  }
+
   NeuralNet::globalCleanup();
   cout << "Done" << endl;
 }

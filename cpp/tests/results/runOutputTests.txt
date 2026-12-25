@@ -22850,6 +22850,14 @@ Board size distribution
 8x4 2383
 8x6 3629
 8x8 32754
+===================================================================
+Negative humanSLChosenMovePiklLambda
+===================================================================
+: Initializing neural net buffer to be size 19 * 19 allowing smaller boards
+: Initializing neural net buffer to be size 19 * 19 allowing smaller boards
+: GPU 0 finishing, processed 0 rows 0 batches
+: GPU 0 finishing, processed 0 rows 0 batches
+
 Done
 Running training write tests
 Running reanalysis row channels test
