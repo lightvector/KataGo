@@ -233,12 +233,14 @@ namespace SymmetryHelpers {
   //If onlySymmetries is not NULL, will only consider the symmetries specified there.
   //validSymmetries will be filled with all symmetries of the current board, including using history for checking ko/superko and some encore-related state.
   //This implementation is dependent on specific order of the symmetries (i.e. transpose is coded as 0x4)
-  //Will pretend moves that have a nonzero value in avoidMoves do not exist.
+  //Skip avoided root moves when choosing representatives. Symmetries must also preserve both
+  //players' move restrictions on subsequent turns.
   void markDuplicateMoveLocs(
     const Board& board,
     const BoardHistory& hist,
     const std::vector<int>* onlySymmetries,
     const std::vector<int>& avoidMoves,
+    const std::vector<int>& oppAvoidMoves,
     bool* isSymDupLoc,
     std::vector<int>& validSymmetries
   );
