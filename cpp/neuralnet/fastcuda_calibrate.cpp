@@ -163,6 +163,8 @@ HostPair solvePair(const Pair& pair, const ProjectionMoments& moments) {
   std::vector<float> paddedOut((size_t)F * F,0.0f);
   for(int i = 0; i < unpaddedF; i++)
     std::copy_n(&ffnOut[(size_t)i*unpaddedF],unpaddedF,&paddedOut[(size_t)i*F]);
+  if(usesHadamard(C))
+    rotateMoments(paddedOut,F);
 
   roundRows(layer.wQkv,C,attnIn);
   roundRows(layer.wOut,C,attnOut);

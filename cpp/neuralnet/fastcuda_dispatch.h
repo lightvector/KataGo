@@ -29,7 +29,8 @@ bool matchesPair(const TransformerAttentionDesc& attn, const TransformerFFNDesc&
 // since it depends on the size of the input.
 HostPair packPair(const TransformerAttentionDesc& attn, const TransformerFFNDesc& ffn, int paddedFfn);
 // Applies a fixed orthogonal rotation of the columns to each row of w. In stacks where usesHadamard is true, the
-// inputs of the first projections are rotated in the same way, which spreads outliers over several channels.
+// inputs of the Q, K and V projections and of all FFN projections are rotated in the same way, which spreads outliers
+// over several channels.
 void rotateRows(std::vector<float>& w, int channels);
 // Scales each V row and inversely the matching column of the output projection, so that the values of all channels
 // have similar magnitudes. Returns the factor applied to each V row.

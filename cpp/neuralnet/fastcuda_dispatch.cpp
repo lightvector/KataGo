@@ -157,6 +157,13 @@ HostPair packPair(const TransformerAttentionDesc& attn, const TransformerFFNDesc
   if(usesHadamard((int)C)) {
     rotateInputs(pair.wQkv,pair.norm1.gamma);
     rotateInputs(pair.wUg,pair.norm2.gamma);
+    // Rotate the input of linear2 as well. The gate, which SwiGLU multiplies by, applies the diagonal, and ffnUpKernel
+    // applies the Hadamard transform.
+    rotateRows(pair.wDown,(int)F);
+    const std::vector<float> diagonal = rotationDiagonal((int)F);
+    for(size_t f = 0; f < F; f++)
+      for(size_t c = 0; c < C; c++)
+        pair.wUg[(F + f) * C + c] *= diagonal[f];
   }
   return pair;
 }

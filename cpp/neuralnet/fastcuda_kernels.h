@@ -40,8 +40,8 @@ struct Stack;
 // Whether this executable contains the kernels in a form that runs on the current device.
 bool currentDeviceHasKernels();
 
-// Whether stacks of this width rotate the inputs of their first projections, see rotateRows. Without the rotation,
-// narrow nets were more accurate.
+// Whether stacks of this width rotate the inputs of the Q, K and V projections and of all FFN projections, see
+// rotateRows. Without the rotation, narrow nets were more accurate.
 constexpr bool usesHadamard(int channels) { return channels >= 192; }
 
 // The FFN width that a pair must be padded to with zeros, or 0 if there are no kernels for it.

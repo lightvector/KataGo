@@ -1071,7 +1071,7 @@ qkvKernel(
 
 // The two input projections of the FFN and SwiGLU, with INT8 output and one scale per token and group
 // of 64 channels.
-template<int FixedK, int FixedF, int STAGES>
+template<int FixedK, int FixedF, int STAGES, bool Rotate>
 __global__ void __launch_bounds__(FFN_UP_WARPS * 32, 2)
 ffnUpKernel(
   const int8_t* __restrict__ A,
@@ -1217,7 +1217,7 @@ ffnUpKernel(
       int gr_out = mBase + lr;
       bool live = (gr_out < M);
       float sa = live ? sA[gr_out] : 0.0f;
-      __half2 hmx = __float2half2_rn(0.0f);
+      float p[8];
       #pragma unroll
       for (int nt = 0; nt < 4; nt++) {
         float h0 = (float)accU[mr][nt][hr*2]   * sa * swu[nt].x;
@@ -1226,9 +1226,38 @@ ffnUpKernel(
         float g1 = (float)accG[mr][nt][hr*2+1] * sa * swg[nt].y;
         float2 th = fast_tanh2(h0, h1);
         float su0 = fmaf(h0, th.x, h0), su1 = fmaf(h1, th.y, h1);
-        hp[ridx][nt] = live ? __floats2half2_rn(su0 * g0, su1 * g1) : __float2half2_rn(0.0f);
-        hmx = __hmax2(hmx, __habs2(hp[ridx][nt]));
+        if constexpr (Rotate) {
+          // The first of the three steps of an 8-point Hadamard transform. Because of laneOrder32, p holds 8 consecutive
+          // channels. The matching rows of the output projection and the gate were prepared by packPair in
+          // fastcuda_dispatch.cpp.
+          const float b = su1 * g1;
+          p[nt*2] = fmaf(su0, g0, b);
+          p[nt*2+1] = fmaf(su0, g0, -b);
+        }
+        else {
+          p[nt*2] = su0 * g0;
+          p[nt*2+1] = su1 * g1;
+        }
       }
+      #pragma unroll
+      for (int nt = 0; nt < 4; nt++)
+        hp[ridx][nt] = live ? __floats2half2_rn(p[nt*2], p[nt*2+1]) : __float2half2_rn(0.0f);
+      if constexpr (Rotate) {
+        #pragma unroll
+        for (int step = 1; step < 4; step *= 2) {
+          #pragma unroll
+          for (int i = 0; i < 4; i++) {
+            if (i & step) continue;
+            const __half2 a = hp[ridx][i], b = hp[ridx][i+step];
+            hp[ridx][i] = __hadd2(a, b);
+            hp[ridx][i+step] = __hsub2(a, b);
+          }
+        }
+      }
+      __half2 hmx = __float2half2_rn(0.0f);
+      #pragma unroll
+      for (int nt = 0; nt < 4; nt++)
+        hmx = __hmax2(hmx, __habs2(hp[ridx][nt]));
       if (hr == 0) prevPeak = hmx;
       else {
         half2 m = __hmax2(__lows2half2(prevPeak,hmx),__highs2half2(prevPeak,hmx));
@@ -1843,10 +1872,16 @@ void ffnUp(const Stack& stack, const DevicePair& l, StackScratch& b, cudaStream_
       b.quant,b.rowScale,l.upGate.w,l.upGate.scale,reinterpret_cast<int8_t*>(b.qkv),b.groupScale,b.rows,b.padded,
       stack.channels);
   };
-  if(C != 0 && ((stack.sm == 89 && C != 192) || (stack.sm >= 90 && C >= 256)))
-    run(ffnUpKernel<C,F,3>);
+  if constexpr (C == 0) {
+    if(usesHadamard(stack.channels))
+      run(ffnUpKernel<0,0,2,true>);
+    else
+      run(ffnUpKernel<0,0,2,false>);
+  }
+  else if((stack.sm == 89 && C != 192) || (stack.sm >= 90 && C >= 256))
+    run(ffnUpKernel<C,F,3,usesHadamard(C)>);
   else
-    run(ffnUpKernel<C,F,2>);
+    run(ffnUpKernel<C,F,2,usesHadamard(C)>);
 }
 
 template<int C, int F>
