@@ -88,13 +88,13 @@ void rotateInputs(std::vector<float>& w, std::vector<float>& gamma) {
     gamma[i] *= diagonal[i];
 }
 
-// The rotation angles of 2D RoPE on a 19x19 board as [heads, 361, 16, 2], or of no rotation if the block has no RoPE.
-std::vector<float> packRope(const TransformerAttentionDesc& attn) {
-  constexpr size_t S = 361;
+// The rotation angles of 2D RoPE as [heads, nnXLen * nnYLen, 16, 2], or of no rotation if the block has no RoPE.
+std::vector<float> packRope(const TransformerAttentionDesc& attn, int nnXLen, int nnYLen) {
+  const size_t S = (size_t)nnXLen * nnYLen;
   const size_t heads = attn.numHeads;
   std::vector<float> cosTab, sinTab;
   if(attn.useRope)
-    attn.computeRopeCosSin(19, 19, (int)S, cosTab, sinTab);
+    attn.computeRopeCosSin(nnXLen, nnYLen, (int)S, cosTab, sinTab);
   else {
     cosTab.assign(S * 16,1.0f);
     sinTab.assign(S * 16,0.0f);
@@ -153,7 +153,6 @@ HostPair packPair(const TransformerAttentionDesc& attn, const TransformerFFNDesc
   transposeWeights(ffn.linearGate,pair.wUg,F,C);
   pair.wDown.resize(C * F);
   transposeWeights(ffn.linear2,pair.wDown,0,F);
-  pair.ropeCosSin19 = packRope(attn);
 
   if(usesHadamard((int)C)) {
     rotateInputs(pair.wQkv,pair.norm1.gamma);
@@ -188,7 +187,7 @@ std::vector<float> balanceValues(HostPair& pair, int channelsInt) {
 }
 
 std::shared_ptr<Stack> makeStack(
-  int sm, int channels, const std::vector<std::pair<int,unique_ptr_void>>& blocks,
+  int sm, int channels, int nnXLen, int nnYLen, const std::vector<std::pair<int,unique_ptr_void>>& blocks,
   int start, int& consumed, cudaStream_t stream, const Calibration* calibration
 ) {
   consumed = 0;
@@ -215,7 +214,7 @@ std::shared_ptr<Stack> makeStack(
 
   // Server threads on the same GPU share the weights. The descriptors outlive their compute handles.
   static std::mutex mutex;
-  static std::map<std::tuple<int,const void*,const Calibration*>,std::weak_ptr<Stack>> cache;
+  static std::map<std::tuple<int,int,int,const void*,const Calibration*>,std::weak_ptr<Stack>> cache;
   std::lock_guard<std::mutex> lock(mutex);
   int gpu = 0;
   if(cudaGetDevice(&gpu) != cudaSuccess)
@@ -224,7 +223,7 @@ std::shared_ptr<Stack> makeStack(
     if(i->second.expired()) i = cache.erase(i);
     else ++i;
   }
-  auto& entry = cache[std::make_tuple(gpu,(const void*)pairs[0].first,calibration)];
+  auto& entry = cache[std::make_tuple(gpu,nnXLen,nnYLen,(const void*)pairs[0].first,calibration)];
   if(auto existing = entry.lock())
     return existing;
 
@@ -236,8 +235,9 @@ std::shared_ptr<Stack> makeStack(
       data.push_back(packPair(*pair.first,*pair.second,paddedFfn));
       balanceValues(data.back(),channels);
     }
+    data.back().ropeCosSin = packRope(*pair.first,nnXLen,nnYLen);
   }
-  auto result = uploadStack(sm,channels,paddedFfn,data,stream);
+  auto result = uploadStack(sm,channels,paddedFfn,nnXLen * nnYLen,data,stream);
   entry = result;
   return result;
 }

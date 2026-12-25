@@ -1,4 +1,4 @@
-// INT8 kernels for pairs of transformer attention and FFN blocks on 19x19 inputs, and the code that
+// INT8 kernels for pairs of transformer attention and FFN blocks on inputs of up to 19x19, and the code that
 // launches them. The projections run in INT8 and the attention itself in FP16. The residual stream
 // stays in FP16, so the ordinary CUDA backend can run every other part of the net.
 //
@@ -30,7 +30,7 @@ void checkCuda(cudaError_t err, int line) {
 }
 #define FC_CHECK_CUDA(x) checkCuda((x), __LINE__)
 
-constexpr int BoardArea = 361;
+constexpr int MASK_WORDS = 12; // Mask bits per input, in 32-bit words, whatever its size
 constexpr int ATTENTION_WARPS = 12;
 constexpr int FFN_UP_WARPS = 8;
 
@@ -294,12 +294,12 @@ rmsNormKernel(
   }
 }
 
-__global__ void compactMask19(const half* mask, uint32_t* words) {
+__global__ void compactMask(const half* mask, uint32_t* words, int area) {
   const int i = threadIdx.x;
-  const bool valid = i < BoardArea && __half2float(mask[blockIdx.x * BoardArea + i]) > 0.5f;
+  const bool valid = i < area && __half2float(mask[(size_t)blockIdx.x * area + i]) > 0.5f;
   const unsigned bits = __ballot_sync(0xffffffff, valid);
   if((i & 31) == 0)
-    words[blockIdx.x * 12 + (i >> 5)] = bits;
+    words[blockIdx.x * MASK_WORDS + (i >> 5)] = bits;
 }
 
 //--------------------------------------------------------------------------------------------------
@@ -377,32 +377,39 @@ __device__ __forceinline__ void updateAttentionMax(
   rowMax = next;
 }
 
+// Small inputs have fewer query tiles of 16 points than the usual number of warps.
+__host__ __device__ constexpr int attentionWarps(int paddedArea) {
+  return paddedArea / 16 < ATTENTION_WARPS ? paddedArea / 16 : ATTENTION_WARPS;
+}
+
 // Computes the output of one head for the query tiles of one split. ROTATED means that Q and K already
 // carry the RoPE transform. V16 is attention with 16 V channels per head for the CUDA backend, with
 // unquantized output. Otherwise the output is INT8 with one scale per token and head.
-template<bool HAS_MASK, int Q_SPLITS, bool ROTATED, bool V16 = false>
-__global__ void __launch_bounds__(ATTENTION_WARPS * 32, 2)
+//
+// FIXED_S is the number of points of the input. If it is 0, the number is given at launch instead as runtimeS, and
+// must be in (S_PAD - 96, S_PAD]. S_PAD is a multiple of 96 and determines how much shared memory the kernel uses.
+template<bool HAS_MASK, int Q_SPLITS, bool ROTATED, bool V16 = false, int FIXED_S = 361, int S_PAD = 384>
+__global__ void __launch_bounds__(attentionWarps(S_PAD) * 32, 2)
 attentionKernel(
   AttentionInput<V16> QKV,
   const half2* __restrict__ ropeCosSin,
   const uint32_t* __restrict__ maskBits, // [B * 12] when HAS_MASK and not V16
   void* __restrict__ O_out,              // [M, C], FP16 if V16, else INT8
   float* __restrict__ O_grp_scale,       // [heads, Mp_alloc], unused if V16
-  int Mp_alloc
+  int Mp_alloc,
+  int runtimeS
 ) {
   static_assert(!V16 || ROTATED);
   constexpr int DV = V16 ? 16 : 32;
   const int C_DIM = static_cast<int>(gridDim.y) * DV;
   constexpr int QKV_STRIDE = 32;
-  constexpr int S = 361;
-  constexpr int S_PAD = 384;
+  const int S = FIXED_S ? FIXED_S : runtimeS;
   constexpr int BKV = 96;                  // Keys and values per tile
   constexpr int NUM_TILES = S_PAD / BKV;
   constexpr int WORDS_PER_TILE = BKV / 32;
-  constexpr int MASK_WORDS = 12;
   constexpr int D = 32;
   constexpr int NT = BKV / 8;
-  constexpr int NWARPS = ATTENTION_WARPS;
+  constexpr int NWARPS = attentionWarps(S_PAD);
   constexpr int NTHREADS = NWARPS * 32;
 
   const int tid = threadIdx.x;
@@ -425,16 +432,16 @@ attentionKernel(
     vSmem = st + D * S_PAD;
     s_mBits = packed;
   } else if constexpr (!HAS_MASK) {
-    __shared__ __align__(16) half st_kv[2 * S_PAD * D]; // 48 KB static
+    __shared__ __align__(16) half st_kv[2 * S_PAD * D]; // 48 KB for 19x19
     kSmem = st_kv;
     vSmem = st_kv + S_PAD * D;
     s_mBits = nullptr;
   } else {
-    extern __shared__ __align__(16) half dyn_smem[];    // 48 KB + 48 B dynamic
+    extern __shared__ __align__(16) half dyn_smem[];    // See maskedBytes
     kSmem = dyn_smem;
     vSmem = dyn_smem + S_PAD * D;
     s_mBits = reinterpret_cast<uint32_t*>(dyn_smem + 2 * S_PAD * D);
-    if (tid < MASK_WORDS) s_mBits[tid] = maskBits[(size_t)b * MASK_WORDS + tid];
+    if (tid < S_PAD / 32) s_mBits[tid] = maskBits[(size_t)b * MASK_WORDS + tid];
   }
 
   const size_t rows = (size_t)gridDim.z * S;
@@ -478,8 +485,9 @@ attentionKernel(
 #endif
   if constexpr (!directKey) {
     #pragma unroll
-    for (int i = tid; i < S * 4; i += NTHREADS) {
+    for (int i = tid; i < (FIXED_S ? FIXED_S : S_PAD) * 4; i += NTHREADS) {
       int row = i >> 2;
+      if (!FIXED_S && row >= S) break;
       int chunk = i & 3;
       int swz = (row << 5) | ((chunk ^ bankXor64(row)) << 3);
       cp_async16(&kSmem[swz], Kbase + (size_t)row * kStride + (chunk << 3));
@@ -487,8 +495,9 @@ attentionKernel(
     asm volatile("cp.async.commit_group;\n");
   }
   #pragma unroll
-  for (int i = tid; i < S * (DV/8); i += NTHREADS) {
+  for (int i = tid; i < (FIXED_S ? FIXED_S : S_PAD) * (DV/8); i += NTHREADS) {
     const int row = i / (DV/8);
+    if (!FIXED_S && row >= S) break;
     const int col = (i % (DV/8)) * 8;
     cp_async16(&vSmem[vIndex(row,col)],Vbase + (size_t)row * vStride + col);
   }
@@ -515,7 +524,7 @@ attentionKernel(
   };
 
   const float scaleLog2 = 0.17677669529663687f * 1.4426950408889634f; // log2(e) / sqrt(32)
-  constexpr int TOTAL_QTILES = 23; // ceil(361 / 16)
+  constexpr int TOTAL_QTILES = ((FIXED_S ? FIXED_S : S_PAD) + 15) / 16;
   constexpr int QTILES_PER_SPLIT = (TOTAL_QTILES + Q_SPLITS - 1) / Q_SPLITS;
   constexpr int QTILES_PER_WARP = (QTILES_PER_SPLIT + NWARPS - 1) / NWARPS;
   constexpr bool DO_Q_OVL = QTILES_PER_WARP == 1 && !HAS_MASK;
@@ -771,11 +780,13 @@ attentionKernel(
     };
 
     if constexpr (!HAS_MASK) {
-      run_tile(0, std::true_type{}, std::false_type{});
-      #pragma unroll 1
-      for (int tile = 1; tile < NUM_TILES - 1; tile++)
-        run_tile(tile, std::false_type{}, std::false_type{});
-      run_tile(NUM_TILES - 1, std::false_type{}, std::true_type{});
+      run_tile(0, std::true_type{}, std::bool_constant<NUM_TILES == 1>{});
+      if constexpr (NUM_TILES > 1) {
+        #pragma unroll 1
+        for (int tile = 1; tile < NUM_TILES - 1; tile++)
+          run_tile(tile, std::false_type{}, std::false_type{});
+        run_tile(NUM_TILES - 1, std::false_type{}, std::true_type{});
+      }
     } else {
       #pragma unroll 1
       for (int tile = 0; tile < NUM_TILES; tile++)
@@ -863,7 +874,7 @@ qkvKernel(
   const int8_t* __restrict__ W,
   const float*  __restrict__ sW,
   half* __restrict__ D,
-  int M, const half2* __restrict__ rope, int runtimeK
+  int M, const half2* __restrict__ rope, int area, int runtimeK
 ) {
   const int K_DIM = FixedK ? FixedK : runtimeK;
   const int N_DIM = 3 * K_DIM;
@@ -1015,7 +1026,7 @@ qkvKernel(
     if constexpr (ROTATE) {
       if (c < 2*K_DIM) {
         const int head = (c < K_DIM ? c + K_DIM : c - K_DIM) >> 5;
-        const uint4 cs = __ldg(reinterpret_cast<const uint4*>(rope + (head * 361 + r % 361) * 16 + q4 * 4));
+        const uint4 cs = __ldg(reinterpret_cast<const uint4*>(rope + (head * area + (area == 361 ? r % 361 : r % area)) * 16 + q4 * 4));
         if (c < K_DIM) {
           const half2 gain = __float2half2_rn(0.17677669529663687f * 1.4426950408889634f);
           half2* p = reinterpret_cast<half2*>(&v);
@@ -1661,11 +1672,11 @@ DevicePair uploadPair(const HostPair& src, int C, int F, DeviceBuffers& buffers,
   dst.norm2Gamma = uploadHalf(src.norm2.gamma, buffers);
   dst.norm2Eps = src.norm2.epsilon;
   // K is read with contiguous channels and Q in lane order, so store the table in both orders.
-  const size_t ropeSize = src.ropeCosSin19.size();
-  std::vector<float> rope = src.ropeCosSin19;
+  const size_t ropeSize = src.ropeCosSin.size();
+  std::vector<float> rope = src.ropeCosSin;
   rope.resize(2 * ropeSize);
   for (size_t j = 0; j < ropeSize; j++)
-    rope[ropeSize + j] = src.ropeCosSin19[laneOrder32(static_cast<int>(j))];
+    rope[ropeSize + j] = src.ropeCosSin[laneOrder32(static_cast<int>(j))];
   dst.rope = reinterpret_cast<half2*>(uploadHalf(rope, buffers));
 
   dst.qkv = uploadWeights(src.wQkv, 3 * C, C, WeightLayout::Qkv, buffers, stream);
@@ -1683,6 +1694,7 @@ struct Stack {
   RunStack run;
   int channels;
   int ffn;
+  int area;
   int sm;
   DeviceBuffers buffers;
   std::vector<DevicePair> pairs;
@@ -1694,7 +1706,10 @@ namespace {
 // Launching
 //--------------------------------------------------------------------------------------------------
 
-constexpr size_t MaskedBytes = 2 * 384 * 32 * sizeof(half) + 12 * sizeof(uint32_t);
+// The dynamic shared memory of attentionKernel with a mask, for K, V and the mask bits.
+constexpr size_t maskedBytes(int paddedArea) {
+  return 2 * paddedArea * 32 * sizeof(half) + paddedArea / 32 * sizeof(uint32_t);
+}
 
 // Each tile loader may read the padding on its last block. Reserve whole
 // tiles, including for non-power-of-two batches. QKV is dead by the time
@@ -1710,7 +1725,7 @@ struct StackScratch {
   size_t bytes = 0;
 
   StackScratch(const Stack& stack, int batch, void* workspace) :
-    rows(batch * BoardArea), padded(((rows + 127) / 128 + 1) * 128) {
+    rows(batch * stack.area), padded(((rows + 127) / 128 + 1) * 128) {
     auto take = [&](size_t len) {
       auto ptr = workspace ? static_cast<uint8_t*>(workspace) + bytes : nullptr;
       bytes += (len + 255) & ~size_t(255);
@@ -1721,29 +1736,49 @@ struct StackScratch {
     qkv = reinterpret_cast<half*>(take(std::max(6 * elements, size_t(padded) * stack.ffn)));
     rowScale = reinterpret_cast<float*>(take(sizeof(float) * padded));
     groupScale = reinterpret_cast<float*>(take(sizeof(float) * padded * std::max(stack.channels / 32, stack.ffn / 64)));
-    maskBits = reinterpret_cast<uint32_t*>(take(sizeof(uint32_t) * batch * 12));
+    maskBits = reinterpret_cast<uint32_t*>(take(sizeof(uint32_t) * batch * MASK_WORDS));
   }
 };
 
 // If pair is null, only sets the shared memory limit of the kernel, which is not allowed during graph capture.
 template<bool Masked>
 void attention(const Stack& stack, int batch, const DevicePair* pair, StackScratch* buf, cudaStream_t stream) {
-  auto run = [&](auto kernel, int splits) {
+  auto run = [&](auto kernel, int splits, int paddedArea) {
+    const size_t sharedBytes = Masked ? maskedBytes(paddedArea) : 0;
     if(!pair) {
       if constexpr (Masked)
-        FC_CHECK_CUDA(cudaFuncSetAttribute(kernel,cudaFuncAttributeMaxDynamicSharedMemorySize,int(MaskedBytes)));
+        FC_CHECK_CUDA(cudaFuncSetAttribute(kernel,cudaFuncAttributeMaxDynamicSharedMemorySize,int(sharedBytes)));
       return;
     }
-    kernel<<<dim3(splits,stack.channels/32,batch),ATTENTION_WARPS * 32,Masked ? MaskedBytes : 0,stream>>>(
-      buf->qkv,pair->rope,buf->maskBits,buf->quant,buf->groupScale,buf->padded);
+    kernel<<<dim3(splits,stack.channels/32,batch),attentionWarps(paddedArea) * 32,sharedBytes,stream>>>(
+      buf->qkv,pair->rope,buf->maskBits,buf->quant,buf->groupScale,buf->padded,stack.area);
   };
   // For widths that are not a multiple of 128, qkvKernel has already applied RoPE.
-  if(stack.channels % 128 != 0)
-    run(attentionKernel<Masked,2,true>,2);
-  else if(stack.sm >= 90)
-    run(attentionKernel<Masked,1,false>,1);
-  else
-    run(attentionKernel<Masked,2,false>,2);
+  const bool rotated = stack.channels % 128 != 0;
+  const bool oneSplit = !rotated && stack.sm >= 90;
+  if(stack.area == 361) {
+    if(rotated) run(attentionKernel<Masked,2,true>,2,384);
+    else if(oneSplit) run(attentionKernel<Masked,1,false>,1,384);
+    else run(attentionKernel<Masked,2,false>,2,384);
+  }
+  else if(stack.area <= 96) {
+    if(rotated) run(attentionKernel<Masked,1,true,false,0,96>,1,96);
+    else run(attentionKernel<Masked,1,false,false,0,96>,1,96);
+  }
+  else if(stack.area <= 192) {
+    if(rotated) run(attentionKernel<Masked,1,true,false,0,192>,1,192);
+    else run(attentionKernel<Masked,1,false,false,0,192>,1,192);
+  }
+  else if(stack.area <= 288) {
+    if(rotated) run(attentionKernel<Masked,2,true,false,0,288>,2,288);
+    else if(oneSplit) run(attentionKernel<Masked,1,false,false,0,288>,1,288);
+    else run(attentionKernel<Masked,2,false,false,0,288>,2,288);
+  }
+  else {
+    if(rotated) run(attentionKernel<Masked,2,true,false,0,384>,2,384);
+    else if(oneSplit) run(attentionKernel<Masked,1,false,false,0,384>,1,384);
+    else run(attentionKernel<Masked,2,false,false,0,384>,2,384);
+  }
 }
 
 void attention(const Stack& stack, bool masked, int batch, const DevicePair& pair, StackScratch& b, cudaStream_t s) {
@@ -1763,7 +1798,7 @@ void qkv(const Stack& stack, const DevicePair& l, StackScratch& b, cudaStream_t 
   const int columns = 3 * stack.channels;
   auto run = [&](auto kernel, int tileRows, int tileColumns, int threads) {
     kernel<<<tileGrid(b.rows,tileRows,columns,tileColumns),threads,0,s>>>(
-      b.quant,b.rowScale,l.qkv.w,l.qkv.scale,b.qkv,b.rows,l.rope,stack.channels);
+      b.quant,b.rowScale,l.qkv.w,l.qkv.scale,b.qkv,b.rows,l.rope,stack.area,stack.channels);
   };
   if constexpr (C == 0) {
     if(stack.channels % 128 != 0)
@@ -1921,9 +1956,9 @@ void evaluateV16(
     static_cast<const half*>(mask), qHeads / kvHeads, qStride, kStride, vStride};
   const dim3 grid(1,qHeads,batch);
   if(mask)
-    attentionKernel<true,1,true,true><<<grid,ATTENTION_WARPS * 32,0,stream>>>(input,nullptr,nullptr,out,nullptr,0);
+    attentionKernel<true,1,true,true><<<grid,ATTENTION_WARPS * 32,0,stream>>>(input,nullptr,nullptr,out,nullptr,0,0);
   else
-    attentionKernel<false,1,true,true><<<grid,ATTENTION_WARPS * 32,0,stream>>>(input,nullptr,nullptr,out,nullptr,0);
+    attentionKernel<false,1,true,true><<<grid,ATTENTION_WARPS * 32,0,stream>>>(input,nullptr,nullptr,out,nullptr,0,0);
 }
 
 int stackFfnWidth(int channels, int ffn) {
@@ -1932,11 +1967,14 @@ int stackFfnWidth(int channels, int ffn) {
 }
 
 std::shared_ptr<Stack> uploadStack(
-  int sm, int channels, int ffn, const std::vector<HostPair>& pairs, cudaStream_t stream
+  int sm, int channels, int ffn, int area, const std::vector<HostPair>& pairs, cudaStream_t stream
 ) {
+  if(area <= 0 || area > 361)
+    throw std::logic_error("Unexpected FastCUDA input size");
   auto stack = std::make_shared<Stack>();
   stack->channels = channels;
   stack->ffn = ffn;
+  stack->area = area;
   stack->sm = sm;
   const auto* k = findStack(channels,ffn);
   if(k && k->ffn == ffn)
@@ -1954,7 +1992,7 @@ std::shared_ptr<Stack> uploadStack(
 
 bool currentDeviceHasKernels() {
   cudaFuncAttributes attributes;
-  const bool found = cudaFuncGetAttributes(&attributes,compactMask19) == cudaSuccess;
+  const bool found = cudaFuncGetAttributes(&attributes,compactMask) == cudaSuccess;
   // Clear the error, so that later checks do not report it.
   (void)cudaGetLastError();
   return found;
@@ -1969,7 +2007,7 @@ void evaluateStack(
 ) {
   StackScratch buf(stack,batch,workspace);
   if(mask)
-    compactMask19<<<batch,384,0,stream>>>(static_cast<const half*>(mask),buf.maskBits);
+    compactMask<<<batch,MASK_WORDS * 32,0,stream>>>(static_cast<const half*>(mask),buf.maskBits,stack.area);
   stack.run(stack,batch,static_cast<half*>(trunk),mask != nullptr,buf,stream);
 }
 

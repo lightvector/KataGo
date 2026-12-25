@@ -4567,7 +4567,7 @@ BlockStack::BlockStack(
   testAssert(numBlocks == descBlocks.size());
   for(int i = 0; i<numBlocks; i++) {
 #ifdef KATAGO_FASTCUDA
-    if(useFP16 && useNHWC && nnX == 19 && nnY == 19 && cudaHandles->fastMode != fc::Mode::Off) {
+    if(useFP16 && useNHWC && cudaHandles->fastMode != fc::Mode::Off) {
       int consumed = 0;
       std::shared_ptr<fc::Stack> stack;
       if(cudaHandles->keepNextPairInFP16 && descBlocks[i].first == TRANSFORMER_ATTENTION_BLOCK_KIND)
@@ -4575,7 +4575,7 @@ BlockStack::BlockStack(
       else
         stack = fc::makeStack(
           10*cudaHandles->majorComputeCapability + cudaHandles->minorComputeCapability,
-          trunkChannels, descBlocks, i, consumed, cudaHandles->stream, cudaHandles->calibration.get());
+          trunkChannels, nnXLen, nnYLen, descBlocks, i, consumed, cudaHandles->stream, cudaHandles->calibration.get());
       if(stack) {
         testAssert(consumed > 0 && consumed <= numBlocks-i);
         blocks.emplace_back(FAST_STACK_KIND,make_unique_void(new FastStack(std::move(stack))));
@@ -6027,8 +6027,8 @@ static string getInt8OffReason(const ComputeContext& context) {
     return "FP16 is disabled";
   if(context.useMmaAttentionMode == enabled_t::False || !context.mmaAttentionFP16Accum)
     return "the config changes the attention kernels";
-  if(context.nnXLen != 19 || context.nnYLen != 19)
-    return "it needs a neural net size of 19x19";
+  if(context.nnXLen > 19 || context.nnYLen > 19)
+    return "it needs a neural net size of at most 19x19";
   return "";
 }
 #endif
@@ -6292,7 +6292,7 @@ struct ComputeHandle {
     cudaHandles->fastMode = fastMode;
     if(fastMode != fc::Mode::Off) {
       cudaHandles->calibration = context->calibration;
-      cudaHandles->allowV16 = maxBatchSize <= 65535;
+      cudaHandles->allowV16 = maxBatchSize <= 65535 && nnXLen == 19 && nnYLen == 19;
       cudaHandles->keepNextPairInFP16 = context->int8FirstPairFP16;
     }
 #endif
@@ -6544,26 +6544,31 @@ static std::shared_ptr<const fc::Calibration> calibrateInt8(
   }
   ClockTimer timer;
 
+  // Most of the positions are 19x19, so evaluate them at that size even if the net will run on smaller inputs.
+  ComputeContext passContext = context;
+  passContext.nnXLen = 19;
+  passContext.nnYLen = 19;
+
   std::vector<std::unique_ptr<NNResultBuf>> positions;
   TestCommon::getBackendReferenceInputs(
     desc.modelVersion,
     BoardHistoryModes(desc.preferPassAliveUnderSuicideRules,desc.preferExcludeTerritoryAdjacentToAtari),
-    context.nnXLen,context.nnYLen,inputsUseNHWC,desc.numInputMetaChannels > 0,positions);
+    passContext.nnXLen,passContext.nnYLen,inputsUseNHWC,desc.numInputMetaChannels > 0,positions);
   const int batchSize = 32;
   // The offsets use two symmetries of each position to reduce their sampling error. More symmetries
   // barely reduce it further, since most of it comes from the choice of positions.
   const int numPasses = 2;
   std::unique_ptr<InputBuffers,void(*)(InputBuffers*)> inputBuffers(
-    NeuralNet::createInputBuffers(loadedModel,batchSize,context.nnXLen,context.nnYLen),NeuralNet::freeInputBuffers);
+    NeuralNet::createInputBuffers(loadedModel,batchSize,passContext.nnXLen,passContext.nnYLen),NeuralNet::freeInputBuffers);
   std::vector<NNOutput> outputs(batchSize);
   for(NNOutput& output : outputs) {
-    output.nnXLen = context.nnXLen;
-    output.nnYLen = context.nnYLen;
+    output.nnXLen = passContext.nnXLen;
+    output.nnYLen = passContext.nnYLen;
     output.whiteOwnerMap = NULL;
   }
 
   // Evaluates all positions numPasses times, recording the moments in the first pass if a recorder is given.
-  auto evaluate = [&](const ComputeContext& passContext, FastCudaMomentsRecorder* recorder) {
+  auto evaluate = [&](FastCudaMomentsRecorder* recorder) {
     const bool requireExactNNLen = false;
     const bool useFP16 = true;
     const bool useNHWC = true;
@@ -6593,12 +6598,11 @@ static std::shared_ptr<const fc::Calibration> calibrateInt8(
     return results;
   };
 
-  ComputeContext passContext = context;
   // The recorder runs host code within the forward pass, which a replayed graph would skip.
   passContext.useCudaGraphsMode = enabled_t::False;
   passContext.fastMode = fc::Mode::Off;
   FastCudaMomentsRecorder recorder;
-  const std::vector<fc::RawOutputs> reference = evaluate(passContext,&recorder);
+  const std::vector<fc::RawOutputs> reference = evaluate(&recorder);
   OwnedComputeStream stream;
   const fc::ProjectionMoments moments = recorder.read(stream.stream);
   const double momentsSeconds = timer.getSeconds();
@@ -6609,7 +6613,7 @@ static std::shared_ptr<const fc::Calibration> calibrateInt8(
 
   passContext.fastMode = fc::Mode::Calibrated;
   passContext.calibration = calibration;
-  const std::vector<fc::RawOutputs> quantized = evaluate(passContext,nullptr);
+  const std::vector<fc::RawOutputs> quantized = evaluate(nullptr);
   calibration->offsets = fc::fitOffsets(desc.postProcessParams,reference,quantized);
   if(logger != NULL) {
     const fc::OutputOffsets& o = calibration->offsets;

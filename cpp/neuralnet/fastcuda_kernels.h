@@ -29,7 +29,7 @@ struct HostPair {
   std::vector<float> wUg;   // [2*F, C], linear1 followed by linearGate
   std::vector<float> wDown; // [C, F]
 
-  std::vector<float> ropeCosSin19; // [C/32 heads, 361, 16, 2]
+  std::vector<float> ropeCosSin; // [C/32 heads, area, 16, 2], for the input size of the stack
 
   HostPair(const HostNorm& norm1_, const HostNorm& norm2_) : norm1(norm1_), norm2(norm2_) {}
 };
@@ -46,11 +46,11 @@ constexpr bool usesHadamard(int channels) { return channels >= 192; }
 
 // The FFN width that a pair must be padded to with zeros, or 0 if there are no kernels for it.
 int stackFfnWidth(int channels, int ffn);
-// sm is 10 * the major compute capability + the minor one.
+// sm is 10 * the major compute capability + the minor one. area is the number of points of the input, at most 361.
 std::shared_ptr<Stack> uploadStack(
-  int sm, int channels, int ffn, const std::vector<HostPair>& pairs, cudaStream_t stream);
+  int sm, int channels, int ffn, int area, const std::vector<HostPair>& pairs, cudaStream_t stream);
 size_t workspaceBytes(const Stack& stack, int batch);
-// trunk is [batch, 361, C] in FP16 and is updated in place. mask is [batch, 361] in FP16, or null if every point is
+// trunk is [batch, area, C] in FP16 and is updated in place. mask is [batch, area] in FP16, or null if every point is
 // on the board.
 void evaluateStack(
   const Stack& stack, cudaStream_t stream, int batch, void* trunk, const void* mask, void* workspace);

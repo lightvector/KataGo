@@ -298,7 +298,7 @@ INT8 is off by default and can be turned on with `cudaUseInt8 = true` in the con
    * KataGo was compiled with CUDA 11.1 or later and without `-DNO_FASTCUDA=1`.
    * The GPU has compute capability 8.0 or later (RTX 30xx series or later, A100 or later).
    * The neural net is a transformer with exactly 32 channels per attention head (like the official transformer nets).
-   * The neural net is for board size 19x19. Smaller boards also work if the net uses a 19x19 buffer size (`maxBoardSizeForNNBuffer=19`), or in self-play with mixed sizes as long as the largest size is 19x19.
+   * The board size is at most 19x19.
 
 When loading a neural net, KataGo spends a few seconds evaluating some positions in FP16, to choose INT8 weights and output corrections that reduce the errors. Setting `cudaInt8Calibration = false` skips this, but winrates and scores are then less accurate. The `contribute` command always does this calibration and ignores that setting.
 
