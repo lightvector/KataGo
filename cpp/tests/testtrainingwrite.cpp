@@ -88,7 +88,8 @@ static void runReanalysisRowChannelsTest() {
   nnRawStats.policyEntropy = 0.0;
   Rand rand("runReanalysisRowChannelsTest");
 
-  auto addRowWith = [&](const ReanalysisData& reanalysisData) {
+  auto addRowWith = [&](const ReanalysisData& reanalysisData, bool usedInt8) {
+    nnRawStats.usedInt8 = usedInt8;
     buffers.addRow(
       board,hist,nextPla,
       hist,hist,
@@ -123,7 +124,7 @@ static void runReanalysisRowChannelsTest() {
   };
 
   //Row 0: an ordinary row, not reanalyzed
-  addRowWith(ReanalysisData());
+  addRowWith(ReanalysisData(),false);
   //Row 1: a reanalyzed row
   ReanalysisData reanalysisData;
   reanalysisData.wasReanalyzed = true;
@@ -131,7 +132,7 @@ static void runReanalysisRowChannelsTest() {
   reanalysisData.selectionPolicySurprise = 0.25f;
   reanalysisData.selectionValueSurprise = 0.125f;
   reanalysisData.originalNumVisits = 137;
-  addRowWith(reanalysisData);
+  addRowWith(reanalysisData,true);
 
   int numGlobalChannels = 80;
   const float* row0 = buffers.globalTargetsNC.data + 0 * numGlobalChannels;
@@ -162,7 +163,9 @@ static void runReanalysisRowChannelsTest() {
   testAssert(row1[70] == versionNumber);
   testAssert(row0[71] == backendCode);
   testAssert(row1[71] == backendCode);
-  for(int c = 72; c<80; c++) {
+  testAssert(row0[72] == 0.0f);
+  testAssert(row1[72] == 1.0f);
+  for(int c = 73; c<80; c++) {
     testAssert(row0[c] == 0.0f);
     testAssert(row1[c] == 0.0f);
   }

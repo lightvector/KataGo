@@ -120,6 +120,7 @@ namespace Tests {
     //reference values from an earlier version of the same backend.
     double fp32ToleranceFactor,
     //Multiplies the error limits for the current config vs the reference, checked when the current config uses fp16.
+    //There are separate limits for when it also uses INT8.
     double fp16ToleranceFactor
   );
 
