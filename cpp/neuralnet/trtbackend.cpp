@@ -1876,6 +1876,11 @@ bool NeuralNet::isUsingFP16(const ComputeHandle* gpuHandle) {
   return gpuHandle->usingFP16;
 }
 
+bool NeuralNet::isUsingInt8(const ComputeHandle* handle) {
+  (void)handle;
+  return false;
+}
+
 bool NeuralNet::setIsWarmup(const ComputeHandle* gpuHandle, bool isWarmup) {
   (void)gpuHandle;
   (void)isWarmup;

@@ -92,6 +92,10 @@ int MainCmds::selfplay(const vector<string>& args) {
   logger.write(string("Git revision: ") + Version::getGitRevision());
   KataGoCommandLine::logCommandLine(logger, args);
 
+  // If the config enables INT8, always keep the first blocks in FP16, to keep the errors in the training data small.
+  cfg.overrideKey("cudaInt8FirstPairFP16","true");
+  cfg.markAllKeysUsedWithPrefix("cudaInt8FirstPairFP16");
+
   //Load runner settings
   const int numGameThreads = cfg.getInt("numGameThreads",1,16384);
   const string gameSeedBase = Global::uint64ToHexString(seedRand.nextUInt64());

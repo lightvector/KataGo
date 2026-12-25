@@ -1291,6 +1291,11 @@ bool NeuralNet::isUsingFP16(const ComputeHandle* handle) {
   return handle->usingFP16;
 }
 
+bool NeuralNet::isUsingInt8(const ComputeHandle* handle) {
+  (void)handle;
+  return false;
+}
+
 bool NeuralNet::setIsWarmup(const ComputeHandle* handle, bool isWarmup) {
   (void)handle;
   (void)isWarmup;

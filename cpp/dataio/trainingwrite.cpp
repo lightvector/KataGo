@@ -715,8 +715,11 @@ void TrainingWriteBuffers::addRow(
   rowGlobal[70] = (float)Version::getKataGoVersionNumberForTrainingData();
   rowGlobal[71] = (float)Version::getBackendCodeForTrainingData();
 
+  //Whether the neural net evaluations used INT8
+  rowGlobal[72] = nnRawStats.usedInt8 ? 1.0f : 0.0f;
+
   //Unused
-  for(int i = 72; i<80; i++)
+  for(int i = 73; i<80; i++)
     rowGlobal[i] = 0.0f;
 
   testAssert(80 == GLOBAL_TARGET_NUM_CHANNELS);

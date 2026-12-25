@@ -244,7 +244,7 @@ As also mentioned in the instructions below but repeated here for visibility, if
    * You will probably want to edit `configs/gtp_example.cfg` (see "Tuning for Performance" above).
    * If using OpenCL, you will want to verify that KataGo is picking up the correct device when you run it (e.g. some systems may have both an Intel CPU OpenCL and GPU OpenCL, if KataGo appears to pick the wrong one, you can correct this by specifying `openclGpuToUse` in `configs/gtp_example.cfg`).
 
-## ONNX Runtime backend (optional)
+## ONNX Runtime backend
 The `ONNX` backend loads the usual KataGo neural net files, but runs them using [ONNX Runtime](https://onnxruntime.ai/), which supports many kinds of hardware through its "execution providers". This is mainly useful for hardware that has no native KataGo backend, such as Intel GPUs and NPUs (via the OpenVINO provider). If you have an NVIDIA GPU, use KataGo's native CUDA or TensorRT backends instead - they will almost certainly be faster.
 
 ### Execution providers
@@ -289,3 +289,19 @@ Set `onnxProvider` in your config to choose the execution provider:
 
 ### Working with .onnx files
 This backend and the TensorRT backend can also write out the ONNX graph they build (`katago dumponnx`) and load a `.onnx` file as a model in place of the `.bin.gz`, including one produced by other tooling. See **[ONNX_Model_Files.md](docs/ONNX_Model_Files.md)** for the commands and the model file format.
+
+## INT8 for transformers in CUDA
+
+The CUDA backend can run transformer blocks mostly in INT8 instead of FP16, using the FastCUDA kernels written by [hzyhhzy](https://github.com/hzyhhzy). For compatibility with compilers that can't handle the kernels in the code, specify `-DNO_FASTCUDA=1` to CMake.
+
+INT8 is off by default and can be turned on with `cudaUseInt8 = true` in the config, when all of the following are true:
+   * KataGo was compiled with CUDA 11.1 or later and without `-DNO_FASTCUDA=1`.
+   * The GPU has compute capability 8.0 or later (RTX 30xx series or later, A100 or later).
+   * The neural net is a transformer with exactly 32 channels per attention head (like the official transformer nets).
+   * The board size is at most 19x19.
+
+When loading a neural net, KataGo spends a few seconds evaluating some positions in FP16, to choose INT8 weights and output corrections that reduce the errors. Setting `cudaInt8Calibration = false` skips this, but winrates and scores are then less accurate. The `contribute` command always does this calibration and ignores that setting.
+
+Setting `cudaInt8FirstPairFP16 = true` keeps the first attention block and the first FFN block in FP16. This makes winrates and scores more accurate, but evaluation is a few percent slower. The `selfplay` and `contribute` commands always do this and ignore that setting.
+
+To measure the errors for a neural net, run `./katago testgpuerror -model <NEURALNET>.bin.gz -config <CONFIG>.cfg`.

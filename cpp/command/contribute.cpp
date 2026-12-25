@@ -479,6 +479,11 @@ int MainCmds::contribute(const vector<string>& args) {
   userCfg->overrideKey("rocmUseGraphs","false");
   userCfg->markAllKeysUsedWithPrefix("cudaUseCudaGraphs");
   userCfg->markAllKeysUsedWithPrefix("rocmUseGraphs");
+  // If the user config enables INT8, always use its more accurate options, to keep the errors in the training data small.
+  userCfg->overrideKey("cudaInt8Calibration","true");
+  userCfg->overrideKey("cudaInt8FirstPairFP16","true");
+  userCfg->markAllKeysUsedWithPrefix("cudaInt8Calibration");
+  userCfg->markAllKeysUsedWithPrefix("cudaInt8FirstPairFP16");
 
   if(caCertsFile == "") {
     vector<string> defaultFilesDirs = HomeData::getDefaultFilesDirs();
@@ -981,8 +986,7 @@ int MainCmds::contribute(const vector<string>& args) {
       const bool quickTest = true;
       // Cap test to avoid spawning too many threads when many selfplay games are running
       const int maxBatchSizeCap = std::min(7, 1 + nnEval->getMaxBatchSize()/2);
-      bool fp32BatchSuccessBuf = true;
-      bool fp32BatchSuccessBufRect = true;
+      bool fp32BatchSuccessBuf;
       const string referenceFileName = "";
       const bool saveReference = false;
       const string positionsFileName = "";
@@ -992,19 +996,60 @@ int MainCmds::contribute(const vector<string>& args) {
       const double pdaForTest = 0.0;
       const double nnPolicyTemperatureForTest = 1.0;
 
-      bool success = Tests::runBackendErrorTest(
-        nnEval,nnEval32,logger,"19",maxBatchSizeCap,verbose,quickTest,
-        policyOptimismForTest,pdaForTest,nnPolicyTemperatureForTest,
-        fp32BatchSuccessBuf,referenceFileName,saveReference,positionsFileName,fp32ToleranceFactor,fp16ToleranceFactor
-      );
-      bool successRect = Tests::runBackendErrorTest(
-        nnEval,nnEval32,logger,"rectangle",maxBatchSizeCap,verbose,quickTest,
-        policyOptimismForTest,pdaForTest,nnPolicyTemperatureForTest,
-        fp32BatchSuccessBufRect,referenceFileName,saveReference,positionsFileName,fp32ToleranceFactor,fp16ToleranceFactor
-      );
+      auto runErrorTests = [&]() {
+        bool success = true;
+        fp32BatchSuccessBuf = true;
+        for(const char* boardSizeDataset: {"19","rectangle"}) {
+          bool fp32Success = true;
+          bool datasetSuccess = Tests::runBackendErrorTest(
+            nnEval,nnEval32,logger,boardSizeDataset,maxBatchSizeCap,verbose,quickTest,
+            policyOptimismForTest,pdaForTest,nnPolicyTemperatureForTest,
+            fp32Success,referenceFileName,saveReference,positionsFileName,fp32ToleranceFactor,fp16ToleranceFactor
+          );
+          fp32BatchSuccessBuf = fp32BatchSuccessBuf && fp32Success;
+          success = success && datasetSuccess;
+        }
+        return success;
+      };
 
-      fp32BatchSuccessBuf = fp32BatchSuccessBuf && fp32BatchSuccessBufRect;
-      success = success && successRect;
+      //Absolute-output check against compiled-in reference data blended across nets from the run.
+      auto runReferenceTest = [&]() {
+        try {
+          const bool refVerbose = false;
+          const string referenceDataFileOverride = "";
+          const string dumpCandidateFileName = "";
+          //Product of the task-config factor and the per-network factor from the server.
+          const double refLenienceFactor = backendRefLenienceFactor * modelInfo.backendRefTestLenienceFactor;
+          return Tests::runBackendReferenceTest(
+            nnEval,logger,refVerbose,
+            policyOptimismForTest,pdaForTest,nnPolicyTemperatureForTest,
+            refLenienceFactor,
+            referenceDataFileOverride,dumpCandidateFileName
+          );
+        }
+        catch(const StringError& e) {
+          //Errors running the test itself (as opposed to failed checks) do not stop the client.
+          logger.write(string("Warning: backend reference test failed to run: ") + e.what());
+          return true;
+        }
+      };
+
+      bool success = runErrorTests();
+      //INT8 must pass both tests, or else FP16 is used and tested instead.
+      bool passedReferenceTest = success && nnEval->isAnyThreadUsingInt8() && runReferenceTest();
+      if(!passedReferenceTest && fp32BatchSuccessBuf && nnEval->isAnyThreadUsingInt8()) {
+        logger.write("Warning: large INT8 errors on model " + modelName + ", using FP16 instead");
+        delete nnEval;
+        ConfigParser cfgWithoutInt8(*userCfg);
+        cfgWithoutInt8.overrideKey("cudaUseInt8","false");
+        const bool disableFP16 = false;
+        nnEval = Setup::initializeNNEvaluator(
+          modelName,modelFile,modelInfo.sha256,cfgWithoutInt8,logger,rand,expectedConcurrentEvals,
+          NNPos::MAX_BOARD_LEN,NNPos::MAX_BOARD_LEN,Setup::MaxBatchSizeRequest::fromConcurrencyStrict(),defaultRequireExactNNLen,disableFP16,
+          Setup::SETUP_FOR_DISTRIBUTED
+        );
+        success = runErrorTests();
+      }
 
       if(!fp32BatchSuccessBuf) {
         logger.write("Error: large GPU numerical errors testing model " + modelName + ", unable to continue");
@@ -1028,34 +1073,13 @@ int MainCmds::contribute(const vector<string>& args) {
           delete nnEval32;
       }
 
-      {
-        //Absolute-output check against compiled-in reference data blended across nets from the run,
-        //run on the final nnEval that will actually be used (post any fp32 fallback).
-        try {
-          const bool refVerbose = false;
-          const string referenceDataFileOverride = "";
-          const string dumpCandidateFileName = "";
-          //Product of the task-config factor and the per-network factor from the server.
-          const double refLenienceFactor = backendRefLenienceFactor * modelInfo.backendRefTestLenienceFactor;
-          bool refSuccess = Tests::runBackendReferenceTest(
-            nnEval,logger,refVerbose,
-            policyOptimismForTest,pdaForTest,nnPolicyTemperatureForTest,
-            refLenienceFactor,
-            referenceDataFileOverride,dumpCandidateFileName
-          );
-          if(!refSuccess) {
-            logger.write("Error: model " + modelName + " outputs deviate from expected reference outputs beyond calibrated bounds, likely a GPU/backend numerical problem, unable to continue");
-            shouldStop.store(true);
-            shouldStopGracefully.store(true);
-            shouldPause->setPermanently(false);
-            delete nnEval;
-            return false;
-          }
-        }
-        catch(const StringError& e) {
-          //Errors running the test itself (as opposed to failed checks) do not stop the client.
-          logger.write(string("Warning: backend reference test failed to run: ") + e.what());
-        }
+      if(!passedReferenceTest && !runReferenceTest()) {
+        logger.write("Error: model " + modelName + " outputs deviate from expected reference outputs beyond calibrated bounds, likely a GPU/backend numerical problem, unable to continue");
+        shouldStop.store(true);
+        shouldStopGracefully.store(true);
+        shouldPause->setPermanently(false);
+        delete nnEval;
+        return false;
       }
     }
 

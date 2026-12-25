@@ -255,6 +255,32 @@ void Tests::runCanaryTests(NNEvaluator* nnEval, int symmetry, bool print) {
   }
 }
 
+//Limits for the average, 99th percentile, or maximum of the errors in GpuErrorStats.
+//Winrates, policy, shortterm winloss error and ownership are in percent.
+struct GpuErrorLimits {
+  double winrate;
+  double lead;
+  double scoreMean;
+  double scoreStdev;
+  double topPolicy;
+  double policyKLDiv;
+  double shorttermWinlossError;
+  double shorttermScoreError;
+  double ownership;
+
+  //Derives the limits for the other metrics from a few of them.
+  static constexpr GpuErrorLimits make(double wr, double score, double tpd, double pkld, double ownershipMult) {
+    return GpuErrorLimits{wr, score, score, score*0.6, tpd, pkld, wr*1.8, score*0.75, wr*ownershipMult};
+  }
+
+  GpuErrorLimits scaled(double f) const {
+    return GpuErrorLimits{
+      winrate*f, lead*f, scoreMean*f, scoreStdev*f, topPolicy*f, policyKLDiv*f,
+      shorttermWinlossError*f, shorttermScoreError*f, ownership*f
+    };
+  }
+};
+
 struct GpuErrorStats {
   std::vector<double> winrateError;
   std::vector<double> leadError;
@@ -265,7 +291,18 @@ struct GpuErrorStats {
   std::vector<double> shorttermWinlossErrorError;
   std::vector<double> shorttermScoreErrorError;
   std::vector<double> ownershipError;
-  void appendStats(const std::shared_ptr<NNOutput>& base, const std::shared_ptr<NNOutput>& other, int boardXSize, int boardYSize) {
+  //Signed differences from the perspective of the player to move. Their averages are the errors that search cannot
+  //average out over many positions.
+  std::vector<double> winrateShift;
+  std::vector<double> leadShift;
+  void appendStats(
+    const std::shared_ptr<NNOutput>& base, const std::shared_ptr<NNOutput>& other, int boardXSize, int boardYSize, Player nextPla
+  ) {
+    const double plaSign = nextPla == P_WHITE ? 1.0 : -1.0;
+    winrateShift.push_back(
+      plaSign * 0.5 * ((other->whiteWinProb - other->whiteLossProb) - (base->whiteWinProb - base->whiteLossProb))
+    );
+    leadShift.push_back(plaSign * (other->whiteLead - base->whiteLead));
     winrateError.push_back(
       std::abs(0.5*(base->whiteWinProb - base->whiteLossProb) - 0.5*(other->whiteWinProb - other->whiteLossProb))
       + std::abs(base->whiteNoResultProb - other->whiteNoResultProb)
@@ -317,7 +354,7 @@ struct GpuErrorStats {
     }
   }
 
-  double getAverage(const std::vector<double>& vec) {
+  static double getAverage(const std::vector<double>& vec) {
     double sum = 0;
     for(const double& x: vec)
       sum += x;
@@ -328,10 +365,10 @@ struct GpuErrorStats {
     return sortedVec[(sortedVec.size()-1) * 9 / 10];
   }
 
-  double get99Percentile(const std::vector<double>& sortedVec) {
+  static double get99Percentile(const std::vector<double>& sortedVec) {
     return sortedVec[(sortedVec.size()-1) * 99 / 100];
   }
-  double getMaxPercentile(const std::vector<double>& sortedVec) {
+  static double getMaxPercentile(const std::vector<double>& sortedVec) {
     return sortedVec[sortedVec.size()-1];
   }
 
@@ -347,83 +384,76 @@ struct GpuErrorStats {
     std::sort(ownershipError.begin(),ownershipError.end());
   }
 
-  bool checkStats99(double wr, double score, double tpd, double pkld) {
-    sortErrors();
-    return (
-      100*get99Percentile(winrateError) <= wr &&
-      get99Percentile(leadError) <= score &&
-      get99Percentile(scoreMeanError) <= score &&
-      get99Percentile(scoreStdevError) <= score*0.6 &&
-      100*get99Percentile(topPolicyDiff) <= tpd &&
-      get99Percentile(policyKLDiv) <= pkld &&
-      100*get99Percentile(shorttermWinlossErrorError) <= wr*1.8 &&
-      get99Percentile(shorttermScoreErrorError) <= score*0.75 &&
-      100*get99Percentile(ownershipError) <= wr*2.0
-    );
-  }
+  typedef double (*Statistic)(const std::vector<double>& sortedVec);
 
-  bool checkStatsMax(double wr, double score, double tpd, double pkld) {
+  // The ratio of the given statistic of each error to its limit.
+  std::vector<std::pair<const char*,double>> ratiosVsLimits(Statistic stat, const GpuErrorLimits& limits) {
     sortErrors();
-    return (
-      100*getMaxPercentile(winrateError) <= wr &&
-      getMaxPercentile(leadError) <= score &&
-      getMaxPercentile(scoreMeanError) <= score &&
-      getMaxPercentile(scoreStdevError) <= score*0.6 &&
-      100*getMaxPercentile(topPolicyDiff) <= tpd &&
-      getMaxPercentile(policyKLDiv) <= pkld &&
-      100*getMaxPercentile(shorttermWinlossErrorError) <= wr*1.8 &&
-      getMaxPercentile(shorttermScoreErrorError) <= score*0.75 &&
-      100*getMaxPercentile(ownershipError) <= wr*4.0 // more lenient since ownership maxes over more stuff
-    );
-  }
-
-  // The largest ratio of measured error to its allowed limit across all metrics, for the same
-  // limits and scalings as checkStats99 (useMax=false) or checkStatsMax (useMax=true).
-  // A ratio > 1 means that metric failed its check; the largest ratio is the "closest" margin.
-  double worstRatioVsLimits(bool useMax, double wr, double score, double tpd, double pkld, std::string& whichMetricOut) {
-    sortErrors();
-    auto pct = [&](const std::vector<double>& v) { return useMax ? getMaxPercentile(v) : get99Percentile(v); };
-    const double ownershipMult = useMax ? 4.0 : 2.0;
-    const std::pair<const char*, double> ratios[] = {
-      {"winrateError", 100*pct(winrateError) / wr},
-      {"leadError", pct(leadError) / score},
-      {"scoreMeanError", pct(scoreMeanError) / score},
-      {"scoreStdevError", pct(scoreStdevError) / (score*0.6)},
-      {"topPolicyDelta", 100*pct(topPolicyDiff) / tpd},
-      {"policyKLDiv", pct(policyKLDiv) / pkld},
-      {"stWLErrorError", 100*pct(shorttermWinlossErrorError) / (wr*1.8)},
-      {"stScErrorError", pct(shorttermScoreErrorError) / (score*0.75)},
-      {"ownershipError", 100*pct(ownershipError) / (wr*ownershipMult)},
+    return {
+      {"winrateError", 100*stat(winrateError) / limits.winrate},
+      {"leadError", stat(leadError) / limits.lead},
+      {"scoreMeanError", stat(scoreMeanError) / limits.scoreMean},
+      {"scoreStdevError", stat(scoreStdevError) / limits.scoreStdev},
+      {"topPolicyDelta", 100*stat(topPolicyDiff) / limits.topPolicy},
+      {"policyKLDiv", stat(policyKLDiv) / limits.policyKLDiv},
+      {"stWLErrorError", 100*stat(shorttermWinlossErrorError) / limits.shorttermWinlossError},
+      {"stScErrorError", stat(shorttermScoreErrorError) / limits.shorttermScoreError},
+      {"ownershipError", 100*stat(ownershipError) / limits.ownership},
     };
-    double worst = -1;
-    whichMetricOut = "";
-    for(const auto& r: ratios) {
-      if(r.second > worst) {
-        worst = r.second;
-        whichMetricOut = r.first;
-      }
+  }
+
+  std::pair<const char*,double> worstRatioVsLimits(Statistic stat, const GpuErrorLimits& limits) {
+    auto ratios = ratiosVsLimits(stat, limits);
+    return *std::max_element(ratios.begin(), ratios.end(), [](const auto& a, const auto& b) { return a.second < b.second; });
+  }
+
+  bool isWithinLimits(Statistic stat, const GpuErrorLimits& limits) {
+    for(const auto& ratio: ratiosVsLimits(stat, limits)) {
+      // Written so that NaN fails.
+      if(!(ratio.second <= 1.0))
+        return false;
     }
-    return worst;
+    return true;
+  }
+
+  bool checkStats(const GpuErrorLimits& limits99, const GpuErrorLimits& limitsMax) {
+    return isWithinLimits(get99Percentile, limits99) && isWithinLimits(getMaxPercentile, limitsMax);
+  }
+
+  bool checkAverages(const GpuErrorLimits& limitsAvg, double wrShiftLimit, double leadShiftLimit) {
+    return isWithinLimits(getAverage, limitsAvg) &&
+      std::abs(100*getAverage(winrateShift)) <= wrShiftLimit && std::abs(getAverage(leadShift)) <= leadShiftLimit;
+  }
+
+  void reportAverageMargins(
+    const string& name, Logger& logger, const GpuErrorLimits& limitsAvg, double wrShiftLimit, double leadShiftLimit
+  ) {
+    const auto worst = worstRatioVsLimits(getAverage, limitsAvg);
+    logger.write(
+      name + " averages: " +
+      Global::strprintf(
+        "%.3gx of limit (%s), %.3gx of limit (winrate shift), %.3gx of limit (lead shift)",
+        worst.second, worst.first,
+        std::abs(100*getAverage(winrateShift)) / wrShiftLimit, std::abs(getAverage(leadShift)) / leadShiftLimit)
+    );
   }
 
   void reportClosestMargin(
     const string& name, Logger& logger,
-    double wr99, double score99, double tpd99, double pkld99,
-    double wrMax, double scoreMax, double tpdMax, double pkldMax
+    const GpuErrorLimits& limits99, const GpuErrorLimits& limitsMax
   ) {
     auto rpad = [](const string& s, int n) {
       if(s.size() < n)
         return s + std::string(n - s.size(),' ');
       return s;
     };
-    std::string which99, whichMax;
-    double r99 = worstRatioVsLimits(false, wr99, score99, tpd99, pkld99, which99);
-    double rMax = worstRatioVsLimits(true, wrMax, scoreMax, tpdMax, pkldMax, whichMax);
+    const auto worst99 = worstRatioVsLimits(get99Percentile, limits99);
+    const auto worstMax = worstRatioVsLimits(getMaxPercentile, limitsMax);
     logger.write(
       rpad(name + " closest margin: ", 60) +
       Global::strprintf(
         " %.3gx of limit (%s 99%%), %.3gx of limit (%s max)",
-        r99, which99.c_str(), rMax, whichMax.c_str())
+        worst99.second, worst99.first, worstMax.second, worstMax.first)
     );
   }
 
@@ -490,6 +520,10 @@ struct GpuErrorStats {
       Global::strprintf(
         " %7.5fc  %7.5fc  %7.5fc  %7.5fc",
         100*getAverage(ownershipError), 100*get90Percentile(ownershipError), 100*get99Percentile(ownershipError), 100*getMaxPercentile(ownershipError))
+    );
+    logger.write(
+      rpad(name + " average shift for the player to move:", 60) +
+      Global::strprintf(" winrate %+.5f%%  lead %+.5f", 100*getAverage(winrateShift), getAverage(leadShift))
     );
   }
 };
@@ -581,6 +615,25 @@ static void loadReferenceValuesFromFile(std::vector<std::shared_ptr<NNOutput>>& 
   if(verbose)
     logger.write("Loaded reference values for " + Global::uint64ToString((uint64_t)referenceValues.size()) + " positions from: " + referenceFileName);
 }
+
+//Limits for runBackendErrorTest.
+//For FP32, the 99% score limit is looser than max/4 would give: leadError/scoreMeanError run a touch noisier on some
+//backends on rectangle boards. On NVIDIA Ampere and newer, "fp32" in the CUDA and TensorRT backends and ONNX's CUDA and
+//TensorRT providers uses TF32 unless NVIDIA_TF32_OVERRIDE=0 is set, and its errors use a large part of these limits.
+//The ownership multiplier is larger for the maximum since ownership maxes over more stuff.
+static constexpr GpuErrorLimits FP32_LIMITS_99 = GpuErrorLimits::make(0.45, 0.34, 0.45, 0.0006, 2.0);
+static constexpr GpuErrorLimits FP32_LIMITS_MAX = GpuErrorLimits::make(1.35, 0.90, 1.35, 0.0012, 4.0);
+static constexpr GpuErrorLimits FP16_LIMITS_99 = GpuErrorLimits::make(2.0, 1.00, 2.50, 0.0020, 2.0);
+static constexpr GpuErrorLimits FP16_LIMITS_MAX = GpuErrorLimits::make(5.0, 3.00, 6.00, 0.0040, 4.0);
+//INT8 has larger errors than FP16. Its largest errors vary a lot between similar nets and between GPUs, so the limits
+//for the 99th percentile and maximum are loose, and only catch severe problems. The average errors vary much less, so
+//they have tighter limits, as does the average shift of the winrate and lead for the player to move.
+//                                                  wr    lead  mean  stdev policy KL      stWL  stSc  own
+static constexpr GpuErrorLimits INT8_LIMITS_AVG = { 1.5,  0.3,  0.3,  0.1,  1.0, 0.0015,  0.8, 0.07,  0.7};
+static constexpr GpuErrorLimits INT8_LIMITS_99 =  { 7.0,  8.0,  8.0,  1.4,  7.0, 0.0150,  5.2, 2.7,   5.0};
+static constexpr GpuErrorLimits INT8_LIMITS_MAX = {25.0, 15.0, 15.0,  6.3, 30.0, 0.1300, 35.0, 3.7,  45.0};
+static constexpr double INT8_WINRATE_SHIFT_LIMIT = 0.75;
+static constexpr double INT8_LEAD_SHIFT_LIMIT = 0.15;
 
 bool Tests::runBackendErrorTest(
   NNEvaluator* nnEval,
@@ -867,7 +920,7 @@ bool Tests::runBackendErrorTest(
   auto computeStats = [&](const string& name, const std::vector<std::shared_ptr<NNOutput>>& candidateValues, GpuErrorStats& stats) {
     for(size_t i = 0; i<referenceValues.size(); i++) {
       const Board& board = hists[i].getRecentBoard(0);
-      stats.appendStats(referenceValues[i], candidateValues[i], board.x_size, board.y_size);
+      stats.appendStats(referenceValues[i], candidateValues[i], board.x_size, board.y_size, hists[i].presumedNextMovePla);
     }
     if(verbose)
       stats.reportStats(name, logger);
@@ -883,47 +936,41 @@ bool Tests::runBackendErrorTest(
   fp32BatchSuccessBuf = true;
   bool success = true;
 
-  const double f = fp32ToleranceFactor;
-  {
+  auto checkFp32 = [&](const string& name, const std::vector<std::shared_ptr<NNOutput>>& values) {
     GpuErrorStats stats;
-    computeStats(fp32Label, fp32, stats);
-    // 99% score limit is looser than max/4 would give: leadError/scoreMeanError run a touch noisier on
-    // some backends on rectangle boards. On NVIDIA Ampere and newer, "fp32" in the CUDA and TensorRT
-    // backends and ONNX's CUDA and TensorRT providers uses TF32 unless NVIDIA_TF32_OVERRIDE=0 is set,
-    // and its errors use a large part of these limits.
-    fp32BatchSuccessBuf = fp32BatchSuccessBuf && stats.checkStats99( 0.45*f, 0.34*f, 0.45*f, 0.0006*f);
-    fp32BatchSuccessBuf = fp32BatchSuccessBuf && stats.checkStatsMax(1.35*f, 0.900*f, 1.35*f, 0.0012*f);
+    computeStats(name, values, stats);
+    const GpuErrorLimits limits99 = FP32_LIMITS_99.scaled(fp32ToleranceFactor);
+    const GpuErrorLimits limitsMax = FP32_LIMITS_MAX.scaled(fp32ToleranceFactor);
+    fp32BatchSuccessBuf = fp32BatchSuccessBuf && stats.checkStats(limits99, limitsMax);
     if(verbose)
-      stats.reportClosestMargin(fp32Label, logger, 0.45*f, 0.34*f, 0.45*f, 0.0006*f, 1.35*f, 0.900*f, 1.35*f, 0.0012*f);
-  }
-
-  {
-    GpuErrorStats stats;
-    computeStats(batchedFp32Label, fp32Batched, stats);
-    fp32BatchSuccessBuf = fp32BatchSuccessBuf && stats.checkStats99( 0.45*f, 0.34*f, 0.45*f, 0.0006*f);
-    fp32BatchSuccessBuf = fp32BatchSuccessBuf && stats.checkStatsMax(1.35*f, 0.900*f, 1.35*f, 0.0012*f);
-    if(verbose)
-      stats.reportClosestMargin(batchedFp32Label, logger, 0.45*f, 0.34*f, 0.45*f, 0.0006*f, 1.35*f, 0.900*f, 1.35*f, 0.0012*f);
-  }
+      stats.reportClosestMargin(name, logger, limits99, limitsMax);
+  };
+  checkFp32(fp32Label, fp32);
+  checkFp32(batchedFp32Label, fp32Batched);
 
   if(nnEval32 != nnEval) {
-    const double h = fp16ToleranceFactor;
-    {
+    const bool usingInt8 = nnEval->isAnyThreadUsingInt8();
+    const GpuErrorLimits limits99 = (usingInt8 ? INT8_LIMITS_99 : FP16_LIMITS_99).scaled(fp16ToleranceFactor);
+    const GpuErrorLimits limitsMax = (usingInt8 ? INT8_LIMITS_MAX : FP16_LIMITS_MAX).scaled(fp16ToleranceFactor);
+    if(verbose && usingInt8)
+      logger.write("Using the error limits for INT8");
+    auto checkCurrent = [&](const string& name, const std::vector<std::shared_ptr<NNOutput>>& values) {
       GpuErrorStats stats;
-      computeStats("current cfg error vs reference", current, stats);
-      success = success && stats.checkStats99( 2.0*h, 1.00*h, 2.50*h, 0.0020*h);
-      success = success && stats.checkStatsMax(5.0*h, 3.00*h, 6.00*h, 0.0040*h);
+      computeStats(name, values, stats);
+      success = success && stats.checkStats(limits99, limitsMax);
       if(verbose)
-        stats.reportClosestMargin("current cfg error vs reference", logger, 2.0*h, 1.00*h, 2.50*h, 0.0020*h, 5.0*h, 3.00*h, 6.00*h, 0.0040*h);
-    }
-    {
-      GpuErrorStats stats;
-      computeStats("batched current cfg error vs reference", currentBatched, stats);
-      success = success && stats.checkStats99( 2.0*h, 1.00*h, 2.50*h, 0.0020*h);
-      success = success && stats.checkStatsMax(5.0*h, 3.00*h, 6.00*h, 0.0040*h);
-      if(verbose)
-        stats.reportClosestMargin("batched current cfg error vs reference", logger, 2.0*h, 1.00*h, 2.50*h, 0.0020*h, 5.0*h, 3.00*h, 6.00*h, 0.0040*h);
-    }
+        stats.reportClosestMargin(name, logger, limits99, limitsMax);
+      if(usingInt8) {
+        const GpuErrorLimits limitsAvg = INT8_LIMITS_AVG.scaled(fp16ToleranceFactor);
+        const double wrShift = INT8_WINRATE_SHIFT_LIMIT * fp16ToleranceFactor;
+        const double leadShift = INT8_LEAD_SHIFT_LIMIT * fp16ToleranceFactor;
+        success = success && stats.checkAverages(limitsAvg, wrShift, leadShift);
+        if(verbose)
+          stats.reportAverageMargins(name, logger, limitsAvg, wrShift, leadShift);
+      }
+    };
+    checkCurrent("current cfg error vs reference", current);
+    checkCurrent("batched current cfg error vs reference", currentBatched);
   }
 
   if(referenceFileName != "" && saveReference)

@@ -1019,6 +1019,7 @@ static NNRawStats computeNNRawStats(const Search* bot, const Board& board, const
     }
     nnRawStats.policyEntropy = entropy;
   }
+  nnRawStats.usedInt8 = bot->nnEvaluator->isAnyThreadUsingInt8();
   return nnRawStats;
 }
 

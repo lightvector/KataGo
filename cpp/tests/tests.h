@@ -1,6 +1,7 @@
 #ifndef TESTS_H
 #define TESTS_H
 
+#include <memory>
 #include <sstream>
 
 #include "../core/global.h"
@@ -12,6 +13,7 @@
 #include "../game/boardhistory.h"
 
 class NNEvaluator;
+struct NNResultBuf;
 
 namespace Tests {
   //testboardbasic.cpp
@@ -118,6 +120,7 @@ namespace Tests {
     //reference values from an earlier version of the same backend.
     double fp32ToleranceFactor,
     //Multiplies the error limits for the current config vs the reference, checked when the current config uses fp16.
+    //There are separate limits for when it also uses INT8.
     double fp16ToleranceFactor
   );
 
@@ -174,6 +177,12 @@ namespace TestCommon {
 
   //backendreferencedata.cpp (machine-generated, see that file for the JSON schema)
   std::vector<std::string> getBackendReferenceJsonData();
+  //testbackendreference.cpp
+  //The net inputs of all backend reference positions, for a net with the given properties.
+  void getBackendReferenceInputs(
+    int modelVersion, const BoardHistoryModes& modes, int nnXLen, int nnYLen, bool inputsUseNHWC, bool useMetadata,
+    std::vector<std::unique_ptr<NNResultBuf>>& inputs
+  );
 
   void overrideForBackends(bool& inputsNHWC, bool& useNHWC);
 }

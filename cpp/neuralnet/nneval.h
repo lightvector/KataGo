@@ -260,6 +260,8 @@ class NNEvaluator {
 
   // After spawnServerThreads has returned, check if is was using FP16.
   bool isAnyThreadUsingFP16() const;
+  // The same for INT8, which is only used for some parts of the neural net, in combination with FP16.
+  bool isAnyThreadUsingInt8() const;
 
   // These are thread-safe. Setting them in the middle of operation might only affect future
   // neural net evals, rather than any in-flight.
@@ -338,6 +340,7 @@ class NNEvaluator {
   std::condition_variable mainThreadWaitingForSpawn; // Condvar for waiting until server threads are spawned
 
   std::vector<int> serverThreadsIsUsingFP16;
+  std::vector<int> serverThreadsIsUsingInt8;
 
   int numOngoingEvals; // Current number of ongoing evals.
   int numWaitingEvals; // Current number of things waiting for finish.

@@ -129,6 +129,8 @@ namespace NeuralNet {
   void freeComputeHandle(ComputeHandle* computeHandle);
 
   bool isUsingFP16(const ComputeHandle* computeHandle);
+  // Whether any part of the neural net runs in INT8.
+  bool isUsingInt8(const ComputeHandle* computeHandle);
 
   // Set whether the handle is currently being used in a warmup mode, returning the previous value.
   // Currently only used during maybeWarmupComputeHandle to indicate for the CUDA backend that failures should

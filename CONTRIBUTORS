@@ -38,7 +38,7 @@ Emanuel-de-Jong - For minor improvement to GTP command.
 "simon300000" - For minor update to .gitignore.
 Dave Jarvis - For improved inline documentation for GTP example config.
 Yuji Ichikiwa - For a minor fix to include paths.
-"hzyhhzy" - For suggestions/improvements for training speed, various major training performance optimizations, and for a minor fix for rules parsing.
+"hzyhhzy" - For int8 major speedup for transformers in the CUDA backend, suggestions/improvements for training speed, various major training performance optimizations, and for a minor fix for rules parsing.
 Thaddee Tyl ("espadrine") - Reporting and fixing of issue with half library intrinsics.
 Sebastian H ("nerai") - Minor code cleanups and fixes.
 Jochen Voss ("seehuhn") - Typo fix in doc
