@@ -43,6 +43,7 @@ std::vector<std::string> Setup::getBackendPrefixes() {
   prefixes.push_back("opencl");
   prefixes.push_back("rocm");
   prefixes.push_back("eigen");
+  prefixes.push_back("dist");
   prefixes.push_back("onnx");
   prefixes.push_back("dummybackend");
   return prefixes;
@@ -98,6 +99,8 @@ static string getCurrentBackendPrefix() {
   return "rocm";
   #elif defined(USE_EIGEN_BACKEND)
   return "eigen";
+  #elif defined(USE_DISTRIBUTED_BACKEND)
+  return "dist";
   #elif defined(USE_ONNX_BACKEND)
   return "onnx";
   #else
