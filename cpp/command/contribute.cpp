@@ -1028,9 +1028,9 @@ int MainCmds::contribute(const vector<string>& args) {
           );
         }
         catch(const StringError& e) {
-          //Errors running the test itself (as opposed to failed checks) do not stop the client.
-          logger.write(string("Warning: backend reference test failed to run: ") + e.what());
-          return true;
+          //For example, nonfinite neural net outputs.
+          logger.write(string("Error running backend reference test: ") + e.what());
+          return false;
         }
       };
 
