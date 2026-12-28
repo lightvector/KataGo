@@ -1272,8 +1272,9 @@ elseif(USE_BACKEND STREQUAL "ROCM")
   # FP16 ops. The regex below matches each of them so user-specified subset lists still work.
   # It also matches several Vega-class and RDNA1 architectures outside that default list, namely
   # gfx900, gfx902, gfx909, gfx90c and gfx1013, which are packed-FP16 capable too, so that a user
-  # who names one of them explicitly still gets FP16 support.
-  if(_gfxlist MATCHES "(gfx)?(90[0269ac]|908|94[0-2]|950|101[0-3]|103[0-6]|110[0-3]|115[0-3]|120[01])")
+  # who names one of them explicitly still gets FP16 support. The generic targets of these families
+  # (gfx9-generic, gfx9-4-generic, gfx10-1-generic, gfx10-3-generic, gfx11-generic, gfx12-generic) match too.
+  if(_gfxlist MATCHES "(gfx)?(90[0269ac]|908|94[0-2]|950|101[0-3]|103[0-6]|110[0-3]|115[0-3]|120[01]|9-generic|9-4-generic|10-[13]-generic|11-generic|12-generic)")
     target_compile_definitions(katago PRIVATE HIP_SUPPORTS_FP16)
     message(STATUS "Detected FP16-capable GFX arch (${CMAKE_HIP_ARCHITECTURES}); defining HIP_SUPPORTS_FP16")
   endif()
@@ -1486,6 +1487,13 @@ elseif(USE_BACKEND STREQUAL "ROCM")
       list(APPEND KATAGO_CK_FMHA_SUPPORTED_ARCHS "${_arch}")
     endif()
   endforeach()
+  # gfx9-4-generic and gfx11-generic each cover archs from two CK codegen families (gfx9 and gfx950,
+  # gfx11 and gfx115), but a generic target only gets the kernels of one of them. On archs of the other
+  # family, CK's dispatcher would then launch a kernel that is missing and KataGo would exit with an
+  # error, so builds with these targets don't use CK's attention kernels.
+  if("${KATAGO_CK_FMHA_SUPPORTED_ARCHS}" MATCHES "gfx(9-4|11)-generic")
+    set(KATAGO_CK_FMHA_SUPPORTED_ARCHS "")
+  endif()
 
   # The vendored kernels only compile against an API-compatible version of the installed ck_tile
   # core headers (see external/composable_kernel_fmha/README.md), and ck_tile's API moves between
