@@ -6304,7 +6304,9 @@ ComputeHandle* NeuralNet::createComputeHandle(
   //On Pascal architecture, default to using FP16 operations
   //Actually, just use FP32 - there's a risk that on certain cards this might just be a lot worse.
   //A user manually fine-tuning for performance can just enable it themselves if they know how.
-  else if(prop.major < 7) {
+  //Do the same for the GTX 16 series, which is newer but has no tensor cores. FP16 is much slower on it, and
+  //convnets can output NaN in FP16. It shares its compute capability with RTX 20 GPUs, so check the name.
+  else if(prop.major < 7 || string(prop.name).find("GTX 16") != string::npos) {
     if(context->useFP16Mode == enabled_t::True)
       useFP16 = true;
     if(context->useNHWCMode == enabled_t::True)
