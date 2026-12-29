@@ -414,6 +414,24 @@ static void runAndUploadSingleGame(
 }
 
 
+static string getOutputErrorMessage(const NNEvaluator::OutputError& error, const string& modelName) {
+  string message;
+  if(error.kind == NNEvaluator::OutputError::Kind::Inconsistent)
+    message = "Error: the GPU gave different results for the same positions.";
+  else if(error.kind == NNEvaluator::OutputError::Kind::Nonfinite)
+    message = "Error: the GPU gave results that are NaN or infinite.";
+  else
+    message = "Error: the GPU gave results that are far outside of the normal range.";
+  if(error.kind != NNEvaluator::OutputError::Kind::Inconsistent && error.isRepeatable.has_value()) {
+    message += error.isRepeatable.value() ?
+      " Evaluating the same positions again gave the same results." :
+      " Evaluating the same positions again gave different results.";
+  }
+  message += " Is the GPU overclocked, overheated, or unstable, or is there a bug in a GPU driver or the KataGo code?";
+  message += " Stopping. The neural net was " + modelName + ".";
+  return message;
+}
+
 int MainCmds::contribute(const vector<string>& args) {
   Board::initHash();
   ScoreValue::initTables();
@@ -891,8 +909,12 @@ int MainCmds::contribute(const vector<string>& args) {
   double lastInvalidModelErrorTime = invalidModelErrorTimer.getSeconds();
   std::mutex invalidModelErrorMutex;
 
+  //Set if the output checks of a neural net find a problem. Printed again at the end, where the user is more likely to see it.
+  std::mutex outputErrorMessageMutex;
+  string outputErrorMessage;
+
   auto loadNeuralNetIntoManager =
-    [&runParams,&tdataDir,&sgfsDir,&logger,&userCfg,maxSimultaneousGames,maxSimultaneousRatingGamesPossible,&userCfgWarnedYet,
+    [&outputErrorMessageMutex,&outputErrorMessage,&connection,&runParams,&tdataDir,&sgfsDir,&logger,&userCfg,maxSimultaneousGames,maxSimultaneousRatingGamesPossible,&userCfgWarnedYet,
      &invalidModelErrorTimer,&invalidModelErrorEwms,&lastInvalidModelErrorTime,&invalidModelErrorMutex,&shouldPause](
       SelfplayManager* manager, const Client::ModelInfo modelInfo, const string& modelFile, bool isRatingManager,
       double backendRefLenienceFactor
@@ -996,6 +1018,7 @@ int MainCmds::contribute(const vector<string>& args) {
       const double pdaForTest = 0.0;
       const double nnPolicyTemperatureForTest = 1.0;
 
+      //A nonfinite output here ends the process instead of falling back to another precision. That is intended.
       auto runErrorTests = [&]() {
         bool success = true;
         fp32BatchSuccessBuf = true;
@@ -1082,6 +1105,31 @@ int MainCmds::contribute(const vector<string>& args) {
         return false;
       }
     }
+
+    //Problems that only happen now and then can get past the tests above, so keep checking. Unlike for large FP16 or
+    //INT8 errors, stop instead of falling back to another precision, since the cause may not be the precision.
+    const double outputRepeatProbability = 0.002;
+    const bool usedInt8 = nnEval->isAnyThreadUsingInt8();
+    nnEval->startOutputChecks(
+      outputRepeatProbability,
+      [&outputErrorMessageMutex,&outputErrorMessage,&connection,&runParams,&logger,&shouldPause,modelInfo,usedInt8](
+        const NNEvaluator::OutputError& error
+      ) {
+        //Stop before the outputs are used, so that no game that used them gets uploaded.
+        shouldStop.store(true);
+        shouldStopGracefully.store(true);
+        shouldPause->setPermanently(false);
+
+        const string message = getOutputErrorMessage(error,modelInfo.name);
+        {
+          std::lock_guard<std::mutex> lock(outputErrorMessageMutex);
+          outputErrorMessage = message;
+        }
+        logger.write(message);
+        //Report now instead of when exiting, in case the process does not get to exit normally.
+        connection->reportOutputError(runParams,modelInfo,usedInt8,error);
+      }
+    );
 
     if(!userCfgWarnedYet) {
       userCfgWarnedYet = true;
@@ -1583,6 +1631,9 @@ int MainCmds::contribute(const vector<string>& args) {
 
   if(sigReceived.load())
     logger.write("Exited cleanly after signal");
+  //The server threads of all neural nets are gone by now, so this needs no lock
+  if(outputErrorMessage != "")
+    logger.write(outputErrorMessage);
   logger.write("All cleaned up, quitting");
   return 0;
 }

@@ -4,6 +4,8 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstring>
+#include <limits>
 
 using namespace std;
 
@@ -170,6 +172,10 @@ NNEvaluator::NNEvaluator(
    currentDoRandomize(doRandomize),
    currentDefaultSymmetry(defaultSymmetry),
    maxRowsToSendPerBatch(maxBatchSz),
+   outputChecksEnabled(false),
+   outputErrorFound(false),
+   outputRepeatProbability(0.0),
+   onOutputError(),
    queryQueue(),
    handleStartupLatch()
 {
@@ -877,6 +883,148 @@ NNEvalBenchmarkResult NNEvaluator::benchmarkPureForward(
   return result;
 }
 
+void NNEvaluator::startOutputChecks(double repeatProbability, std::function<void(const OutputError&)> onError) {
+  testAssert(repeatProbability >= 0.0 && repeatProbability <= 1.0);
+  testAssert(!outputChecksEnabled.load(std::memory_order_acquire));
+  outputRepeatProbability = repeatProbability;
+  onOutputError = std::move(onError);
+  outputChecksEnabled.store(true, std::memory_order_release);
+}
+
+// Compares the raw outputs of a backend bit for bit.
+static bool areRawOutputsIdentical(const NNOutput& a, const NNOutput& b, int policySize, int area) {
+  auto same = [](const float* x, const float* y, int n) { return std::memcmp(x, y, n * sizeof(float)) == 0; };
+  testAssert((a.whiteOwnerMap == NULL) == (b.whiteOwnerMap == NULL));
+  return
+    same(a.policyProbs, b.policyProbs, policySize) &&
+    (a.whiteOwnerMap == NULL || same(a.whiteOwnerMap, b.whiteOwnerMap, area)) &&
+    same(&a.whiteWinProb, &b.whiteWinProb, 1) &&
+    same(&a.whiteLossProb, &b.whiteLossProb, 1) &&
+    same(&a.whiteNoResultProb, &b.whiteNoResultProb, 1) &&
+    same(&a.whiteScoreMean, &b.whiteScoreMean, 1) &&
+    same(&a.whiteScoreMeanSq, &b.whiteScoreMeanSq, 1) &&
+    same(&a.whiteLead, &b.whiteLead, 1) &&
+    same(&a.varTimeLeft, &b.varTimeLeft, 1) &&
+    same(&a.shorttermWinlossError, &b.shorttermWinlossError, 1) &&
+    same(&a.shorttermScoreError, &b.shorttermScoreError, 1);
+}
+
+std::optional<NNEvaluator::OutputError::Kind> NNEvaluator::findInvalidOutput(
+  const NNResultBuf& resultBuf, const NNOutput& output
+) const {
+  const int boardXSize = resultBuf.boardXSizeForServer;
+  const int boardYSize = resultBuf.boardYSizeForServer;
+
+  // Normal logits are below 100, and normal scores are at most a little above the board area plus the komi.
+  const double maxLogit = 1000.0;
+  const double maxPoints = 2.0 * (boardXSize * boardYSize + Rules::MAX_USER_KOMI);
+
+  const double scale = postProcessParams.outputScaleMultiplier;
+  bool allFinite = true;
+  bool allInRange = true;
+  auto check = [&](double value, double maxAbs) {
+    if(!isfinite(value))
+      allFinite = false;
+    else if(std::fabs(value) > maxAbs)
+      allInRange = false;
+  };
+  const double noMax = std::numeric_limits<double>::infinity();
+
+  // Outputs for points outside of the board have no meaning.
+  for(int y = 0; y < boardYSize; y++) {
+    for(int x = 0; x < boardXSize; x++) {
+      const int pos = NNPos::xyToPos(x, y, nnXLen);
+      check(output.policyProbs[pos] * scale, maxLogit);
+      if(output.whiteOwnerMap != NULL)
+        check(output.whiteOwnerMap[pos] * scale, maxLogit);
+    }
+  }
+  check(output.policyProbs[policySize - 1] * scale, maxLogit);
+
+  check(output.whiteNoResultProb, noMax);
+  check(output.whiteScoreMeanSq, noMax);
+  check(output.varTimeLeft, noMax);
+  check(output.shorttermWinlossError, noMax);
+  check(output.shorttermScoreError, noMax);
+  // This is also not finite if either of the two is not finite.
+  check(((double)output.whiteWinProb - output.whiteLossProb) * scale, maxLogit);
+  check(output.whiteScoreMean * scale * postProcessParams.scoreMeanMultiplier, maxPoints);
+  check(output.whiteLead * scale * postProcessParams.leadMultiplier, maxPoints);
+
+  if(!allFinite)
+    return OutputError::Kind::Nonfinite;
+  if(!allInRange)
+    return OutputError::Kind::OutOfRange;
+  return std::nullopt;
+}
+
+static void setAllOutputsToZero(NNOutput& output, int area) {
+  std::fill(output.policyProbs, output.policyProbs + NNPos::MAX_NN_POLICY_SIZE, 0.0f);
+  if(output.whiteOwnerMap != NULL)
+    std::fill(output.whiteOwnerMap, output.whiteOwnerMap + area, 0.0f);
+  output.whiteWinProb = 0.0f;
+  output.whiteLossProb = 0.0f;
+  output.whiteNoResultProb = 0.0f;
+  output.whiteScoreMean = 0.0f;
+  output.whiteScoreMeanSq = 0.0f;
+  output.whiteLead = 0.0f;
+  output.varTimeLeft = 0.0f;
+  output.shorttermWinlossError = 0.0f;
+  output.shorttermScoreError = 0.0f;
+}
+
+void NNEvaluator::maybeCheckOutputs(
+  ComputeHandle* gpuHandle, InputBuffers* inputBuffers, std::vector<NNResultBuf*>& resultBufs,
+  const std::vector<NNOutput*>& outputs, Rand& rand
+) {
+  if(!outputChecksEnabled.load(std::memory_order_acquire))
+    return;
+
+  std::optional<OutputError::Kind> kind;
+  std::vector<NNOutput*> invalidOutputs;
+  for(size_t row = 0; row < outputs.size(); row++) {
+    const std::optional<OutputError::Kind> rowKind = findInvalidOutput(*resultBufs[row], *outputs[row]);
+    if(rowKind.has_value()) {
+      invalidOutputs.push_back(outputs[row]);
+      if(!kind.has_value() || rowKind == OutputError::Kind::Nonfinite)
+        kind = rowKind;
+    }
+  }
+
+  // After the first error, only keep replacing invalid outputs.
+  if(!outputErrorFound.load(std::memory_order_acquire)) {
+    std::optional<bool> isRepeatable;
+    if((kind.has_value() || rand.nextBool(outputRepeatProbability)) && NeuralNet::isLastOutputRepeatable(gpuHandle)) {
+      std::vector<std::unique_ptr<NNOutput>> ownedRepeats;
+      std::vector<NNOutput*> repeats;
+      for(const NNOutput* output : outputs) {
+        ownedRepeats.push_back(std::make_unique<NNOutput>());
+        NNOutput* repeat = ownedRepeats.back().get();
+        repeat->nnXLen = nnXLen;
+        repeat->nnYLen = nnYLen;
+        if(output->whiteOwnerMap != NULL)
+          repeat->whiteOwnerMap = new float[nnXLen*nnYLen];
+        repeats.push_back(repeat);
+      }
+      NeuralNet::getOutput(gpuHandle, inputBuffers, (int)repeats.size(), resultBufs.data(), repeats);
+
+      isRepeatable = true;
+      for(size_t row = 0; row < repeats.size(); row++) {
+        if(!areRawOutputsIdentical(*outputs[row], *repeats[row], policySize, nnXLen * nnYLen))
+          isRepeatable = false;
+      }
+      if(!kind.has_value() && !isRepeatable.value())
+        kind = OutputError::Kind::Inconsistent;
+    }
+    // Several server threads can get here at the same time.
+    if(kind.has_value() && !outputErrorFound.exchange(true, std::memory_order_acq_rel))
+      onOutputError(OutputError{kind.value(), isRepeatable});
+  }
+
+  for(NNOutput* output : invalidOutputs)
+    setAllOutputsToZero(*output, nnXLen * nnYLen);
+}
+
 void NNEvaluator::serve(
   Rand& rand,
   int gpuIdxForThisThread,
@@ -1040,6 +1188,9 @@ void NNEvaluator::serve(
       m_numBatchesProcessed.fetch_add(1, std::memory_order_relaxed);
       numRowsHandledThisThread += numRows;
       numBatchesHandledThisThread += 1;
+
+      // Before handing out the results, since the threads waiting for them own the inputs.
+      maybeCheckOutputs(gpuHandle, buf.inputBuffers, resultBufs, outputBuf, rand);
 
       for(int row = 0; row < numRows; row++) {
         testAssert(resultBufs[row] != NULL);

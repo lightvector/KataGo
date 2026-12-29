@@ -1395,6 +1395,12 @@ static int findNameIndex(const vector<string>& names, std::initializer_list<cons
   return -1;
 }
 
+bool NeuralNet::isLastOutputRepeatable(const ComputeHandle* handle) {
+  (void)handle;
+  // Not known to hold for every execution provider.
+  return false;
+}
+
 void NeuralNet::getOutput(
   ComputeHandle* gpuHandle,
   InputBuffers* inputBuffers,

@@ -1,7 +1,9 @@
 #ifndef NEURALNET_NNEVAL_H_
 #define NEURALNET_NNEVAL_H_
 
+#include <functional>
 #include <memory>
+#include <optional>
 
 #include "../core/global.h"
 #include "../core/commontypes.h"
@@ -270,6 +272,29 @@ class NNEvaluator {
   void setDoRandomize(bool b);
   void setDefaultSymmetry(int s);
 
+  struct OutputError {
+    enum class Kind {
+      // Evaluating the same batch twice gave different outputs.
+      Inconsistent,
+      // Some outputs are NaN or infinite.
+      Nonfinite,
+      // Some outputs are far beyond anything that a neural net gives on boards of up to 19x19.
+      OutOfRange,
+    };
+    Kind kind;
+    // Whether evaluating the same batch again gave exactly the same outputs, which can help to find the cause.
+    // Not set if the backend cannot tell, see NeuralNet::isLastOutputRepeatable.
+    std::optional<bool> isRepeatable;
+  };
+
+  // From now on, check the raw outputs of every batch for values that are not finite or out of range, and evaluate each
+  // batch a second time with the given probability to compare the outputs. onError is called for the first error, at
+  // most once per NNEvaluator. It is called from a server thread, before any thread receives the outputs of that batch.
+  // Outputs that are not finite or out of range get replaced by zeros, so that searches can continue until they stop.
+  // This is threadsafe, but should be called at most once. The ranges are not meant for boards larger than 19x19, where
+  // neural nets that were not trained on such boards can give huge values.
+  void startOutputChecks(double repeatProbability, std::function<void(const OutputError&)> onError);
+
   // Benchmark raw NN forward throughput, bypassing the query queue and search.
   // Spins up one thread per configured NN server thread, each with its own compute handle,
   // fills a full batch once (cycling through boardSizes across the rows of the batch), then
@@ -355,6 +380,12 @@ class NNEvaluator {
   // See setMaxRowsToSendPerBatch
   std::atomic<int> maxRowsToSendPerBatch;
 
+  // See startOutputChecks. The probability and the callback are set before the checks are turned on.
+  std::atomic<bool> outputChecksEnabled;
+  std::atomic<bool> outputErrorFound;
+  double outputRepeatProbability;
+  std::function<void(const OutputError&)> onOutputError;
+
   // Queued up requests
   ThreadSafeQueue<NNResultBuf*> queryQueue;
 
@@ -377,6 +408,14 @@ class NNEvaluator {
   // run, such as building cuDNN SDPA execution plans, before real searches.
   // gpuHandle may be NULL (neural-net-less), in which case this is a no-op.
   void maybeWarmupComputeHandle(ComputeHandle* gpuHandle, int serverThreadIdx);
+
+  // Called by each server thread with the outputs of the batch it just evaluated. See startOutputChecks.
+  void maybeCheckOutputs(
+    ComputeHandle* gpuHandle, InputBuffers* inputBuffers, std::vector<NNResultBuf*>& resultBufs,
+    const std::vector<NNOutput*>& outputs, Rand& rand
+  );
+  // Returns nothing if the raw outputs for one position are finite and in range.
+  std::optional<OutputError::Kind> findInvalidOutput(const NNResultBuf& resultBuf, const NNOutput& output) const;
 
  public:
   // Helper, for internal use only

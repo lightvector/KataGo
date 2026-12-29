@@ -829,7 +829,8 @@ struct CudaHandles {
   std::map<std::array<int,6>, FusedGemmChoice> fusedGemmChoices;
   // Set by rocmTokenGemmFusedOrHipblas whenever a call is still timing candidates or deciding
   // between them, which records and queries events and so must not be captured in a graph.
-  // Cleared by runForwardMaybeGraph before each uncaptured forward pass.
+  // Cleared by runForwardMaybeGraph before each forward pass, so it describes only the most recent
+  // pass on this handle, whatever its batch size.
   bool fusedGemmTuningActive;
   // Set while warming up (see NNEvaluator::maybeWarmupComputeHandle). Warmup passes are never
   // captured as graphs.
@@ -7123,6 +7124,10 @@ template<class F>
 static void runForwardMaybeGraph(ComputeHandle* gpuHandle, int batchSize, cudaStream_t stream, F&& runDeviceForward) {
   CudaHandles* cudaHandles = gpuHandle->cudaHandles.get();
   ForwardGraphCache& gc = gpuHandle->graphCache;
+#ifdef KATAGO_GPU_HIP
+  // Also for passes that do not capture or launch a captured graph, see NeuralNet::isLastOutputRepeatable.
+  cudaHandles->fusedGemmTuningActive = false;
+#endif
   if(!gc.enabled || batchSize > ForwardGraphCache::MAX_CAPTURED_BATCH_SIZE) {
     runDeviceForward();
     return;
@@ -7207,9 +7212,7 @@ static void runForwardMaybeGraph(ComputeHandle* gpuHandle, int batchSize, cudaSt
     return;
   }
   bool threw = false;
-#ifdef KATAGO_GPU_HIP
-  cudaHandles->fusedGemmTuningActive = false;
-#endif
+  // On ROCm, fusedGemmTuningActive is always already false here, cleared at the start of this function.
   try {
     runDeviceForward();
   }
@@ -7260,6 +7263,15 @@ static void runForwardMaybeGraph(ComputeHandle* gpuHandle, int batchSize, cudaSt
     return;
   }
   gc.execs[batchSize] = exec;
+}
+
+bool NeuralNet::isLastOutputRepeatable(const ComputeHandle* handle) {
+#ifdef KATAGO_GPU_HIP
+  return !handle->cudaHandles->fusedGemmTuningActive;
+#else
+  (void)handle;
+  return true;
+#endif
 }
 
 void NeuralNet::getOutput(

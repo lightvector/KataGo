@@ -133,6 +133,11 @@ void NeuralNet::freeInputBuffers(InputBuffers* buffers) {
     throw StringError("Dummy neural net backend: NeuralNet::freeInputBuffers unimplemented");
 }
 
+bool NeuralNet::isLastOutputRepeatable(const ComputeHandle* handle) {
+  (void)handle;
+  return false;
+}
+
 void NeuralNet::getOutput(
   ComputeHandle* gpuHandle,
   InputBuffers* inputBuffers,

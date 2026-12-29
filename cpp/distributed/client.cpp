@@ -1352,6 +1352,7 @@ bool Connection::uploadTrainingGameAndData(
     extraMetadata["playout_doubling_advantage"] = gameData->playoutDoublingAdvantage;
     extraMetadata["playout_doubling_advantage_pla"] = PlayerIO::playerToString(gameData->playoutDoublingAdvantagePla);
     extraMetadata["draw_equivalent_wins_for_white"] = gameData->drawEquivalentWinsForWhite;
+    extraMetadata["client_instance_id"] = clientInstanceId;
     if(posSample != NULL && posSample->metadata.size() > 0)
       extraMetadata["pos_metadata"] = posSample->metadata;
     string gametype = getGameTypeStr(gameData);
@@ -1432,6 +1433,7 @@ bool Connection::uploadRatingGame(
     double komi = gameData->startHist.rules.komi;
     string rules = gameData->startHist.rules.toJsonStringNoKomiMaybeOmitStuff();
     json extraMetadata = json({});
+    extraMetadata["client_instance_id"] = clientInstanceId;
     string gametype = getGameTypeStr(gameData);
     string winner = gameData->endHist.winner == P_WHITE ? "W" : gameData->endHist.winner == P_BLACK ? "B" : gameData->endHist.isNoResult ? "-" : "0";
     double score = gameData->endHist.finalWhiteMinusBlackScore;
@@ -1484,6 +1486,48 @@ bool Connection::uploadRatingGame(
     }
   };
   return retryLoop("uploadRatingGame",(retryOnFailure ? DEFAULT_MAX_TRIES : 1),shouldStop,f);
+}
+
+void Connection::reportOutputError(
+  const RunParameters& runParams, const ModelInfo& modelInfo, bool usedInt8, const NNEvaluator::OutputError& error
+) {
+  const string kind =
+    error.kind == NNEvaluator::OutputError::Kind::Inconsistent ? "inconsistent_outputs" :
+    error.kind == NNEvaluator::OutputError::Kind::Nonfinite ? "nonfinite_outputs" :
+    "out_of_range_outputs";
+  const string isRepeatable = !error.isRepeatable.has_value() ? "unknown" : error.isRepeatable.value() ? "true" : "false";
+  auto f = [&](int& loopFailMode) {
+    //The version, backend and INT8 values are the same as those in the training data, see TrainingWriteBuffers.
+    httplib::MultipartFormDataItems items = {
+      { "kind", kind, "", "" },
+      { "is_repeatable", isRepeatable, "", "" },
+      { "client_instance_id", clientInstanceId, "", "" },
+      { "run", runParams.infoUrl, "", "" },
+      { "network", modelInfo.infoUrl, "", "" },
+      { "katago_version", Global::intToString(Version::getKataGoVersionNumberForTrainingData()), "", "" },
+      { "backend", Global::intToString(Version::getBackendCodeForTrainingData()), "", "" },
+      { "used_int8", (usedInt8 ? "1" : "0"), "", "" },
+    };
+    httplib::Result response = postMulti("/api/backend_errors/",items);
+    if(response == nullptr)
+      throw StringError("No response from server");
+    if(response->status != 200 && response->status != 201 && response->status != 202) {
+      //Trying again does not help if the server rejects the report
+      if(response->status >= 400 && response->status < 500)
+        loopFailMode = LOOP_FATAL_FAIL;
+      ostringstream outs;
+      debugPrintResponse(outs,response);
+      throw StringError("Server gave response that was not status code 200 OK or 201 Created or 202 Accepted\n" + outs.str());
+    }
+  };
+  try {
+    const int maxTries = 3;
+    retryLoop("reportOutputError",maxTries,[]() { return false; },f);
+    logger->write("Reported this error to the server");
+  }
+  catch(const StringError& e) {
+    logger->write(string("Could not report this error to the server: ") + e.what());
+  }
 }
 
 #endif //BUILD_DISTRIBUTED

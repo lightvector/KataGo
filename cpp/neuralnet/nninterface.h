@@ -206,6 +206,10 @@ namespace NeuralNet {
     std::vector<NNOutput*>& outputs
   );
 
+  // Whether another getOutput call with the same inputs as the last one should give exactly the same outputs.
+  // The ROCm backend returns false while it is still trying out kernels, since different kernels may round differently.
+  bool isLastOutputRepeatable(const ComputeHandle* computeHandle);
+
 
   // FOR TESTING -----------------------------------------------------------------------
   // For all of the below, the input buffers must have exactly the size expected of the input for the operation.

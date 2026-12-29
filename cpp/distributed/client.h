@@ -10,6 +10,7 @@
 #include "../core/throttle.h"
 #include "../dataio/sgf.h"
 #include "../dataio/trainingwrite.h"
+#include "../neuralnet/nneval.h"
 
 #include "../external/nlohmann_json/json.hpp"
 
@@ -150,6 +151,13 @@ namespace Client {
     bool uploadRatingGame(
       const Task& task, const FinishedGameData* gameData, const std::string& sgfFilePath,
       bool retryOnFailure, std::function<bool()> shouldStop
+    );
+
+    //Tell the server about a problem with the outputs of a neural net. Games from this run of the client have the same
+    //client_instance_id in their extra_metadata, so that the server can find them.
+    //Tries for a short while. If that fails, logs the error and returns normally.
+    void reportOutputError(
+      const RunParameters& runParams, const ModelInfo& modelInfo, bool usedInt8, const NNEvaluator::OutputError& error
     );
 
   private:

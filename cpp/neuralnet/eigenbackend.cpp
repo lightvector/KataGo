@@ -2272,6 +2272,11 @@ NeuralNet::WarmupConfig NeuralNet::getWarmupConfig(const ComputeHandle* handle) 
   return WarmupConfig();
 }
 
+bool NeuralNet::isLastOutputRepeatable(const ComputeHandle* handle) {
+  (void)handle;
+  return true;
+}
+
 void NeuralNet::getOutput(
   ComputeHandle* computeHandle,
   InputBuffers* inputBuffers,
