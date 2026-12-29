@@ -153,19 +153,23 @@ HostPair packPair(const TransformerAttentionDesc& attn, const TransformerFFNDesc
   transposeWeights(ffn.linearGate,pair.wUg,F,C);
   pair.wDown.resize(C * F);
   transposeWeights(ffn.linear2,pair.wDown,0,F);
-
-  if(usesHadamard((int)C)) {
-    rotateInputs(pair.wQkv,pair.norm1.gamma);
-    rotateInputs(pair.wUg,pair.norm2.gamma);
-    // Rotate the input of linear2 as well. The gate, which SwiGLU multiplies by, applies the diagonal, and ffnUpKernel
-    // applies the Hadamard transform.
-    rotateRows(pair.wDown,(int)F);
-    const std::vector<float> diagonal = rotationDiagonal((int)F);
-    for(size_t f = 0; f < F; f++)
-      for(size_t c = 0; c < C; c++)
-        pair.wUg[(F + f) * C + c] *= diagonal[f];
-  }
   return pair;
+}
+
+void rotatePair(HostPair& pair) {
+  const size_t C = pair.norm1.gamma.size();
+  const size_t F = pair.wDown.size() / C;
+  if(!usesHadamard((int)C))
+    return;
+  rotateInputs(pair.wQkv,pair.norm1.gamma);
+  rotateInputs(pair.wUg,pair.norm2.gamma);
+  // Rotate the input of linear2 as well. The gate, which SwiGLU multiplies by, applies the diagonal, and ffnUpKernel
+  // applies the Hadamard transform.
+  rotateRows(pair.wDown,(int)F);
+  const std::vector<float> diagonal = rotationDiagonal((int)F);
+  for(size_t f = 0; f < F; f++)
+    for(size_t c = 0; c < C; c++)
+      pair.wUg[(F + f) * C + c] *= diagonal[f];
 }
 
 std::vector<float> balanceValues(HostPair& pair, int channelsInt) {
@@ -240,6 +244,7 @@ std::shared_ptr<Stack> makeStack(
       data.push_back(calibration->layers.at(pair.first));
     else {
       data.push_back(packPair(*pair.first,*pair.second,paddedFfn));
+      rotatePair(data.back());
       balanceValues(data.back(),channels);
     }
     data.back().ropeCosSin = packRope(*pair.first,nnXLen,nnYLen);

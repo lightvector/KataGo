@@ -5,6 +5,7 @@
 #include <cmath>
 #include <exception>
 #include <mutex>
+#include <numeric>
 #include <optional>
 #include <thread>
 
@@ -105,9 +106,20 @@ void roundRows(std::vector<float>& w, int n, const std::vector<float>& H) {
   // Without any nonzero input there is no error to compensate for, and the upload rounds the row by itself.
   if(std::all_of(H.begin(),H.end(),[](float h) { return h == 0.0f; }))
     return;
-  const std::vector<float> U = inverseFactor(H,n);
+  // Round the weights with the largest inputs first. The errors of the weights that are rounded last are compensated
+  // least, so those should have the smallest inputs.
+  std::vector<int> order(n);
+  std::iota(order.begin(),order.end(),0);
+  std::stable_sort(order.begin(),order.end(),[&](int a, int b) { return H[(size_t)a*n+a] > H[(size_t)b*n+b]; });
+  std::vector<float> orderedH(H.size());
+  for(int i = 0; i < n; i++)
+    for(int j = 0; j < n; j++)
+      orderedH[(size_t)i*n+j] = H[(size_t)order[i]*n+order[j]];
+  const std::vector<float> U = inverseFactor(orderedH,n);
+  std::vector<float> row(n);
   for(size_t start = 0; start < w.size(); start += n) {
-    float* row = &w[start];
+    for(int i = 0; i < n; i++)
+      row[i] = w[start+order[i]];
     int largest = 0;
     for(int i = 1; i < n; i++)
       if(std::fabs(row[i]) > std::fabs(row[largest]))
@@ -128,6 +140,8 @@ void roundRows(std::vector<float>& w, int n, const std::vector<float>& H) {
       for(int j = i+1; j < n; j++)
         row[j] -= error * u[j];
     }
+    for(int i = 0; i < n; i++)
+      w[start+order[i]] = row[i];
   }
 }
 
@@ -141,14 +155,57 @@ void rotateMoments(std::vector<float>& H, int n) {
   }
 }
 
+// Scales the input channels of w [rows][channels] and divides its columns by the same factors, which leaves the product
+// unchanged. gamma has the factors that the RMS norm applies to the inputs, so this costs nothing at run time. The
+// factors minimize the product of the total second moment of the inputs and the squared norm of w. After the rotation
+// has spread the inputs over the channels, the error from rounding the inputs is roughly proportional to that product.
+// H has the second moments of the inputs and is scaled to match.
+void balanceInputs(std::vector<float>& w, std::vector<float>& gamma, std::vector<float>& H) {
+  const double maxFactor = 8.0;
+  const size_t n = gamma.size();
+  std::vector<double> logs(n,0.0);
+  double logSum = 0.0;
+  int count = 0;
+  for(size_t i = 0; i < n; i++) {
+    double weightSum = 0.0;
+    for(size_t start = 0; start < w.size(); start += n)
+      weightSum += (double)w[start+i] * w[start+i];
+    const double moment = H[i*n+i];
+    if(weightSum > 0.0 && moment > 0.0) {
+      logs[i] = 0.25 * (std::log(weightSum) - std::log(moment));
+      logSum += logs[i];
+      count++;
+    }
+  }
+  std::vector<float> factors(n,1.0f);
+  for(size_t i = 0; i < n; i++) {
+    // Channels without any input or weight keep their scale.
+    if(logs[i] != 0.0)
+      factors[i] = (float)std::min(maxFactor,std::max(1.0 / maxFactor,std::exp(logs[i] - logSum / count)));
+  }
+  for(size_t start = 0; start < w.size(); start += n)
+    for(size_t i = 0; i < n; i++)
+      w[start+i] /= factors[i];
+  for(size_t i = 0; i < n; i++)
+    for(size_t j = 0; j < n; j++)
+      H[i*n+j] *= factors[i] * factors[j];
+  for(size_t i = 0; i < n; i++)
+    gamma[i] *= factors[i];
+}
+
 HostPair solvePair(const Pair& pair, const ProjectionMoments& moments) {
   const int C = pair.ffn->numChannels;
   const int F = pair.paddedFfn;
   HostPair layer = packPair(*pair.attn,*pair.ffn,F);
-  const std::vector<float> balance = balanceValues(layer,C);
-
   std::vector<float> attnIn = moments.in.at(pair.attn->name);
   std::vector<float> ffnIn = moments.in.at(pair.ffn->name);
+  if(usesHadamard(C)) {
+    balanceInputs(layer.wQkv,layer.norm1.gamma,attnIn);
+    balanceInputs(layer.wUg,layer.norm2.gamma,ffnIn);
+  }
+  rotatePair(layer);
+  const std::vector<float> balance = balanceValues(layer,C);
+
   if(usesHadamard(C)) {
     rotateMoments(attnIn,C);
     rotateMoments(ffnIn,C);

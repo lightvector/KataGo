@@ -28,6 +28,8 @@ bool matchesPair(const TransformerAttentionDesc& attn, const TransformerFFNDesc&
 // The weights of the pair as the kernels expect them, with zeros for the padding of the FFN. Leaves ropeCosSin empty,
 // since it depends on the size of the input.
 HostPair packPair(const TransformerAttentionDesc& attn, const TransformerFFNDesc& ffn, int paddedFfn);
+// Applies the rotations that the kernels expect to the weights from packPair, see rotateRows.
+void rotatePair(HostPair& pair);
 // Applies a fixed orthogonal rotation of the columns to each row of w. In stacks where usesHadamard is true, the
 // inputs of the Q, K and V projections and of all FFN projections are rotated in the same way, which spreads outliers
 // over several channels.
