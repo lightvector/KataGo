@@ -193,13 +193,14 @@ void balanceInputs(std::vector<float>& w, std::vector<float>& gamma, std::vector
     gamma[i] *= factors[i];
 }
 
-HostPair solvePair(const Pair& pair, const ProjectionMoments& moments) {
+HostPair solvePair(const Pair& pair, const ProjectionMoments& moments, bool isFirst) {
   const int C = pair.ffn->numChannels;
   const int F = pair.paddedFfn;
   HostPair layer = packPair(*pair.attn,*pair.ffn,F);
   std::vector<float> attnIn = moments.in.at(pair.attn->name);
   std::vector<float> ffnIn = moments.in.at(pair.ffn->name);
-  if(usesHadamard(C)) {
+  // In the first pair of the net, balancing does not lower the policy error and can raise the winrate error.
+  if(usesHadamard(C) && !isFirst) {
     balanceInputs(layer.wQkv,layer.norm1.gamma,attnIn);
     balanceInputs(layer.wUg,layer.norm2.gamma,ffnIn);
   }
@@ -254,7 +255,7 @@ std::shared_ptr<Calibration> solveRounding(const ModelDesc& desc, const Projecti
     try {
       for(size_t i; (i = next++) < pairs.size(); )
         if(pairs[i].paddedFfn)
-          layers[i] = solvePair(pairs[i],moments);
+          layers[i] = solvePair(pairs[i],moments,i == 0);
     }
     catch(...) {
       std::lock_guard<std::mutex> lock(errorMutex);
