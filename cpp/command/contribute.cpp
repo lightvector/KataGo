@@ -1108,10 +1108,14 @@ int MainCmds::contribute(const vector<string>& args) {
 
     //Problems that only happen now and then can get past the tests above, so keep checking. Unlike for large FP16 or
     //INT8 errors, stop instead of falling back to another precision, since the cause may not be the precision.
-    const double outputRepeatProbability = 0.002;
+    //For selfplay, evaluate more batches twice at first, to notice an unstable GPU sooner.
+    auto getOutputRepeatProbability = [isRatingManager](int64_t numBatchesChecked) {
+      const double extraProbability = isRatingManager ? 0.0 : 0.008 * exp(-(double)numBatchesChecked / 1000000.0);
+      return 0.002 + extraProbability;
+    };
     const bool usedInt8 = nnEval->isAnyThreadUsingInt8();
     nnEval->startOutputChecks(
-      outputRepeatProbability,
+      getOutputRepeatProbability,
       [&outputErrorMessageMutex,&outputErrorMessage,&connection,&runParams,&logger,&shouldPause,modelInfo,usedInt8](
         const NNEvaluator::OutputError& error
       ) {

@@ -174,7 +174,8 @@ NNEvaluator::NNEvaluator(
    maxRowsToSendPerBatch(maxBatchSz),
    outputChecksEnabled(false),
    outputErrorFound(false),
-   outputRepeatProbability(0.0),
+   numOutputBatchesChecked(0),
+   getOutputRepeatProbability(),
    onOutputError(),
    queryQueue(),
    handleStartupLatch()
@@ -883,10 +884,12 @@ NNEvalBenchmarkResult NNEvaluator::benchmarkPureForward(
   return result;
 }
 
-void NNEvaluator::startOutputChecks(double repeatProbability, std::function<void(const OutputError&)> onError) {
-  testAssert(repeatProbability >= 0.0 && repeatProbability <= 1.0);
+void NNEvaluator::startOutputChecks(
+  std::function<double(int64_t numBatchesChecked)> getRepeatProbability,
+  std::function<void(const OutputError&)> onError
+) {
   testAssert(!outputChecksEnabled.load(std::memory_order_acquire));
-  outputRepeatProbability = repeatProbability;
+  getOutputRepeatProbability = std::move(getRepeatProbability);
   onOutputError = std::move(onError);
   outputChecksEnabled.store(true, std::memory_order_release);
 }
@@ -994,7 +997,8 @@ void NNEvaluator::maybeCheckOutputs(
   // After the first error, only keep replacing invalid outputs.
   if(!outputErrorFound.load(std::memory_order_acquire)) {
     std::optional<bool> isRepeatable;
-    if((kind.has_value() || rand.nextBool(outputRepeatProbability)) && NeuralNet::isLastOutputRepeatable(gpuHandle)) {
+    const double repeatProbability = getOutputRepeatProbability(numOutputBatchesChecked.fetch_add(1, std::memory_order_relaxed));
+    if((kind.has_value() || rand.nextBool(repeatProbability)) && NeuralNet::isLastOutputRepeatable(gpuHandle)) {
       std::vector<std::unique_ptr<NNOutput>> ownedRepeats;
       std::vector<NNOutput*> repeats;
       for(const NNOutput* output : outputs) {

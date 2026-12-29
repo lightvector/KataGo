@@ -288,12 +288,16 @@ class NNEvaluator {
   };
 
   // From now on, check the raw outputs of every batch for values that are not finite or out of range, and evaluate each
-  // batch a second time with the given probability to compare the outputs. onError is called for the first error, at
-  // most once per NNEvaluator. It is called from a server thread, before any thread receives the outputs of that batch.
+  // batch a second time with some probability to compare the outputs. getRepeatProbability returns that probability given
+  // the number of batches checked so far, and must be threadsafe. onError is called for the first error, at most once per
+  // NNEvaluator. It is called from a server thread, before any thread receives the outputs of that batch.
   // Outputs that are not finite or out of range get replaced by zeros, so that searches can continue until they stop.
   // This is threadsafe, but should be called at most once. The ranges are not meant for boards larger than 19x19, where
   // neural nets that were not trained on such boards can give huge values.
-  void startOutputChecks(double repeatProbability, std::function<void(const OutputError&)> onError);
+  void startOutputChecks(
+    std::function<double(int64_t numBatchesChecked)> getRepeatProbability,
+    std::function<void(const OutputError&)> onError
+  );
 
   // Benchmark raw NN forward throughput, bypassing the query queue and search.
   // Spins up one thread per configured NN server thread, each with its own compute handle,
@@ -380,10 +384,11 @@ class NNEvaluator {
   // See setMaxRowsToSendPerBatch
   std::atomic<int> maxRowsToSendPerBatch;
 
-  // See startOutputChecks. The probability and the callback are set before the checks are turned on.
+  // See startOutputChecks. The two functions are set before the checks are turned on.
   std::atomic<bool> outputChecksEnabled;
   std::atomic<bool> outputErrorFound;
-  double outputRepeatProbability;
+  std::atomic<int64_t> numOutputBatchesChecked;
+  std::function<double(int64_t)> getOutputRepeatProbability;
   std::function<void(const OutputError&)> onOutputError;
 
   // Queued up requests
