@@ -727,9 +727,10 @@ if(USE_BACKEND STREQUAL "CUDA")
     neuralnet/cudautils.cpp
     neuralnet/cudahelpers.cu
   )
-  # Optional vendored CUTLASS enables the fused transformer FFN kernel. The fused kernel is
-  # built on the DualGemm extension shipped in CUTLASS's example 45, so both the include tree
-  # and that example directory must be present. CUTLASS 4.x requires CUDA Toolkit 11.4+ and
+  # Optional vendored CUTLASS enables the fused transformer FFN kernel and the optional INT8
+  # transformer projections (cudaUseInt8). The fused kernel is built on the DualGemm extension
+  # shipped in CUTLASS's example 45, so both the include tree and that example directory must be
+  # present. CUTLASS 4.x requires CUDA Toolkit 11.4+ and
   # does not build under MSVC, so those builds skip the kernel rather than break.
   if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/external/cutlass/include/cutlass/cutlass.h
      AND EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/external/cutlass/examples/45_dual_gemm/device/dual_gemm.h
@@ -738,11 +739,11 @@ if(USE_BACKEND STREQUAL "CUDA")
      AND NOT NO_CUTLASS_FUSED_FFN)
     message(STATUS "Found vendored CUTLASS at external/cutlass, enabling the fused FFN kernel.")
     set(KATAGO_USE_CUTLASS_FUSED_FFN 1)
-    set(NEURALNET_BACKEND_SOURCES ${NEURALNET_BACKEND_SOURCES} neuralnet/cudafusedffn.cu)
+    set(NEURALNET_BACKEND_SOURCES ${NEURALNET_BACKEND_SOURCES} neuralnet/cudafusedffn.cu neuralnet/cudaint8.cu)
     # CUTLASS requires C++17. CUDA_STANDARD is a target property that is silently ignored when
     # set per-source, and nvcc before CUDA 12 defaults to C++14, so pass -std explicitly (no
     # conflict: CMAKE_CUDA_STANDARD is unset, so CMake adds no -std flag of its own).
-    set_source_files_properties(neuralnet/cudafusedffn.cu PROPERTIES
+    set_source_files_properties(neuralnet/cudafusedffn.cu neuralnet/cudaint8.cu PROPERTIES
       COMPILE_OPTIONS "-std=c++17;--expt-relaxed-constexpr")
   else()
     message(STATUS "Vendored CUTLASS not found, not usable with this toolchain, or disabled via NO_CUTLASS_FUSED_FFN; building without the fused FFN kernel.")

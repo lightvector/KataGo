@@ -20,6 +20,13 @@
 #                    (-DNO_CUTLASS_FUSED_FFN=1, or a toolchain that cannot build it),
 #                    or a pre-sm_80 GPU where the kernel never engages in Auto mode:
 #                    the fused FFN markers become forbidden instead of expected
+#                    The INT8 path (cudaUseInt8) has the same requirements, so this also
+#                    switches its cases to the expected-failure case.
+#   INT8_TOLERANCE   fp16 tolerance factor for the cudaUseInt8 cases on trained nets, which add
+#                    INT8 quantization error to the FP16 error (default 6, which left at least
+#                    1.5x headroom on every such case on an L4 and an A100)
+#   INT8_SMALLNET_TOLERANCE  the same for the cudaUseInt8 cases on the small rsnh test net, whose
+#                    INT8 error is about 12x its FP16 error at 19x19 (default 12)
 #   EXPECT_SDPA      set to 0 for a build without the cudnn graph SDPA path
 #                    (-DNO_CUDNN_SDPA=1, or cuDNN older than 8.9.3):
 #                    the SDPA markers become forbidden instead of expected
@@ -35,6 +42,8 @@ KATAGO_BIN="${KATAGO_BIN:-./katago}"
 ONLY_PATTERN="${1:-}"
 EXPECT_FUSED_FFN="${EXPECT_FUSED_FFN:-1}"
 EXPECT_SDPA="${EXPECT_SDPA:-1}"
+INT8_TOLERANCE="${INT8_TOLERANCE:-6}"
+INT8_SMALLNET_TOLERANCE="${INT8_SMALLNET_TOLERANCE:-12}"
 
 REFERENCEDIR="tests/results/gpu_error_reference_files"
 RESULTSDIR="${CUDA_OPT_RESULTS_DIR:-tests/results/cuda_opt_tests}"
@@ -47,11 +56,19 @@ TMODEL=models/b10c384h6nbttflrs.bin.gz                     # transformer, 6 head
 TGQA=tests/models/b7c96h6kv3qk32v16tflrs-fson-bnh.bin.gz   # GQA transformer, qk head dim 32, v head dim 16
 TRSNH=tests/models/b4c256h4nbttflrs-fson-silu-rsnh.bin.gz  # small transformer, spatial rmsnorm trunk tip
 CMODEL=models/kata1-b18c384nbt-s9996604416-d4316597426.bin.gz  # nbt convnet
+# Transformer with inner width 384 and FFN width 1152, the shapes of the specialized INT8 kernels.
+# Its only reference file is for 19x19 with requireMaxBoardSize=False, which serves both the
+# masked and (as for the other models) the mask-free path.
+T768=models/b11c768h12nbt3tflrs-fson-silu.bin.gz
+# Transformer with other widths that are multiples of 128, for the generic INT8 kernels on a trained net.
+T512=models/b15c512h8nbttflrs-fson-silu.bin.gz
 
 TMODELBASE=$(basename "$TMODEL")
 TGQABASE=$(basename "$TGQA")
 TRSNHBASE=$(basename "$TRSNH")
 CMODELBASE=$(basename "$CMODEL")
+T768BASE=$(basename "$T768")
+T512BASE=$(basename "$T512")
 
 # One-time path-selection log lines emitted by the CUDA backend. Multiple markers in a single
 # expectation string are separated by '@'; within one marker, '|' separates alternatives of
@@ -86,6 +103,10 @@ GRAPHS_USED="using CUDA graphs for forward passes"
 GRAPHS_FAILED="CUDA graph capture failed"
 GRAPHS_OFF_CC86="not using CUDA graphs, off by default"
 GPU_IS_CC86="compute capability major 8 minor 6"
+# cudaUseInt8. run_case forbids the two INT8 path lines in every case without cudaUseInt8=true.
+INT8_QKV="using INT8 for attention QKV projections"
+INT8_FFN="using INT8 for transformer FFN projections"
+INT8_REJECTED="INT8 does not support this"
 
 NUM_PASS=0
 NUM_FAIL=0
@@ -131,10 +152,11 @@ filter_out() {
   echo "$out"
 }
 
-# run_case <name> <model> <boardsize> <quick|full> <reference-file-name> <overrides> <expects> <forbids>
+# run_case <name> <model> <boardsize> <quick|full> <reference-file-name> <overrides> <expects> <forbids> [<fp16 tolerance factor>]
 # expects/forbids: '@'-separated lists of literal substrings that must / must not appear in the output.
 run_case() {
   local name="$1" model="$2" boardsize="$3" quick="$4" reffile="$5" overrides="$6" expects="$7" forbids="$8"
+  local fp16tolerance="${9:-1}"
   matches_filter "$name" || return 0
   # Builds without CUTLASS or without cudnn SDPA can never emit those markers, so expect
   # their absence instead and let the same case list cover those build variants.
@@ -151,6 +173,10 @@ run_case() {
     *cudaMmaAttentionFP16Accum=false*) ;;
     *) forbids="$forbids@$MMA_FP32_ACCUM" ;;
   esac
+  case "$overrides" in
+    *cudaUseInt8=true*) ;;
+    *) forbids="$forbids@$INT8_QKV@$INT8_FFN" ;;
+  esac
   local outfile="$RESULTSDIR/$name.txt"
   local qflag=()
   if [ "$quick" = "quick" ]; then
@@ -159,7 +185,7 @@ run_case() {
   echo "=== $name ==="
   local ok=1
   if ! "$KATAGO_BIN" testgpuerror -model "$model" -config "$CONFIG" -boardsize "$boardsize" ${qflag[@]+"${qflag[@]}"} \
-      -override-config "$overrides" \
+      -override-config "$overrides" -fp16-tolerance-factor "$fp16tolerance" \
       -reference-file "$REFERENCEDIR/$reffile" > "$outfile" 2>&1; then
     echo "  error thresholds or run FAILED (see $outfile)"
     tail -5 "$outfile" | sed 's/^/    /'
@@ -486,6 +512,90 @@ run_case c_graphs_off_rect "$CMODEL" rectangle full "$CMODELBASE"_sizerect.txt \
   "$MMA_USED@$SDPA_USED@$FFN_USED@$QKV_COMBINED@$FUSED_RESNORM"
 
 #--------------------------------------------------------------------------------------------
+# INT8 projections (cudaUseInt8). They replace the fused FFN kernel. Each case runs with the
+# looser INT8_TOLERANCE (INT8_SMALLNET_TOLERANCE on the small test net), since INT8 adds its
+# quantization error to the FP16 error. testgpuerror's FP32 comparison evaluator runs with the
+# same overrides, which also checks that FP32 handles ignore cudaUseInt8.
+
+if [ "$EXPECT_FUSED_FFN" != "0" ]; then
+  # Specialized kernels (widths 384 and 1152), masked and mask-free paths. On the mask-free path
+  # the residual add is fused into the linear2 GEMM and the last block applies the trunk tip's norm.
+  run_case t768_int8_size19 "$T768" 19 quick "$T768BASE"_size19_quick.txt \
+    "requireMaxBoardSize=False,cudaUseInt8=true" \
+    "$MMA_USED@$QKV_COMBINED@$INT8_QKV@$INT8_FFN@$FUSED_RESNORM" \
+    "$SDPA_USED@$FFN_USED@$INT8_REJECTED" \
+    "$INT8_TOLERANCE"
+
+  run_case t768_int8_exact19 "$T768" 19 quick "$T768BASE"_size19_quick.txt \
+    "requireMaxBoardSize=True,cudaUseInt8=true" \
+    "$MMA_USED@$QKV_COMBINED@$INT8_QKV@$INT8_FFN" \
+    "$SDPA_USED@$FFN_USED@$INT8_REJECTED@$FUSED_RESNORM" \
+    "$INT8_TOLERANCE"
+
+  # Without the combined QKV layout only the FFN runs in INT8.
+  run_case t768_int8_qkv_off_size19 "$T768" 19 quick "$T768BASE"_size19_quick.txt \
+    "requireMaxBoardSize=False,cudaUseInt8=true,cudaCombineQKV=false" \
+    "$MMA_USED@$INT8_FFN@$FUSED_RESNORM" \
+    "$QKV_COMBINED@$INT8_QKV@$FFN_USED@$INT8_REJECTED" \
+    "$INT8_TOLERANCE"
+
+  # Unfused residual add + pre-norm, and two handles sharing the INT8 weights.
+  run_case t768_int8_fuseresnorm_off_size19 "$T768" 19 quick "$T768BASE"_size19_quick.txt \
+    "requireMaxBoardSize=False,cudaUseInt8=true,cudaFuseResidualNorm=false" \
+    "$MMA_USED@$QKV_COMBINED@$INT8_QKV@$INT8_FFN" \
+    "$FFN_USED@$INT8_REJECTED@$FUSED_RESNORM" \
+    "$INT8_TOLERANCE"
+
+  run_case t768_int8_share_weights_size19 "$T768" 19 quick "$T768BASE"_size19_quick.txt \
+    "requireMaxBoardSize=False,cudaUseInt8=true,numNNServerThreadsPerModel=2,cudaShareModelWeights=true" \
+    "$MMA_USED@$QKV_COMBINED@$INT8_QKV@$INT8_FFN@$FUSED_RESNORM" \
+    "$FFN_USED@$INT8_REJECTED" \
+    "$INT8_TOLERANCE"
+
+  # Generic kernels on a trained net, masked and mask-free paths.
+  run_case t512_int8_size19 "$T512" 19 quick "$T512BASE"_size19_quick.txt \
+    "requireMaxBoardSize=False,cudaUseInt8=true" \
+    "$MMA_USED@$QKV_COMBINED@$INT8_QKV@$INT8_FFN@$FUSED_RESNORM" \
+    "$SDPA_USED@$FFN_USED@$INT8_REJECTED" \
+    "$INT8_TOLERANCE"
+
+  run_case t512_int8_exact19 "$T512" 19 quick "$T512BASE"_size19_quick.txt \
+    "requireMaxBoardSize=True,cudaUseInt8=true" \
+    "$MMA_USED@$QKV_COMBINED@$INT8_QKV@$INT8_FFN" \
+    "$SDPA_USED@$FFN_USED@$INT8_REJECTED@$FUSED_RESNORM" \
+    "$INT8_TOLERANCE"
+
+  # Generic kernels (inner width 128, FFN width 384) on the small rsnh test net, whose INT8 error is
+  # much larger relative to FP16 than on trained nets (the same on its masked and mask-free paths),
+  # hence INT8_SMALLNET_TOLERANCE. Indexing or masking bugs would show errors far above it.
+  # Non-square-buffer scenario first.
+  run_case trsnh_int8_rectbuffer "$TRSNH" 9 full "$TRSNHBASE"_size9_rectbuffer.txt \
+    "requireMaxBoardSize=False,maxBoardXSizeForNNBuffer=16,maxBoardYSizeForNNBuffer=11,nnMaxBatchSize=15,policyOptimism=0.70,cudaUseInt8=true" \
+    "$MMA_USED@$QKV_COMBINED@$INT8_QKV@$INT8_FFN@$FUSED_RESNORM" \
+    "$SDPA_USED@$FFN_USED@$INT8_REJECTED" \
+    "$INT8_SMALLNET_TOLERANCE"
+
+  # Generic kernels on the mask-free exact-size path (fused residual add, trunk-tip norm).
+  run_case trsnh_int8_exact19 "$TRSNH" 19 full "$TRSNHBASE"_size19.txt \
+    "requireMaxBoardSize=True,cudaUseInt8=true" \
+    "$MMA_USED@$QKV_COMBINED@$INT8_QKV@$INT8_FFN" \
+    "$SDPA_USED@$FFN_USED@$INT8_REJECTED@$FUSED_RESNORM" \
+    "$INT8_SMALLNET_TOLERANCE"
+
+  # Widths that are not multiples of 128 (inner width 192 here) stay in FP16.
+  run_case t_int8_rejected_rect "$TMODEL" rectangle quick "$TMODELBASE"_sizerect_quick.txt \
+    "requireMaxBoardSize=False,cudaUseInt8=true" \
+    "$MMA_USED@$QKV_COMBINED@$FUSED_RESNORM@$FFN_USED@$INT8_REJECTED" \
+    "$SDPA_USED@$INT8_QKV@$INT8_FFN"
+
+  # Convnets have no transformer projections, so nothing changes.
+  run_case c_int8_rect "$CMODEL" rectangle full "$CMODELBASE"_sizerect.txt \
+    "requireMaxBoardSize=False,cudaUseInt8=true" \
+    "$MATMUL_1X1" \
+    "$MMA_USED@$SDPA_USED@$FFN_USED@$QKV_COMBINED@$FUSED_RESNORM@$INT8_QKV@$INT8_FFN@$INT8_REJECTED"
+fi
+
+#--------------------------------------------------------------------------------------------
 # One handle captures CUDA graphs while another handle on the same GPU is still being created.
 # In benchmarknn the first server thread starts running forward passes while the second thread
 # is still building its handle. With a small batch size, the first thread captures its graphs
@@ -501,6 +611,14 @@ run_benchmarknn_case t_graphs_two_thread_startup "$TMODEL" 2 \
   "numNNServerThreadsPerModel=2,cudaUseCudaGraphs=true" \
   "$GRAPHS_USED" \
   "$GRAPHS_FAILED"
+
+# Same with INT8, whose handle creation also runs the INT8 probe.
+if [ "$EXPECT_FUSED_FFN" != "0" ]; then
+  run_benchmarknn_case t768_int8_graphs_two_thread_startup "$T768" 2 \
+    "numNNServerThreadsPerModel=2,cudaUseInt8=true" \
+    "$GRAPHS_USED@$INT8_QKV@$INT8_FFN" \
+    "$GRAPHS_FAILED"
+fi
 
 #--------------------------------------------------------------------------------------------
 # Invalid combinations must fail loudly at startup.
@@ -519,6 +637,12 @@ else
   run_fail_case n_fusedffn_fp32 "$TMODEL" rectangle \
     "requireMaxBoardSize=False,useFP16=false,cudaUseFusedFFN=true" \
     "cudaUseFusedFFN=true but the fused FFN kernel is not usable here"
+fi
+
+if [ "$EXPECT_FUSED_FFN" = "0" ]; then
+  run_fail_case n_int8_unusable "$TMODEL" rectangle \
+    "requireMaxBoardSize=False,cudaUseInt8=true" \
+    "cudaUseInt8=true but this build was compiled without CUTLASS|cudaUseInt8=true but the INT8 kernels are not usable here"
 fi
 
 #--------------------------------------------------------------------------------------------
