@@ -5,7 +5,6 @@
 #include <algorithm>
 #include <chrono>
 #include <cstring>
-#include <limits>
 
 using namespace std;
 
@@ -918,11 +917,17 @@ std::optional<NNEvaluator::OutputError::Kind> NNEvaluator::findInvalidOutput(
   const int boardXSize = resultBuf.boardXSizeForServer;
   const int boardYSize = resultBuf.boardYSizeForServer;
 
-  // Normal logits are below 100, and normal scores are at most a little above the board area plus the komi.
-  const double maxLogit = 1000.0;
-  const double maxPoints = 2.0 * (boardXSize * boardYSize + Rules::MAX_USER_KOMI);
-
+  // These are raw outputs. See ModelPostProcessParams for the scaling and activation functions still to be applied.
   const double scale = postProcessParams.outputScaleMultiplier;
+
+  // The limits are loose, to only catch values that make no sense.
+  // Logits for policy, win/loss/no result and ownership are normally below 100.
+  const double maxLogit = 1000.0;
+  // Scores are normally at most a little above the board area plus the komi.
+  const double maxPoints = 2.0 * (boardXSize * boardYSize + Rules::MAX_USER_KOMI);
+  // The score standard deviation, time left and shortterm errors are normally below 10 before softplus.
+  const double maxPreSoftplus = 1000.0;
+
   bool allFinite = true;
   bool allInRange = true;
   auto check = [&](double value, double maxAbs) {
@@ -931,7 +936,13 @@ std::optional<NNEvaluator::OutputError::Kind> NNEvaluator::findInvalidOutput(
     else if(std::fabs(value) > maxAbs)
       allInRange = false;
   };
-  const double noMax = std::numeric_limits<double>::infinity();
+  // For outputs where very negative values are harmless, since softmax or softplus turns them into about 0.
+  auto checkUpper = [&](double value, double max) {
+    if(!isfinite(value))
+      allFinite = false;
+    else if(value > max)
+      allInRange = false;
+  };
 
   // Outputs for points outside of the board have no meaning.
   for(int y = 0; y < boardYSize; y++) {
@@ -944,15 +955,18 @@ std::optional<NNEvaluator::OutputError::Kind> NNEvaluator::findInvalidOutput(
   }
   check(output.policyProbs[policySize - 1] * scale, maxLogit);
 
-  check(output.whiteNoResultProb, noMax);
-  check(output.whiteScoreMeanSq, noMax);
-  check(output.varTimeLeft, noMax);
-  check(output.shorttermWinlossError, noMax);
-  check(output.shorttermScoreError, noMax);
   // This is also not finite if either of the two is not finite.
   check(((double)output.whiteWinProb - output.whiteLossProb) * scale, maxLogit);
+  checkUpper(output.whiteNoResultProb * scale, maxLogit);
+
   check(output.whiteScoreMean * scale * postProcessParams.scoreMeanMultiplier, maxPoints);
   check(output.whiteLead * scale * postProcessParams.leadMultiplier, maxPoints);
+
+  // The raw output here is for the standard deviation of the score.
+  checkUpper(output.whiteScoreMeanSq * scale, maxPreSoftplus);
+  checkUpper(output.varTimeLeft * scale, maxPreSoftplus);
+  checkUpper(output.shorttermWinlossError * scale, maxPreSoftplus);
+  checkUpper(output.shorttermScoreError * scale, maxPreSoftplus);
 
   if(!allFinite)
     return OutputError::Kind::Nonfinite;

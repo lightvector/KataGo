@@ -6366,9 +6366,9 @@ struct ComputeHandle {
           (context->int8FirstPairFP16 ? ", first pair of blocks in FP16" : ""));
       else {
         const string reason =
+          context->int8OffReason != "" ? context->int8OffReason :
           !useFP16 || !useNHWC ? "it needs FP16 and NHWC" :
           !gpuCanRunFast ? "it needs compute capability 8.0 or later, and kernels compiled for this GPU" :
-          fastMode == fc::Mode::Off ? context->int8OffReason :
           "it does not support the blocks of this neural net";
         logger->write("Cuda backend: not using INT8, since " + reason);
       }

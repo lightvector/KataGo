@@ -1073,7 +1073,8 @@ int MainCmds::contribute(const vector<string>& args) {
       };
 
       bool success = runErrorTests();
-      //INT8 must pass both tests, or else FP16 is used and tested instead.
+      //INT8 must pass both tests, or else FP16 is used and tested instead. The error test matters more for INT8, since
+      //INT8 is calibrated on the positions of the reference test.
       bool passedReferenceTest = success && nnEval->isAnyThreadUsingInt8() && runReferenceTest();
       if(!passedReferenceTest && fp32BatchSuccessBuf && nnEval->isAnyThreadUsingInt8()) {
         logger.write("Warning: large INT8 errors on model " + modelName + ", using FP16 instead");

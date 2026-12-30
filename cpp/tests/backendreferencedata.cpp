@@ -4,6 +4,9 @@
 // per-net outputs are dumped via "katago testbackendreference -dump-candidate" for a sampling
 // of nets from the run, blended, and re-emitted. Do not hand-edit individual data lines.
 //
+// The CUDA backend also uses these positions to calibrate INT8 when it loads a net, so changing them changes the INT8
+// outputs of every net. The reference values are not used for that.
+//
 // Current data (August 2026): 512 positions sampled from kata1 distributed selfplay games
 // (2026-06-29, kata1-zhizi-b40c768nbt), weighted by training-row weight plus a floor so all
 // positions are eligible, with policyOptimism / pda / maxHistory varied across positions.

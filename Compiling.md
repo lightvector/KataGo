@@ -302,6 +302,6 @@ INT8 is off by default and can be turned on with `cudaUseInt8 = true` in the con
 
 When loading a neural net, KataGo spends a few seconds evaluating some positions in FP16, to choose INT8 weights and output corrections that reduce the errors. Setting `cudaInt8Calibration = false` skips this, but winrates and scores are then less accurate. The `contribute` command always does this calibration and ignores that setting.
 
-Setting `cudaInt8FirstPairFP16 = true` keeps the first attention block and the first FFN block in FP16. This makes winrates and scores more accurate, but evaluation is a few percent slower. The `selfplay` and `contribute` commands always do this and ignore that setting.
+Setting `cudaInt8FirstPairFP16 = true` keeps the first attention block and the first FFN block in FP16. This makes winrates and scores more accurate, but evaluation is a few percent slower. The `contribute` command always does this and ignores that setting.
 
 To measure the errors for a neural net, run `./katago testgpuerror -model <NEURALNET>.bin.gz -config <CONFIG>.cfg`.
