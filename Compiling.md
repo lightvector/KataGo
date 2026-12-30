@@ -297,7 +297,7 @@ The CUDA backend can run transformer blocks mostly in INT8 instead of FP16, usin
 INT8 is off by default and can be turned on with `cudaUseInt8 = true` in the config, when all of the following are true:
    * KataGo was compiled with CUDA 11.1 or later and without `-DNO_FASTCUDA=1`.
    * The GPU has compute capability 8.0 or later (RTX 30xx series or later, A100 or later).
-   * The neural net is a transformer with exactly 32 channels per attention head (like the official transformer nets).
+   * The neural net is a transformer with exactly 32 channels per attention head (like the official transformer nets) and at least 96 channels inside its blocks.
    * The board size is at most 19x19.
 
 When loading a neural net, KataGo spends a few seconds evaluating some positions in FP16, to choose INT8 weights and output corrections that reduce the errors. Setting `cudaInt8Calibration = false` skips this, but winrates and scores are then less accurate. The `contribute` command always does this calibration and ignores that setting.

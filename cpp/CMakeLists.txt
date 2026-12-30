@@ -597,8 +597,12 @@ mark_as_advanced(USE_CACHE_TENSORRT_PLAN)
 # testing those fallback configurations on a machine whose toolchain would otherwise enable them.
 set(NO_CUTLASS_FUSED_FFN 0 CACHE BOOL "CUDA backend: build without the CUTLASS fused FFN kernel even if CUTLASS is available.")
 set(NO_CUDNN_SDPA 0 CACHE BOOL "CUDA backend: build without the cudnn frontend graph SDPA attention path.")
+set(NO_FASTCUDA 0 CACHE BOOL "CUDA backend: build without the FastCUDA INT8 kernels.")
+set(FASTCUDA_ARCHITECTURES "" CACHE STRING "CUDA backend: architectures to compile the FastCUDA INT8 kernels for, or empty to choose by CUDA version.")
 mark_as_advanced(NO_CUTLASS_FUSED_FFN)
 mark_as_advanced(NO_CUDNN_SDPA)
+mark_as_advanced(NO_FASTCUDA)
+mark_as_advanced(FASTCUDA_ARCHITECTURES)
 
 # ---------- Auto-fetch missing third-party deps (e.g. zlib on a Windows ROCm/TheRock install that
 # doesn't ship a linkable zlib) via a local vcpkg clone in the build tree.

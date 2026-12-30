@@ -465,6 +465,11 @@ if [ "$EXPECT_INT8" != "0" ]; then
     "$INT8_USED@$INT8_CALIBRATED@$INT8_FIRST_PAIR_FP16" \
     ""
 
+  run_case int8_t_share_weights_exact19 "$TMODEL" 19 quick "$TMODELBASE"_size19_quick.txt \
+    "requireMaxBoardSize=True,cudaUseInt8=true,numNNServerThreadsPerModel=2,cudaShareModelWeights=true" \
+    "$INT8_USED@$INT8_CALIBRATED" \
+    ""
+
   # Nets that the INT8 kernels do not support, and FP32, must run without INT8.
   run_case int8_convnet_rect "$CMODEL" rectangle full "$CMODELBASE"_sizerect.txt \
     "requireMaxBoardSize=False,cudaUseInt8=true" \

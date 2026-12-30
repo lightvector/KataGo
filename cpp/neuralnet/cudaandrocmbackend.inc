@@ -6027,7 +6027,7 @@ static string getInt8OffReason(const ComputeContext& context) {
   if(context.useFP16Mode == enabled_t::False)
     return "FP16 is disabled";
   if(context.useMmaAttentionMode == enabled_t::False || !context.mmaAttentionFP16Accum)
-    return "the config changes the attention kernels";
+    return "the config sets cudaUseMmaAttention or cudaMmaAttentionFP16Accum to false";
   if(context.nnXLen > 19 || context.nnYLen > 19)
     return "it needs a neural net size of at most 19x19";
   return "";
@@ -6266,7 +6266,9 @@ struct ComputeHandle {
     gpuIdx(gpuIdx_)
   {
 #ifdef KATAGO_FASTCUDA
-    const bool gpuCanRunFast = useFP16 && useNHWC && fc::supportsFastKernels(majorComputeCapability);
+    // supportsFastKernels loads the INT8 kernels, which can take long, so call it only if INT8 is requested.
+    const bool gpuCanRunFast =
+      context->int8Requested && useFP16 && useNHWC && fc::supportsFastKernels(majorComputeCapability);
     const fc::Mode fastMode = gpuCanRunFast ? context->fastMode : fc::Mode::Off;
 #endif
     // See ForwardGraphCache. On CUDA, building a handle does not synchronize the whole device, so
@@ -6715,7 +6717,7 @@ ComputeHandle* NeuralNet::createComputeHandle(
   }
 
 #ifdef KATAGO_FASTCUDA
-  if(useFP16 && useNHWC && fc::supportsFastKernels(prop.major)) {
+  if(context->int8Requested && useFP16 && useNHWC && fc::supportsFastKernels(prop.major)) {
     std::lock_guard<std::mutex> lock(*context->calibrationMutex);
     if(context->fastMode == fc::Mode::Calibrated && !context->calibration) {
       try {
@@ -6725,6 +6727,8 @@ ComputeHandle* NeuralNet::createComputeHandle(
       catch(const std::exception& e) {
         if(logger != NULL)
           logger->write(string("WARNING: Cuda backend: INT8 calibration failed: ") + e.what());
+        // Later checks must not report the error of the failed calibration.
+        (void)cudaGetLastError();
         context->fastMode = fc::Mode::Off;
         context->int8OffReason = "calibration failed";
       }
