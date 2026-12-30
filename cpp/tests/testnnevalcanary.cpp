@@ -827,9 +827,15 @@ bool Tests::runBackendErrorTest(
     }
     if(verbose)
       logger.write("Running batched evaluations " + verboseLabel);
+    std::vector<std::exception_ptr> exceptions(maxBatchSize,nullptr);
     auto runThread = [&](int threadIdx) {
-      for(size_t i = threadIdx; i<hists.size(); i += maxBatchSize)
-        batched[i] = evalBoard(nnE,hists[i]);
+      try {
+        for(size_t i = threadIdx; i<hists.size(); i += maxBatchSize)
+          batched[i] = evalBoard(nnE,hists[i]);
+      }
+      catch(...) {
+        exceptions[threadIdx] = std::current_exception();
+      }
     };
     Rand rand(seed);
     std::vector<uint32_t> permutation(maxBatchSize);
@@ -840,6 +846,10 @@ bool Tests::runBackendErrorTest(
       threads.emplace_back(runThread,permutation[i]);
     for(int i = 0; i<maxBatchSize; i++)
       threads[i].join();
+    for(const std::exception_ptr& e: exceptions) {
+      if(e != nullptr)
+        std::rethrow_exception(e);
+    }
   };
 
   //When the backend has no separate fp32 evaluator, the "fp32" pass is the current config itself.

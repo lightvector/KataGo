@@ -1352,7 +1352,6 @@ bool Connection::uploadTrainingGameAndData(
     extraMetadata["playout_doubling_advantage"] = gameData->playoutDoublingAdvantage;
     extraMetadata["playout_doubling_advantage_pla"] = PlayerIO::playerToString(gameData->playoutDoublingAdvantagePla);
     extraMetadata["draw_equivalent_wins_for_white"] = gameData->drawEquivalentWinsForWhite;
-    extraMetadata["client_instance_id"] = clientInstanceId;
     if(posSample != NULL && posSample->metadata.size() > 0)
       extraMetadata["pos_metadata"] = posSample->metadata;
     string gametype = getGameTypeStr(gameData);
@@ -1378,6 +1377,7 @@ bool Connection::uploadTrainingGameAndData(
       { "gametype", gametype, "", "" },
       { "rules", rules, "", "" },
       { "extra_metadata", extraMetadata.dump(), "", "" },
+      { "client_instance_id", clientInstanceId, "", "" },
       { "winner", winner, "", "" },
       { "score", Global::doubleToString(score), "", "" },
       { "resigned", hasResigned, "", "" },
@@ -1433,7 +1433,6 @@ bool Connection::uploadRatingGame(
     double komi = gameData->startHist.rules.komi;
     string rules = gameData->startHist.rules.toJsonStringNoKomiMaybeOmitStuff();
     json extraMetadata = json({});
-    extraMetadata["client_instance_id"] = clientInstanceId;
     string gametype = getGameTypeStr(gameData);
     string winner = gameData->endHist.winner == P_WHITE ? "W" : gameData->endHist.winner == P_BLACK ? "B" : gameData->endHist.isNoResult ? "-" : "0";
     double score = gameData->endHist.finalWhiteMinusBlackScore;
@@ -1457,6 +1456,7 @@ bool Connection::uploadRatingGame(
       { "gametype", gametype, "", "" },
       { "rules", rules, "", "" },
       { "extra_metadata", extraMetadata.dump(), "", "" },
+      { "client_instance_id", clientInstanceId, "", "" },
       { "winner", winner, "", "" },
       { "score", Global::doubleToString(score), "", "" },
       { "resigned", hasResigned, "", "" },
@@ -1488,19 +1488,15 @@ bool Connection::uploadRatingGame(
   return retryLoop("uploadRatingGame",(retryOnFailure ? DEFAULT_MAX_TRIES : 1),shouldStop,f);
 }
 
-void Connection::reportOutputError(
-  const RunParameters& runParams, const ModelInfo& modelInfo, bool usedInt8, const NNEvaluator::OutputError& error
+void Connection::reportBackendError(
+  const RunParameters& runParams, const ModelInfo& modelInfo, bool usedInt8,
+  const string& kind, std::optional<bool> isRepeatable
 ) {
-  const string kind =
-    error.kind == NNEvaluator::OutputError::Kind::Inconsistent ? "inconsistent_outputs" :
-    error.kind == NNEvaluator::OutputError::Kind::Nonfinite ? "nonfinite_outputs" :
-    "out_of_range_outputs";
-  const string isRepeatable = !error.isRepeatable.has_value() ? "unknown" : error.isRepeatable.value() ? "true" : "false";
   auto f = [&](int& loopFailMode) {
     //The version, backend and INT8 values are the same as those in the training data, see TrainingWriteBuffers.
     httplib::MultipartFormDataItems items = {
       { "kind", kind, "", "" },
-      { "is_repeatable", isRepeatable, "", "" },
+      { "is_repeatable", (!isRepeatable.has_value() ? "unknown" : isRepeatable.value() ? "true" : "false"), "", "" },
       { "client_instance_id", clientInstanceId, "", "" },
       { "run", runParams.infoUrl, "", "" },
       { "network", modelInfo.infoUrl, "", "" },
@@ -1512,8 +1508,8 @@ void Connection::reportOutputError(
     if(response == nullptr)
       throw StringError("No response from server");
     if(response->status != 200 && response->status != 201 && response->status != 202) {
-      //Trying again does not help if the server rejects the report
-      if(response->status >= 400 && response->status < 500)
+      //Trying again does not help if the server rejects the report, except for 408 Request Timeout and 429 Too Many Requests
+      if(response->status >= 400 && response->status < 500 && response->status != 408 && response->status != 429)
         loopFailMode = LOOP_FATAL_FAIL;
       ostringstream outs;
       debugPrintResponse(outs,response);
@@ -1521,9 +1517,14 @@ void Connection::reportOutputError(
     }
   };
   try {
-    const int maxTries = 3;
-    retryLoop("reportOutputError",maxTries,[]() { return false; },f);
-    logger->write("Reported this error to the server");
+    //Exiting waits for this, so limit the time. Rate limits are often per minute, so try for longer than that.
+    const double maxSeconds = 90.0;
+    ClockTimer timer;
+    bool suc = retryLoop("reportBackendError",DEFAULT_MAX_TRIES,[&]() { return timer.getSeconds() > maxSeconds; },f);
+    if(suc)
+      logger->write("Reported this error to the server");
+    else
+      logger->write("Could not report this error to the server, giving up");
   }
   catch(const StringError& e) {
     logger->write(string("Could not report this error to the server: ") + e.what());

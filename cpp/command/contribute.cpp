@@ -414,6 +414,14 @@ static void runAndUploadSingleGame(
 }
 
 
+static string getOutputErrorKind(const NNEvaluator::OutputError& error) {
+  if(error.kind == NNEvaluator::OutputError::Kind::Inconsistent)
+    return "inconsistent_outputs";
+  if(error.kind == NNEvaluator::OutputError::Kind::Nonfinite)
+    return "nonfinite_outputs";
+  return "out_of_range_outputs";
+}
+
 static string getOutputErrorMessage(const NNEvaluator::OutputError& error, const string& modelName) {
   string message;
   if(error.kind == NNEvaluator::OutputError::Kind::Inconsistent)
@@ -1018,19 +1026,26 @@ int MainCmds::contribute(const vector<string>& args) {
       const double pdaForTest = 0.0;
       const double nnPolicyTemperatureForTest = 1.0;
 
-      //A nonfinite output here ends the process instead of falling back to another precision. That is intended.
       auto runErrorTests = [&]() {
         bool success = true;
         fp32BatchSuccessBuf = true;
-        for(const char* boardSizeDataset: {"19","rectangle"}) {
-          bool fp32Success = true;
-          bool datasetSuccess = Tests::runBackendErrorTest(
-            nnEval,nnEval32,logger,boardSizeDataset,maxBatchSizeCap,verbose,quickTest,
-            policyOptimismForTest,pdaForTest,nnPolicyTemperatureForTest,
-            fp32Success,referenceFileName,saveReference,positionsFileName,fp32ToleranceFactor,fp16ToleranceFactor
-          );
-          fp32BatchSuccessBuf = fp32BatchSuccessBuf && fp32Success;
-          success = success && datasetSuccess;
+        try {
+          for(const char* boardSizeDataset: {"19","rectangle"}) {
+            bool fp32Success = true;
+            bool datasetSuccess = Tests::runBackendErrorTest(
+              nnEval,nnEval32,logger,boardSizeDataset,maxBatchSizeCap,verbose,quickTest,
+              policyOptimismForTest,pdaForTest,nnPolicyTemperatureForTest,
+              fp32Success,referenceFileName,saveReference,positionsFileName,fp32ToleranceFactor,fp16ToleranceFactor
+            );
+            fp32BatchSuccessBuf = fp32BatchSuccessBuf && fp32Success;
+            success = success && datasetSuccess;
+          }
+        }
+        catch(const StringError& e) {
+          //For example, nonfinite neural net outputs. Stop in this case, without falling back to another precision.
+          logger.write(string("Error running GPU error test: ") + e.what());
+          fp32BatchSuccessBuf = false;
+          success = false;
         }
         return success;
       };
@@ -1079,9 +1094,11 @@ int MainCmds::contribute(const vector<string>& args) {
         shouldStop.store(true);
         shouldStopGracefully.store(true);
         shouldPause->setPermanently(false);
+        const bool usedInt8 = nnEval->isAnyThreadUsingInt8();
         if(nnEval32 != nnEval)
           delete nnEval32;
         delete nnEval;
+        connection->reportBackendError(runParams,modelInfo,usedInt8,"backend_error_test_failed",std::nullopt);
         return false;
       }
       if(!success) {
@@ -1101,7 +1118,9 @@ int MainCmds::contribute(const vector<string>& args) {
         shouldStop.store(true);
         shouldStopGracefully.store(true);
         shouldPause->setPermanently(false);
+        const bool usedInt8 = nnEval->isAnyThreadUsingInt8();
         delete nnEval;
+        connection->reportBackendError(runParams,modelInfo,usedInt8,"backend_reference_test_failed",std::nullopt);
         return false;
       }
     }
@@ -1131,7 +1150,7 @@ int MainCmds::contribute(const vector<string>& args) {
         }
         logger.write(message);
         //Report now instead of when exiting, in case the process does not get to exit normally.
-        connection->reportOutputError(runParams,modelInfo,usedInt8,error);
+        connection->reportBackendError(runParams,modelInfo,usedInt8,getOutputErrorKind(error),error.isRepeatable);
       }
     );
 

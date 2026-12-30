@@ -10,7 +10,8 @@
 #include "../core/throttle.h"
 #include "../dataio/sgf.h"
 #include "../dataio/trainingwrite.h"
-#include "../neuralnet/nneval.h"
+
+#include <optional>
 
 #include "../external/nlohmann_json/json.hpp"
 
@@ -153,11 +154,14 @@ namespace Client {
       bool retryOnFailure, std::function<bool()> shouldStop
     );
 
-    //Tell the server about a problem with the outputs of a neural net. Games from this run of the client have the same
-    //client_instance_id in their extra_metadata, so that the server can find them.
-    //Tries for a short while. If that fails, logs the error and returns normally.
-    void reportOutputError(
-      const RunParameters& runParams, const ModelInfo& modelInfo, bool usedInt8, const NNEvaluator::OutputError& error
+    //Tell the server about a problem with the outputs of a neural net. kind is a short name for the problem.
+    //isRepeatable is whether evaluating the same positions again gave the same outputs, if that is known.
+    //The report and the games uploaded by this run of the client have the same client_instance_id, so that the server can
+    //find games that might be affected. The id is private, so do not add it to extra_metadata or SGFs, which are public.
+    //Tries for a minute or two. If that fails, logs the error and returns normally.
+    void reportBackendError(
+      const RunParameters& runParams, const ModelInfo& modelInfo, bool usedInt8,
+      const std::string& kind, std::optional<bool> isRepeatable
     );
 
   private:
