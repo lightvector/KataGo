@@ -61,7 +61,7 @@ NaLan ZeYu ("nalanzeyu") - For cuda optimizations on older GPUs.
 Yong Jer Chuang ("yongjer") - For CUDA backend optimizations, including CUDA graphs and faster FP16 kernels, and a much faster Eigen backend.
 "p3achyjr" - For finding and fixing a ladder search bug.
 "zliu1022" - For fixing a zobrist hash bug in the python board implementation.
-"22nsuk" - For finding bugs in SGF training data conversion, in GTP replays of games in cleanup phases, and in GTP parameter updates, and other various useful bugfixes and testing.
+"22nsuk" - For error reduction methods in int8 CUDA, finding bugs in SGF training data conversion, in GTP replays of games in cleanup phases, and in GTP parameter updates, and other various useful bugfixes and testing.
 Sylvain Rey ("Slymaster") - For a fix to the list of known GTP commands, and for fixing the minimum macOS version of Metal builds.
 Samuel Batissou Tiburcio ("Sagebati") - For faster OpenCL evaluation with multiple server threads.
 "wimi321" - For fixing search stalls on Metal caused by recompiling the GPU graph for each new batch size.
