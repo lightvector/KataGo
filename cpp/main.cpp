@@ -59,11 +59,11 @@ selfplaysurprisedump : Run selfplay games with a fixed model and dump per-positi
 benchmarknn : Benchmark raw neural net forward throughput, without search.
 testgpuerror : Print the average error of the neural net between current config and fp32 config.
 testbackendreference : Test backend absolute outputs against compiled-in blended reference data.
-dumponnx : (TensorRT/ONNX only) Write out the ONNX graph KataGo builds for a model.
+dumponnx : (TensorRT/ONNX/PJRT only) Write out the ONNX graph KataGo builds for a model.
 
 runtests : Test important board algorithms and datastructures
 runnnlayertests : Test a few subcomponents of the current neural net backend
-runonnxmodelfiletests : (TensorRT/ONNX only) Test the .onnx model file reader
+runonnxmodelfiletests : (TensorRT/ONNX/PJRT only) Test the .onnx model file reader
 
 runnnontinyboardtest : Run neural net on a tiny board and dump result to stdout
 runnnsymmetriestest : Run neural net on a hardcoded rectangle board and dump symmetries result
@@ -284,6 +284,8 @@ int Version::getBackendCodeForTrainingData() {
   return 7;
 #elif defined(USE_DUMMY_BACKEND)
   return 8;
+#elif defined(USE_PJRT_BACKEND)
+  return 9;
 #else
   #error "No training data backend code for this backend, add one to Version::getBackendCodeForTrainingData"
 #endif
@@ -316,6 +318,8 @@ string Version::getKataGoVersionFullInfo() {
   out << "Using Eigen(CPU) backend" << endl;
 #elif defined(USE_ONNX_BACKEND)
   out << "Using ONNX Runtime backend" << endl;
+#elif defined(USE_PJRT_BACKEND)
+  out << "Using PJRT backend" << endl;
 #else
   out << "Using dummy backend" << endl;
 #endif
@@ -356,6 +360,8 @@ string Version::getGitRevisionWithBackend() {
   s += "-eigen";
 #elif defined(USE_ONNX_BACKEND)
   s += "-onnx";
+#elif defined(USE_PJRT_BACKEND)
+  s += "-pjrt";
 #else
   s += "-dummy";
 #endif

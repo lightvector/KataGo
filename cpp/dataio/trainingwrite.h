@@ -272,7 +272,7 @@ struct TrainingWriteBuffers {
   //adjacent to chains in atari (BoardHistoryModes::excludeTerritoryAdjacentToAtari).
   //C70: KataGo version that wrote this row, as major * 10000 + minor * 100 + patch (11900 for 1.19.0).
   //C71: Backend of the KataGo that wrote this row: 1 = CUDA, 2 = TensorRT, 3 = ROCm, 4 = Metal, 5 = OpenCL,
-  //6 = Eigen, 7 = ONNX, 8 = no neural net backend.
+  //6 = Eigen, 7 = ONNX, 8 = no neural net backend, 9 = PJRT.
   //C70 and C71 are zero in data from versions before 1.19.0, which left them unused.
   //C72-79: Unused, zero-filled.
 

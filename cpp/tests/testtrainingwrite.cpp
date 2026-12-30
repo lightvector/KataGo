@@ -157,7 +157,7 @@ static void runReanalysisRowChannelsTest() {
   const float versionNumber = (float)Version::getKataGoVersionNumberForTrainingData();
   const float backendCode = (float)Version::getBackendCodeForTrainingData();
   testAssert(versionNumber >= 11900.0f);
-  testAssert(backendCode >= 1.0f && backendCode <= 8.0f);
+  testAssert(backendCode >= 1.0f && backendCode <= 9.0f);
   testAssert(row0[70] == versionNumber);
   testAssert(row1[70] == versionNumber);
   testAssert(row0[71] == backendCode);
@@ -313,7 +313,7 @@ void Tests::runTrainingDataVersionTests() {
   );
   testAssert(Version::getKataGoVersionNumberForTrainingData() >= 11900);
   const int backendCode = Version::getBackendCodeForTrainingData();
-  testAssert(backendCode >= 1 && backendCode <= 8);
+  testAssert(backendCode >= 1 && backendCode <= 9);
   cout << "Training data version tests passed" << endl;
 }
 
@@ -330,7 +330,7 @@ void Tests::runTrainingWriteTests() {
     testAssert(versionNumber == Version::parseVersionNumberForTrainingData(Version::getKataGoVersion()));
     testAssert(versionNumber >= 11900);
     const int backendCode = Version::getBackendCodeForTrainingData();
-    testAssert(backendCode >= 1 && backendCode <= 8);
+    testAssert(backendCode >= 1 && backendCode <= 9);
   }
 
   runReanalysisRowChannelsTest();

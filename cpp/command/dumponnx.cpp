@@ -4,7 +4,7 @@
 #include "../command/commandline.h"
 #include "../main.h"
 
-#if defined(USE_TENSORRT_BACKEND) || defined(USE_ONNX_BACKEND)
+#if defined(USE_TENSORRT_BACKEND) || defined(USE_ONNX_BACKEND) || defined(USE_PJRT_BACKEND)
 #include "../neuralnet/desc.h"
 #include "../neuralnet/nninputs.h"
 #include "../neuralnet/onnxmodelbuilder.h"
@@ -14,17 +14,17 @@
 
 using namespace std;
 
-// Writes out the ONNX graph that the TensorRT and ONNX backends build internally from a .bin.gz
+// Writes out the ONNX graph that the TensorRT, ONNX, and PJRT backends build internally from a .bin.gz
 // model, for inspection with external ONNX tooling and for feeding back to those backends as a model
 // file in its own right. See docs/ONNX_Model_Files.md.
 //
 // The board size and the masking mode are baked into the graph and checked when it is loaded, so a
 // dump is only usable at the settings it was made with. The defaults here match a normal 19x19 run.
 int MainCmds::dumponnx(const vector<string>& args) {
-#if !defined(USE_TENSORRT_BACKEND) && !defined(USE_ONNX_BACKEND)
+#if !defined(USE_TENSORRT_BACKEND) && !defined(USE_ONNX_BACKEND) && !defined(USE_PJRT_BACKEND)
   (void)args;
-  cerr << "dumponnx is only available in builds with the TensorRT or ONNX backend, since those are "
-       << "the backends that build ONNX graphs. Compile with -DUSE_BACKEND=TENSORRT or -DUSE_BACKEND=ONNX."
+  cerr << "dumponnx is only available in builds with the TensorRT, ONNX, or PJRT backend, since those are "
+       << "the backends that build ONNX graphs. Compile with -DUSE_BACKEND=TENSORRT, -DUSE_BACKEND=ONNX, or -DUSE_BACKEND=PJRT."
        << endl;
   return 1;
 #else
@@ -149,7 +149,7 @@ int MainCmds::dumponnx(const vector<string>& args) {
     Global::boolToString(transformerNHWC && modelDesc.hasAnyTransformerBlocks()).c_str(),
     Global::boolToString(buildParams.scale8Applied).c_str()));
   logger.write(
-    "This file can be given to -model in place of the .bin.gz on the TensorRT and ONNX backends, at "
+    "This file can be given to -model in place of the .bin.gz on the TensorRT, ONNX, and PJRT backends, at "
     "these same settings.");
   return 0;
 #endif
