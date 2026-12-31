@@ -597,8 +597,12 @@ mark_as_advanced(USE_CACHE_TENSORRT_PLAN)
 # testing those fallback configurations on a machine whose toolchain would otherwise enable them.
 set(NO_CUTLASS_FUSED_FFN 0 CACHE BOOL "CUDA backend: build without the CUTLASS fused FFN kernel even if CUTLASS is available.")
 set(NO_CUDNN_SDPA 0 CACHE BOOL "CUDA backend: build without the cudnn frontend graph SDPA attention path.")
+set(NO_FASTCUDA 0 CACHE BOOL "CUDA backend: build without the FastCUDA INT8 kernels.")
+set(FASTCUDA_ARCHITECTURES "" CACHE STRING "CUDA backend: architectures to compile the FastCUDA INT8 kernels for, or empty to choose by CUDA version.")
 mark_as_advanced(NO_CUTLASS_FUSED_FFN)
 mark_as_advanced(NO_CUDNN_SDPA)
+mark_as_advanced(NO_FASTCUDA)
+mark_as_advanced(FASTCUDA_ARCHITECTURES)
 
 # ---------- Auto-fetch missing third-party deps (e.g. zlib on a Windows ROCm/TheRock install that
 # doesn't ship a linkable zlib) via a local vcpkg clone in the build tree.
@@ -781,6 +785,34 @@ if(USE_BACKEND STREQUAL "CUDA")
   else()
     message(WARNING "CUDA 10.2 or greater is recommended, but attempting to build anyways")
     set(CMAKE_CUDA_ARCHITECTURES 30 37 53 70)
+  endif()
+  # FastCUDA is the name of the INT8 kernels for transformer blocks, which the config option cudaUseInt8 enables.
+  if(CMAKE_CUDA_COMPILER_VERSION VERSION_LESS 11.1 OR NO_FASTCUDA)
+    message(STATUS "Building without the FastCUDA INT8 kernels, which need CUDA 11.1 or greater and NO_FASTCUDA unset.")
+  else()
+    set(KATAGO_USE_FASTCUDA 1)
+    # The INT8 kernels need compute capability 8.0 or greater, so they have their own list of architectures. Those without
+    # "-real" include PTX, which GPUs that are not in the list compile when KataGo first runs. PTX for 90 works on 10.x.
+    if(NOT FASTCUDA_ARCHITECTURES)
+      if(CMAKE_CUDA_COMPILER_VERSION VERSION_GREATER_EQUAL 12.8)
+        set(FASTCUDA_ARCHITECTURES 80-real 86-real 89-real 90 120)
+      elseif(CMAKE_CUDA_COMPILER_VERSION VERSION_GREATER_EQUAL 11.8)
+        set(FASTCUDA_ARCHITECTURES 80-real 86-real 89-real 90)
+      else()
+        set(FASTCUDA_ARCHITECTURES 80-real 86)
+      endif()
+    endif()
+    add_library(fastcudakernels OBJECT neuralnet/fastcuda_kernels.cu)
+    set_target_properties(fastcudakernels PROPERTIES CUDA_ARCHITECTURES "${FASTCUDA_ARCHITECTURES}")
+    target_compile_options(fastcudakernels PRIVATE "-std=c++17" "--use_fast_math")
+    if(CMAKE_CUDA_COMPILER_VERSION VERSION_GREATER_EQUAL 11.2)
+      target_compile_options(fastcudakernels PRIVATE "--threads=0")
+    endif()
+    set(NEURALNET_BACKEND_SOURCES ${NEURALNET_BACKEND_SOURCES}
+      neuralnet/fastcuda_calibrate.cpp
+      neuralnet/fastcuda_dispatch.cpp
+      $<TARGET_OBJECTS:fastcudakernels>
+    )
   endif()
 elseif(USE_BACKEND STREQUAL "TENSORRT")
   message(STATUS "-DUSE_BACKEND=TENSORRT, using TensorRT backend.")
@@ -1139,6 +1171,9 @@ if(USE_BACKEND STREQUAL "CUDA")
   target_compile_definitions(katago PRIVATE USE_CUDA_BACKEND)
   target_compile_definitions(katago PRIVATE CUDA_TARGET_VERSION=${CMAKE_CUDA_COMPILER_VERSION})
   find_package(CUDAToolkit REQUIRED)
+  if(KATAGO_USE_FASTCUDA)
+    target_compile_definitions(katago PRIVATE KATAGO_FASTCUDA)
+  endif()
   find_path(CUDNN_INCLUDE_DIR cudnn.h HINTS ${CUDNN_ROOT_DIR} ${CUDAToolkit_INCLUDE_DIRS} PATH_SUFFIXES include)
   if((NOT CUDNN_INCLUDE_DIR))
     message(FATAL_ERROR "${ColorBoldRed} cudnn.h was NOT found, specify CUDNN_INCLUDE_DIR to indicate where it is. ${ColorReset}")

@@ -1291,6 +1291,11 @@ bool NeuralNet::isUsingFP16(const ComputeHandle* handle) {
   return handle->usingFP16;
 }
 
+bool NeuralNet::isUsingInt8(const ComputeHandle* handle) {
+  (void)handle;
+  return false;
+}
+
 bool NeuralNet::setIsWarmup(const ComputeHandle* handle, bool isWarmup) {
   (void)handle;
   (void)isWarmup;
@@ -1388,6 +1393,12 @@ static int findNameIndex(const vector<string>& names, std::initializer_list<cons
     }
   }
   return -1;
+}
+
+bool NeuralNet::isLastOutputRepeatable(const ComputeHandle* handle) {
+  (void)handle;
+  // Not known to hold for every execution provider.
+  return false;
 }
 
 void NeuralNet::getOutput(

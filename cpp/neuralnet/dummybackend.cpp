@@ -85,6 +85,11 @@ bool NeuralNet::isUsingFP16(const ComputeHandle* handle) {
   return false;
 }
 
+bool NeuralNet::isUsingInt8(const ComputeHandle* handle) {
+  (void)handle;
+  return false;
+}
+
 bool NeuralNet::setIsWarmup(const ComputeHandle* handle, bool isWarmup) {
   (void)handle;
   (void)isWarmup;
@@ -126,6 +131,11 @@ InputBuffers* NeuralNet::createInputBuffers(const LoadedModel* loadedModel, int 
 void NeuralNet::freeInputBuffers(InputBuffers* buffers) {
   if(buffers != NULL)
     throw StringError("Dummy neural net backend: NeuralNet::freeInputBuffers unimplemented");
+}
+
+bool NeuralNet::isLastOutputRepeatable(const ComputeHandle* handle) {
+  (void)handle;
+  return false;
 }
 
 void NeuralNet::getOutput(

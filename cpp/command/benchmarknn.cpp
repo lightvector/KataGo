@@ -157,6 +157,7 @@ int MainCmds::benchmarknn(const vector<string>& args) {
       out << "],";
       out << "\"requireExactNNLen\":" << (nnEval->getRequireExactNNLen() ? "true" : "false") << ",";
       out << "\"usingFP16\":" << (nnEval->isAnyThreadUsingFP16() ? "true" : "false") << ",";
+      out << "\"usingInt8\":" << (nnEval->isAnyThreadUsingInt8() ? "true" : "false") << ",";
       out << "\"batchSize\":" << result.batchSize << ",";
       out << "\"numThreads\":" << result.numThreads << ",";
       out << "\"numIterations\":" << result.numIterations << ",";
@@ -193,6 +194,7 @@ int MainCmds::benchmarknn(const vector<string>& args) {
       cout << " (NN buffer " << nnLen << "x" << nnLen
            << (nnEval->getRequireExactNNLen() ? ", requireExactNNLen" : "") << ")" << endl;
       cout << "FP16: " << (nnEval->isAnyThreadUsingFP16() ? "true" : "false") << endl;
+      cout << "INT8: " << (nnEval->isAnyThreadUsingInt8() ? "true" : "false") << endl;
       cout << "batch size per thread: " << result.batchSize << endl;
       cout << "NN server threads: " << result.numThreads << endl;
       cout << "GPU indices:";

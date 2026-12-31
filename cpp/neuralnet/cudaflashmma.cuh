@@ -17,7 +17,8 @@
 // QK^T sum exceeds the FP16 range, which bounds attention logits at about 65504/sqrt(head dim),
 // or when the PV sum over one tile of 64 keys, of P (at most 1) times V, exceeds it. Sums across
 // tiles are kept in FP32. python/export_model_pytorch.py checks a bound on each of these for
-// every exported net.
+// every exported net. The INT8 attention kernel in fastcuda_kernels.cu keeps the PV sum over all keys in
+// FP16, which these checks do not bound.
 //
 // Requires sm_75+ at runtime. sm_80+ uses mma.sync.aligned.m16n8k16 with cp.async prefetch.
 // sm_75 uses pairs of mma.sync.aligned.m16n8k8 and synchronous copies instead. For older archs

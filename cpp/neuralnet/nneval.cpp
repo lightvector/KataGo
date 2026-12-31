@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstring>
 
 using namespace std;
 
@@ -170,6 +171,11 @@ NNEvaluator::NNEvaluator(
    currentDoRandomize(doRandomize),
    currentDefaultSymmetry(defaultSymmetry),
    maxRowsToSendPerBatch(maxBatchSz),
+   outputChecksEnabled(false),
+   outputErrorFound(false),
+   numOutputBatchesChecked(0),
+   getOutputRepeatProbability(),
+   onOutputError(),
    queryQueue(),
    handleStartupLatch()
 {
@@ -442,6 +448,15 @@ bool NNEvaluator::isAnyThreadUsingFP16() const {
   return false;
 }
 
+bool NNEvaluator::isAnyThreadUsingInt8() const {
+  lock_guard<std::mutex> lock(bufferMutex);
+  for(const int& isUsingInt8: serverThreadsIsUsingInt8) {
+    if(isUsingInt8)
+      return true;
+  }
+  return false;
+}
+
 static void serveEvals(
   string randSeedThisThread,
   NNEvaluator* nnEval,
@@ -495,6 +510,7 @@ void NNEvaluator::spawnServerThreads() {
   {
     lock_guard<std::mutex> lock(bufferMutex);
     serverThreadsIsUsingFP16.resize(numThreads,0);
+    serverThreadsIsUsingInt8.resize(numThreads,0);
   }
 
   queryQueue.unsetReadOnly();
@@ -533,6 +549,7 @@ void NNEvaluator::killServerThreads() {
     delete serverThreads[i];
   serverThreads.clear();
   serverThreadsIsUsingFP16.clear();
+  serverThreadsIsUsingInt8.clear();
 
   // Can unset now that threads are dead
   isKilled = false;
@@ -693,11 +710,13 @@ NNEvalBenchmarkResult NNEvaluator::benchmarkPureForward(
   testAssert(numThreadsToUse > 0);
 
   // Left populated after the benchmark returns, deliberately: callers query
-  // isAnyThreadUsingFP16() afterward to report what precision was measured.
+  // isAnyThreadUsingFP16() and isAnyThreadUsingInt8() afterward to report what precision was measured.
   {
     std::lock_guard<std::mutex> lock(bufferMutex);
     if(serverThreadsIsUsingFP16.size() < (size_t)numThreadsToUse)
       serverThreadsIsUsingFP16.resize(numThreadsToUse,0);
+    if(serverThreadsIsUsingInt8.size() < (size_t)numThreadsToUse)
+      serverThreadsIsUsingInt8.resize(numThreadsToUse,0);
   }
 
   NNEvalBenchmarkResult result;
@@ -755,6 +774,8 @@ NNEvalBenchmarkResult NNEvaluator::benchmarkPureForward(
             std::lock_guard<std::mutex> lock(bufferMutex);
             if((size_t)threadIdx < serverThreadsIsUsingFP16.size())
               serverThreadsIsUsingFP16[threadIdx] = NeuralNet::isUsingFP16(gpuHandle) ? 1 : 0;
+            if((size_t)threadIdx < serverThreadsIsUsingInt8.size())
+              serverThreadsIsUsingInt8[threadIdx] = NeuralNet::isUsingInt8(gpuHandle) ? 1 : 0;
           }
 
           MiscNNInputParams nnInputParams;
@@ -862,6 +883,166 @@ NNEvalBenchmarkResult NNEvaluator::benchmarkPureForward(
   return result;
 }
 
+void NNEvaluator::startOutputChecks(
+  std::function<double(int64_t numBatchesChecked)> getRepeatProbability,
+  std::function<void(const OutputError&)> onError
+) {
+  testAssert(!outputChecksEnabled.load(std::memory_order_acquire));
+  getOutputRepeatProbability = std::move(getRepeatProbability);
+  onOutputError = std::move(onError);
+  outputChecksEnabled.store(true, std::memory_order_release);
+}
+
+// Compares the raw outputs of a backend bit for bit.
+static bool areRawOutputsIdentical(const NNOutput& a, const NNOutput& b, int policySize, int area) {
+  auto same = [](const float* x, const float* y, int n) { return std::memcmp(x, y, n * sizeof(float)) == 0; };
+  testAssert((a.whiteOwnerMap == NULL) == (b.whiteOwnerMap == NULL));
+  return
+    same(a.policyProbs, b.policyProbs, policySize) &&
+    (a.whiteOwnerMap == NULL || same(a.whiteOwnerMap, b.whiteOwnerMap, area)) &&
+    same(&a.whiteWinProb, &b.whiteWinProb, 1) &&
+    same(&a.whiteLossProb, &b.whiteLossProb, 1) &&
+    same(&a.whiteNoResultProb, &b.whiteNoResultProb, 1) &&
+    same(&a.whiteScoreMean, &b.whiteScoreMean, 1) &&
+    same(&a.whiteScoreMeanSq, &b.whiteScoreMeanSq, 1) &&
+    same(&a.whiteLead, &b.whiteLead, 1) &&
+    same(&a.varTimeLeft, &b.varTimeLeft, 1) &&
+    same(&a.shorttermWinlossError, &b.shorttermWinlossError, 1) &&
+    same(&a.shorttermScoreError, &b.shorttermScoreError, 1);
+}
+
+std::optional<NNEvaluator::OutputError::Kind> NNEvaluator::findInvalidOutput(
+  const NNResultBuf& resultBuf, const NNOutput& output
+) const {
+  const int boardXSize = resultBuf.boardXSizeForServer;
+  const int boardYSize = resultBuf.boardYSizeForServer;
+
+  // These are raw outputs. See ModelPostProcessParams for the scaling and activation functions still to be applied.
+  const double scale = postProcessParams.outputScaleMultiplier;
+
+  // The limits are loose, to only catch values that make no sense.
+  // Logits for policy, win/loss/no result and ownership are normally below 100.
+  const double maxLogit = 1000.0;
+  // Scores are normally at most a little above the board area plus the komi.
+  const double maxPoints = 2.0 * (boardXSize * boardYSize + Rules::MAX_USER_KOMI);
+  // The score standard deviation, time left and shortterm errors are normally below 10 before softplus.
+  const double maxPreSoftplus = 1000.0;
+
+  bool allFinite = true;
+  bool allInRange = true;
+  auto check = [&](double value, double maxAbs) {
+    if(!isfinite(value))
+      allFinite = false;
+    else if(std::fabs(value) > maxAbs)
+      allInRange = false;
+  };
+  // For outputs where very negative values are harmless, since softmax or softplus turns them into about 0.
+  auto checkUpper = [&](double value, double max) {
+    if(!isfinite(value))
+      allFinite = false;
+    else if(value > max)
+      allInRange = false;
+  };
+
+  // Outputs for points outside of the board have no meaning.
+  for(int y = 0; y < boardYSize; y++) {
+    for(int x = 0; x < boardXSize; x++) {
+      const int pos = NNPos::xyToPos(x, y, nnXLen);
+      check(output.policyProbs[pos] * scale, maxLogit);
+      if(output.whiteOwnerMap != NULL)
+        check(output.whiteOwnerMap[pos] * scale, maxLogit);
+    }
+  }
+  check(output.policyProbs[policySize - 1] * scale, maxLogit);
+
+  // This is also not finite if either of the two is not finite.
+  check(((double)output.whiteWinProb - output.whiteLossProb) * scale, maxLogit);
+  checkUpper(output.whiteNoResultProb * scale, maxLogit);
+
+  check(output.whiteScoreMean * scale * postProcessParams.scoreMeanMultiplier, maxPoints);
+  check(output.whiteLead * scale * postProcessParams.leadMultiplier, maxPoints);
+
+  // The raw output here is for the standard deviation of the score.
+  checkUpper(output.whiteScoreMeanSq * scale, maxPreSoftplus);
+  checkUpper(output.varTimeLeft * scale, maxPreSoftplus);
+  checkUpper(output.shorttermWinlossError * scale, maxPreSoftplus);
+  checkUpper(output.shorttermScoreError * scale, maxPreSoftplus);
+
+  if(!allFinite)
+    return OutputError::Kind::Nonfinite;
+  if(!allInRange)
+    return OutputError::Kind::OutOfRange;
+  return std::nullopt;
+}
+
+static void setAllOutputsToZero(NNOutput& output, int area) {
+  std::fill(output.policyProbs, output.policyProbs + NNPos::MAX_NN_POLICY_SIZE, 0.0f);
+  if(output.whiteOwnerMap != NULL)
+    std::fill(output.whiteOwnerMap, output.whiteOwnerMap + area, 0.0f);
+  output.whiteWinProb = 0.0f;
+  output.whiteLossProb = 0.0f;
+  output.whiteNoResultProb = 0.0f;
+  output.whiteScoreMean = 0.0f;
+  output.whiteScoreMeanSq = 0.0f;
+  output.whiteLead = 0.0f;
+  output.varTimeLeft = 0.0f;
+  output.shorttermWinlossError = 0.0f;
+  output.shorttermScoreError = 0.0f;
+}
+
+void NNEvaluator::maybeCheckOutputs(
+  ComputeHandle* gpuHandle, InputBuffers* inputBuffers, std::vector<NNResultBuf*>& resultBufs,
+  const std::vector<NNOutput*>& outputs, Rand& rand
+) {
+  if(!outputChecksEnabled.load(std::memory_order_acquire))
+    return;
+
+  std::optional<OutputError::Kind> kind;
+  std::vector<NNOutput*> invalidOutputs;
+  for(size_t row = 0; row < outputs.size(); row++) {
+    const std::optional<OutputError::Kind> rowKind = findInvalidOutput(*resultBufs[row], *outputs[row]);
+    if(rowKind.has_value()) {
+      invalidOutputs.push_back(outputs[row]);
+      if(!kind.has_value() || rowKind == OutputError::Kind::Nonfinite)
+        kind = rowKind;
+    }
+  }
+
+  // After the first error, only keep replacing invalid outputs.
+  if(!outputErrorFound.load(std::memory_order_acquire)) {
+    std::optional<bool> isRepeatable;
+    const double repeatProbability = getOutputRepeatProbability(numOutputBatchesChecked.fetch_add(1, std::memory_order_relaxed));
+    if((kind.has_value() || rand.nextBool(repeatProbability)) && NeuralNet::isLastOutputRepeatable(gpuHandle)) {
+      std::vector<std::unique_ptr<NNOutput>> ownedRepeats;
+      std::vector<NNOutput*> repeats;
+      for(const NNOutput* output : outputs) {
+        ownedRepeats.push_back(std::make_unique<NNOutput>());
+        NNOutput* repeat = ownedRepeats.back().get();
+        repeat->nnXLen = nnXLen;
+        repeat->nnYLen = nnYLen;
+        if(output->whiteOwnerMap != NULL)
+          repeat->whiteOwnerMap = new float[nnXLen*nnYLen];
+        repeats.push_back(repeat);
+      }
+      NeuralNet::getOutput(gpuHandle, inputBuffers, (int)repeats.size(), resultBufs.data(), repeats);
+
+      isRepeatable = true;
+      for(size_t row = 0; row < repeats.size(); row++) {
+        if(!areRawOutputsIdentical(*outputs[row], *repeats[row], policySize, nnXLen * nnYLen))
+          isRepeatable = false;
+      }
+      if(!kind.has_value() && !isRepeatable.value())
+        kind = OutputError::Kind::Inconsistent;
+    }
+    // Several server threads can get here at the same time.
+    if(kind.has_value() && !outputErrorFound.exchange(true, std::memory_order_acq_rel))
+      onOutputError(OutputError{kind.value(), isRepeatable});
+  }
+
+  for(NNOutput* output : invalidOutputs)
+    setAllOutputsToZero(*output, nnXLen * nnYLen);
+}
+
 void NNEvaluator::serve(
   Rand& rand,
   int gpuIdxForThisThread,
@@ -897,7 +1078,9 @@ void NNEvaluator::serve(
   {
     lock_guard<std::mutex> lock(bufferMutex);
     testAssert(serverThreadIdx < serverThreadsIsUsingFP16.size());
+    testAssert(serverThreadIdx < serverThreadsIsUsingInt8.size());
     serverThreadsIsUsingFP16[serverThreadIdx] = gpuHandle == NULL ? 0 : NeuralNet::isUsingFP16(gpuHandle) ? 1 : 0;
+    serverThreadsIsUsingInt8[serverThreadIdx] = gpuHandle == NULL ? 0 : NeuralNet::isUsingInt8(gpuHandle) ? 1 : 0;
     numServerThreadsStartingUp--;
     if(numServerThreadsStartingUp <= 0)
       mainThreadWaitingForSpawn.notify_all();
@@ -1023,6 +1206,9 @@ void NNEvaluator::serve(
       m_numBatchesProcessed.fetch_add(1, std::memory_order_relaxed);
       numRowsHandledThisThread += numRows;
       numBatchesHandledThisThread += 1;
+
+      // Before handing out the results, since the threads waiting for them own the inputs.
+      maybeCheckOutputs(gpuHandle, buf.inputBuffers, resultBufs, outputBuf, rand);
 
       for(int row = 0; row < numRows; row++) {
         testAssert(resultBufs[row] != NULL);

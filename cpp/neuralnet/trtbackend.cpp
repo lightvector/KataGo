@@ -1876,6 +1876,11 @@ bool NeuralNet::isUsingFP16(const ComputeHandle* gpuHandle) {
   return gpuHandle->usingFP16;
 }
 
+bool NeuralNet::isUsingInt8(const ComputeHandle* handle) {
+  (void)handle;
+  return false;
+}
+
 bool NeuralNet::setIsWarmup(const ComputeHandle* gpuHandle, bool isWarmup) {
   (void)gpuHandle;
   (void)isWarmup;
@@ -2026,6 +2031,11 @@ InputBuffers* NeuralNet::createInputBuffers(const LoadedModel* loadedModel, int 
 
 void NeuralNet::freeInputBuffers(InputBuffers* inputBuffers) {
   delete inputBuffers;
+}
+
+bool NeuralNet::isLastOutputRepeatable(const ComputeHandle* handle) {
+  (void)handle;
+  return true;
 }
 
 void NeuralNet::getOutput(
