@@ -864,15 +864,19 @@ int MainCmds::analysis(const vector<string>& args) {
       rbase.focusWeights.clear();
       rbase.focusProb = DEFAULT_FOCUS_PROB;
 
-      auto parseInteger = [&rbase,&reportErrorForId](const json& dict, const char* field, int64_t& buf, int64_t min, int64_t max, const char* errorMessage) {
+      //errorField is the query field to name in error responses when dict is a subobject of the query.
+      auto parseInteger = [&rbase,&reportErrorForId](const json& dict, const char* field, int64_t& buf, int64_t min, int64_t max, const char* errorMessage, const char* errorField = NULL) {
+        string errorPrefix = errorField == NULL ? string() : string("Subfield '") + field + "': ";
+        if(errorField == NULL)
+          errorField = field;
         try {
           if(!dict[field].is_number_integer()) {
-            reportErrorForId(rbase.id, field, errorMessage);
+            reportErrorForId(rbase.id, errorField, errorPrefix + errorMessage);
             return false;
           }
           int64_t x = dict[field].get<int64_t>();
           if(x < min || x > max) {
-            reportErrorForId(rbase.id, field, errorMessage);
+            reportErrorForId(rbase.id, errorField, errorPrefix + errorMessage);
             return false;
           }
           buf = x;
@@ -880,7 +884,7 @@ int MainCmds::analysis(const vector<string>& args) {
         }
         catch(nlohmann::detail::exception& e) {
           (void)e;
-          reportErrorForId(rbase.id, field, errorMessage);
+          reportErrorForId(rbase.id, errorField, errorPrefix + errorMessage);
           return false;
         }
       };
@@ -922,7 +926,10 @@ int MainCmds::analysis(const vector<string>& args) {
         }
       };
 
-      auto parsePlayer = [&rbase,&reportErrorForId](const json& dict, const char* field, Player& buf) {
+      auto parsePlayer = [&rbase,&reportErrorForId](const json& dict, const char* field, Player& buf, const char* errorField = NULL) {
+        string errorPrefix = errorField == NULL ? string() : string("Subfield '") + field + "': ";
+        if(errorField == NULL)
+          errorField = field;
         buf = C_EMPTY;
         try {
           string s = dict[field].get<string>();
@@ -930,7 +937,7 @@ int MainCmds::analysis(const vector<string>& args) {
         }
         catch(nlohmann::detail::exception&) {}
         if(buf != P_BLACK && buf != P_WHITE) {
-          reportErrorForId(rbase.id, field, "Must be \"b\" or \"w\"");
+          reportErrorForId(rbase.id, errorField, errorPrefix + "Must be \"b\" or \"w\"");
           return false;
         }
         return true;
@@ -960,10 +967,13 @@ int MainCmds::analysis(const vector<string>& args) {
         boardYSize = (int)yBuf;
       }
 
-      auto parseBoardLocs = [boardXSize,boardYSize,&rbase,&reportErrorForId](const json& dict, const char* field, vector<Loc>& buf, bool allowPass) {
+      auto parseBoardLocs = [boardXSize,boardYSize,&rbase,&reportErrorForId](const json& dict, const char* field, vector<Loc>& buf, bool allowPass, const char* errorField = NULL) {
+        string errorPrefix = errorField == NULL ? string() : string("Subfield '") + field + "': ";
+        if(errorField == NULL)
+          errorField = field;
         buf.clear();
         if(!dict[field].is_array()) {
-          reportErrorForId(rbase.id, field, "Must be an array of GTP board vertices");
+          reportErrorForId(rbase.id, errorField, errorPrefix + "Must be an array of GTP board vertices");
           return false;
         }
         for(auto& elt : dict[field]) {
@@ -973,7 +983,7 @@ int MainCmds::analysis(const vector<string>& args) {
           }
           catch(nlohmann::detail::exception& e) {
             (void)e;
-            reportErrorForId(rbase.id, field, "Must be an array of GTP board vertices");
+            reportErrorForId(rbase.id, errorField, errorPrefix + "Must be an array of GTP board vertices");
             return false;
           }
 
@@ -981,7 +991,7 @@ int MainCmds::analysis(const vector<string>& args) {
           if(!Location::tryOfString(s, boardXSize, boardYSize, loc) ||
              (!allowPass && loc == Board::PASS_LOC) ||
              (loc == Board::NULL_LOC)) {
-            reportErrorForId(rbase.id, field, "Could not parse board location: " + s);
+            reportErrorForId(rbase.id, errorField, errorPrefix + "Could not parse board location: " + s);
             return false;
           }
           buf.push_back(loc);
@@ -1332,11 +1342,11 @@ int MainCmds::analysis(const vector<string>& args) {
           vector<Loc> parsedLocs;
           int64_t untilDepth;
           bool suc;
-          suc = parsePlayer(avoidParams, "player", avoidPla);
+          suc = parsePlayer(avoidParams, "player", avoidPla, field.c_str());
           if(!suc) { failed = true; break; }
-          suc = parseBoardLocs(avoidParams, "moves", parsedLocs, true);
+          suc = parseBoardLocs(avoidParams, "moves", parsedLocs, true, field.c_str());
           if(!suc) { failed = true; break; }
-          suc = parseInteger(avoidParams, "untilDepth", untilDepth, 1, 1000000000, "Must be a positive integer");
+          suc = parseInteger(avoidParams, "untilDepth", untilDepth, 1, 1000000000, "Must be a positive integer", field.c_str());
           if(!suc) { failed = true; break; }
 
           //For allowMoves, at most one entry per player is permitted. Two entries for the same player would be
