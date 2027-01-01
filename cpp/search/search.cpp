@@ -793,10 +793,11 @@ void Search::beginSearch(bool pondering) {
 
   if(searchParams.rootSymmetryPruning) {
     const std::vector<int>& avoidMoveUntilByLoc = rootPla == P_BLACK ? avoidMoveUntilByLocBlack : avoidMoveUntilByLocWhite;
-    if(rootPruneOnlySymmetries.size() > 0)
-      SymmetryHelpers::markDuplicateMoveLocs(rootBoard,rootHistory,&rootPruneOnlySymmetries,avoidMoveUntilByLoc,rootSymDupLoc,rootSymmetries);
-    else
-      SymmetryHelpers::markDuplicateMoveLocs(rootBoard,rootHistory,NULL,avoidMoveUntilByLoc,rootSymDupLoc,rootSymmetries);
+    const std::vector<int>& oppAvoidMoveUntilByLoc = rootPla == P_BLACK ? avoidMoveUntilByLocWhite : avoidMoveUntilByLocBlack;
+    SymmetryHelpers::markDuplicateMoveLocs(
+      rootBoard,rootHistory,rootPruneOnlySymmetries.empty() ? NULL : &rootPruneOnlySymmetries,
+      avoidMoveUntilByLoc,oppAvoidMoveUntilByLoc,rootSymDupLoc,rootSymmetries
+    );
   }
   else {
     //Just in case, don't leave the values undefined.

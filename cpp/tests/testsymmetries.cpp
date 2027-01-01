@@ -823,12 +823,42 @@ void Tests::runBoardSymmetryTests() {
     bool isSymDupLoc[Board::MAX_ARR_SIZE];
     vector<int> validSymmetries;
     vector<int> avoidMoves;
-    SymmetryHelpers::markDuplicateMoveLocs(board,hist,onlySymmetries,avoidMoves,isSymDupLoc,validSymmetries);
+    SymmetryHelpers::markDuplicateMoveLocs(board,hist,onlySymmetries,avoidMoves,{},isSymDupLoc,validSymmetries);
     out << board << endl;
     printMarkedSymDupArea(board,isSymDupLoc,validSymmetries);
   };
 
   const char* name = "Testing SymmetryHelpers::markDuplicateMoveLocs";
+  {
+    //On an empty board Q16 and D16 are equivalent, unless a later move breaks the symmetry.
+    Board board(19,19);
+    BoardHistory hist(board,P_BLACK,Rules::getTrompTaylorish(),0,BoardHistoryModes(false,false));
+    Loc q16 = Location::ofString("Q16",board);
+    Loc d16 = Location::ofString("D16",board);
+    Loc c6 = Location::ofString("C6",board);
+    Loc r6 = Location::ofString("R6",board);
+    vector<int> black(Board::MAX_ARR_SIZE,1);
+    black[q16] = black[d16] = 0;
+    vector<int> white(Board::MAX_ARR_SIZE,2);
+    white[c6] = 0;
+    bool isSymDupLoc[Board::MAX_ARR_SIZE];
+    vector<int> validSymmetries;
+    auto check = [&](bool equivalent) {
+      SymmetryHelpers::markDuplicateMoveLocs(board,hist,NULL,black,white,isSymDupLoc,validSymmetries);
+      testAssert(!isSymDupLoc[q16]);
+      testAssert(isSymDupLoc[d16] == equivalent);
+    };
+    //White must reply C6. Mirroring Q16 C6 to D16 R6 would violate the restriction.
+    check(false);
+    white[r6] = 0;
+    check(true);
+    //Black plays again at depth 2, so only a ban extending beyond that depth matters.
+    black[c6] = 2;
+    check(true);
+    black[c6] = 3;
+    check(false);
+  }
+
   {
     out << "Fully symmetric board" << endl;
     Board board = Board::parseBoard(9,9,R"%%(
