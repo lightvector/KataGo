@@ -22839,6 +22839,12 @@ Cap of 1 is rejected: 1
 : GPU 0 finishing, processed 0 rows 0 batches
 
 ===================================================================
+Analysis data with a minimum number of moves leaves out avoided moves
+===================================================================
+: Initializing neural net buffer to be size 19 * 19 allowing smaller boards
+: GPU 0 finishing, processed 0 rows 0 batches
+
+===================================================================
 Board size distribution
 ===================================================================
 2x2 7328

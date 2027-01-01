@@ -2912,6 +2912,69 @@ x.x.x
 
   {
     cout << "===================================================================" << endl;
+    cout << "Analysis data with a minimum number of moves leaves out avoided moves" << endl;
+    cout << "===================================================================" << endl;
+
+    NNEvaluator* nnEval = startNNEval(modelFile,logger,"",NNPos::MAX_BOARD_LEN,NNPos::MAX_BOARD_LEN,0,true,false,false,true,false);
+    Rules rules = Rules::getTrompTaylorish();
+    const string asymmetricBoard = R"%%(
+.......
+..x....
+.......
+.....o.
+.......
+.......
+.......
+)%%";
+    const string symmetricBoard = R"%%(
+.......
+.......
+.......
+...x...
+.......
+.......
+.......
+)%%";
+
+    for(const string& boardStr: {asymmetricBoard,symmetricBoard}) {
+      Board board = Board::parseBoard(7,7,boardStr);
+      vector<Loc> specifiedLocs = {Location::ofString("B3",board), Location::ofString("E2",board), Location::ofString("C5",board)};
+      for(bool isAllow: {false,true}) {
+        vector<int> avoid(Board::MAX_ARR_SIZE, isAllow ? 1 : 0);
+        for(Loc loc: specifiedLocs)
+          avoid[loc] = isAllow ? 0 : 1;
+
+        SearchParams params;
+        params.maxVisits = 2;
+        params.rootSymmetryPruning = true;
+        Search search(params, nnEval, &logger, "minMovesSeed");
+        BoardHistory hist(board,P_BLACK,rules,0,BoardHistoryModes(false,false));
+        search.setPosition(P_BLACK,board,hist);
+        search.setAvoidMoveUntilByLoc(avoid,avoid);
+        search.runWholeSearch(P_BLACK);
+
+        const int minMoves = 20;
+        vector<AnalysisData> buf;
+        search.getAnalysisData(buf,minMoves,false,5,true);
+        std::set<Loc> locs;
+        for(const AnalysisData& data: buf) {
+          testAssert(avoid[data.move] == 0);
+          locs.insert(data.move);
+        }
+        testAssert(locs.size() == buf.size());
+        if(isAllow)
+          testAssert(locs.size() == specifiedLocs.size());
+        else
+          testAssert(locs.size() >= minMoves);
+      }
+    }
+
+    delete nnEval;
+    cout << endl;
+  }
+
+  {
+    cout << "===================================================================" << endl;
     cout << "Board size distribution" << endl;
     cout << "===================================================================" << endl;
     ConfigParser cfg;

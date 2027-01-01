@@ -1128,7 +1128,9 @@ void Search::getAnalysisData(
       buf[i].weightFactor = statsBuf[i].weightAdjusted;
   }
 
-  //Fill the rest of the moves directly from policy
+  const std::vector<int>& avoidMoveUntilByLoc = rootPla == P_BLACK ? avoidMoveUntilByLocBlack : avoidMoveUntilByLocWhite;
+
+  //Fill the rest of the moves directly from policy, except for moves that the search was told to avoid at the root
   if(numChildren < minMovesToTryToGet) {
     //A bit inefficient, but no big deal
     for(int i = 0; i<minMovesToTryToGet - numChildren; i++) {
@@ -1147,6 +1149,12 @@ void Search::getAnalysisData(
         }
         if(alreadyUsed)
           continue;
+
+        if(isRoot && avoidMoveUntilByLoc.size() > 0) {
+          Loc loc = NNPos::posToLoc(pos,rootBoard.x_size,rootBoard.y_size,nnXLen,nnYLen);
+          if(avoidMoveUntilByLoc[loc] > 0)
+            continue;
+        }
 
         bestPos = pos;
         bestPolicy = policyProbs[pos];
@@ -1173,7 +1181,6 @@ void Search::getAnalysisData(
         Loc symMove = SymmetryHelpers::getSymLoc(data.move, rootBoard, symmetry);
         if(contains(isDone,symMove))
           continue;
-        const std::vector<int>& avoidMoveUntilByLoc = rootPla == P_BLACK ? avoidMoveUntilByLocBlack : avoidMoveUntilByLocWhite;
         if(avoidMoveUntilByLoc.size() > 0 && avoidMoveUntilByLoc[symMove] > 0)
           continue;
 

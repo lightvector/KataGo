@@ -265,6 +265,9 @@ struct Search {
   void setPlayerAndClearHistory(Player pla);
   void setPlayerIfNew(Player pla);
   void setKomiIfNew(float newKomi); //Does not clear history, does clear search unless komi is equal.
+  //Known limitation: with rootSymmetryPruning on a symmetric board, a hint has no effect if it is one of the copies of a
+  //move that are pruned, and the copy that is searched instead does not count as the hint. Selfplay never uses
+  //rootSymmetryPruning, so this only affects evalsgf and viewstartposes.
   void setRootHintLoc(Loc hintLoc);
   void setAvoidMoveUntilByLoc(const std::vector<int>& bVec, const std::vector<int>& wVec);
   void setAvoidMoveUntilRescaleRoot(bool b);
