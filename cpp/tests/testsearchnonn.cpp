@@ -32,11 +32,11 @@ static void testSubtreePolicyBias(Search& search) {
   const int pass = search.getPos(Board::PASS_LOC);
 
   SubtreeValueBiasTable table(8);
-  testAssert(table.policyEntries.empty());
-  table.enablePolicy();
-  auto writer = table.getPolicy(P_WHITE,origin,board);
-  auto reader = table.getPolicy(P_WHITE,origin,board);
-  auto unrelated = table.getPolicy(P_BLACK,origin,board);
+  testAssert(table.policyBiasEntries.empty());
+  table.enablePolicyBias();
+  auto writer = table.getPolicyBias(P_WHITE,origin,board);
+  auto reader = table.getPolicyBias(P_WHITE,origin,board);
+  auto unrelated = table.getPolicyBias(P_BLACK,origin,board);
   float p[NNPos::MAX_NN_POLICY_SIZE] = {};
   float buf[NNPos::MAX_NN_POLICY_SIZE];
   p[a] = p[b] = 0.375f;
@@ -66,9 +66,6 @@ static void testSubtreePolicyBias(Search& search) {
   testAssert(reader->adjust(search,p,buf) == p);
   writer->update(search,p,children,1);
   testAssert(reader->adjust(search,p,buf) == p);
-  search.searchParams = params;
-  search.searchParams.subtreeValueBiasPriorWeight = 2.5;
-  testAssert(search.searchParams != params && search.searchParams.getHash() != params.getHash());
   search.searchParams = params;
 }
 

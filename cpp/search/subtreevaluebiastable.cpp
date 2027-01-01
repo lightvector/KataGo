@@ -47,7 +47,7 @@ SubtreeValueBiasTable::~SubtreeValueBiasTable() {
 }
 
 void SubtreeValueBiasTable::clearUnusedSynchronous() {
-  for(auto& submap: policyEntries) {
+  for(auto& submap: policyBiasEntries) {
     for(auto it = submap.begin(); it != submap.end();) {
       if(it->second.use_count() <= 1)
         it = submap.erase(it);
@@ -126,20 +126,20 @@ struct SubtreePolicyEntry {
   }
 };
 
-void SubtreeValueBiasTable::enablePolicy() {
-  if(policyEntries.empty())
-    policyEntries.resize(entries.size());
+void SubtreeValueBiasTable::enablePolicyBias() {
+  if(policyBiasEntries.empty())
+    policyBiasEntries.resize(entries.size());
 }
 
-std::unique_ptr<SubtreePolicyBias> SubtreeValueBiasTable::getPolicy(Player pla, Loc loc, const Board& board) {
+std::unique_ptr<SubtreePolicyBias> SubtreeValueBiasTable::getPolicyBias(Player pla, Loc loc, const Board& board) {
   //Post-move 5x5 pattern at the previous move. The absolute point keeps
   //edge distances and the coordinates of all replies consistent.
   Hash128 hash = ZOBRIST_MOVE_LOCS[loc][1] ^ patternHasher.getHash(board,loc,pla);
   if(board.ko_loc != Board::NULL_LOC)
     hash ^= ZOBRIST_KO_BAN[board.ko_loc];
-  uint32_t shard = (uint32_t)(hash.hash0 % policyEntries.size());
+  uint32_t shard = (uint32_t)(hash.hash0 % policyBiasEntries.size());
   std::lock_guard<std::mutex> lock(mutexPool->getMutex(shard));
-  auto& entry = policyEntries[shard][hash];
+  auto& entry = policyBiasEntries[shard][hash];
   if(!entry)
     entry = std::make_shared<SubtreePolicyEntry>();
   return std::make_unique<SubtreePolicyBias>(loc,entry);
@@ -165,7 +165,7 @@ void SubtreePolicyBias::remove(double proportion) {
   subtractLocked(proportion);
 }
 
-bool SubtreePolicyBias::replace(const Reply* replies, int count, double weight) {
+void SubtreePolicyBias::replace(const Reply* replies, int count, double weight) {
   std::lock_guard<std::mutex> lock(entry->mutex);
   subtractLocked(1.0);
   for(int i = 0; i<count; i++) {
@@ -180,26 +180,30 @@ bool SubtreePolicyBias::replace(const Reply* replies, int count, double weight) 
     lastWeight = weight;
     entry->totalWeight += weight;
   }
-  return numLast > 0;
 }
 
 namespace {
+//Replies are tracked within this many points of the previous move, in both x and y.
+constexpr int POLICY_WINDOW_RADIUS = 4;
+//Pseudo-weight of zero correction, shrinking corrections based on little child weight or few contributions.
 constexpr double POLICY_PRIOR_WEIGHT = 6.0;
+//Skip windows whose total prior policy is at most this.
 constexpr double MIN_LOCAL_MASS = 0.05;
+//A node contributes only once its local children have at least this much weight.
 constexpr double MIN_CHILD_WEIGHT = 5.0;
+//A node reads corrections only once other nodes have contributed at least this much weight.
 constexpr double MIN_OTHER_WEIGHT = 4.0;
 
 struct ReplyWindow {
   int xSize, x0, x1, y0, y1;
 
   ReplyWindow(const Board& board, Loc loc) : xSize(board.x_size) {
-    const int radius = 4;
     int x = Location::getX(loc,xSize);
     int y = Location::getY(loc,xSize);
-    x0 = std::max(0,x-radius);
-    x1 = std::min(xSize-1,x+radius);
-    y0 = std::max(0,y-radius);
-    y1 = std::min(board.y_size-1,y+radius);
+    x0 = std::max(0,x-POLICY_WINDOW_RADIUS);
+    x1 = std::min(xSize-1,x+POLICY_WINDOW_RADIUS);
+    y0 = std::max(0,y-POLICY_WINDOW_RADIUS);
+    y1 = std::min(board.y_size-1,y+POLICY_WINDOW_RADIUS);
   }
 
   bool contains(Loc loc) const {
@@ -269,8 +273,7 @@ void SubtreePolicyBias::update(
     replies[k].loc = loc;
     replies[k].delta = delta;
   }
-  if(replace(replies,n,weight))
-    search.policyBiasNumWrites.fetch_add(1,std::memory_order_relaxed);
+  replace(replies,n,weight);
 }
 
 const float* SubtreePolicyBias::adjust(const Search& search, const float* policy, float* scratch) const {
@@ -309,17 +312,11 @@ const float* SubtreePolicyBias::adjust(const Search& search, const float* policy
   }
   if(!anyChange)
     return policy;
-  double newMass = window.mass(search,scratch);
-  double renorm = mass / newMass;
-  double shift = 0.0;
+  //Keep the window's total policy mass unchanged.
+  double renorm = mass / window.mass(search,scratch);
   window.each(search,[&](int pos) {
-    if(scratch[pos] > 0) {
+    if(scratch[pos] > 0)
       scratch[pos] = (float)(scratch[pos] * renorm);
-      shift += std::abs((double)scratch[pos] - (double)policy[pos]);
-    }
   });
-  search.policyBiasNumReads.fetch_add(1,std::memory_order_relaxed);
-  search.policyBiasShiftMicros.fetch_add((int64_t)std::llround(shift * 1e6),std::memory_order_relaxed);
-  search.policyBiasInflateMicros.fetch_add((int64_t)std::llround((newMass / mass - 1.0) * 1e6),std::memory_order_relaxed);
   return scratch;
 }

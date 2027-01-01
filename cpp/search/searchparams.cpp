@@ -86,7 +86,6 @@ SearchParams::SearchParams()
    subtreeValueBiasTableNumShards(65536),
    subtreeValueBiasFreeProp(0.8),
    subtreeValueBiasWeightExponent(0.5),
-   subtreeValueBiasPriorWeight(0.0),
    subtreePolicyBiasFactor(0.0),
    useEvalCache(false),
    evalCacheMinVisits(100),
@@ -226,7 +225,6 @@ bool SearchParams::operator==(const SearchParams& other) const {
     subtreeValueBiasTableNumShards == other.subtreeValueBiasTableNumShards &&
     subtreeValueBiasFreeProp == other.subtreeValueBiasFreeProp &&
     subtreeValueBiasWeightExponent == other.subtreeValueBiasWeightExponent &&
-    subtreeValueBiasPriorWeight == other.subtreeValueBiasPriorWeight &&
     subtreePolicyBiasFactor == other.subtreePolicyBiasFactor &&
 
     useEvalCache == other.useEvalCache &&
@@ -491,7 +489,6 @@ json SearchParams::changeableParametersToJson() const {
   ret["subtreeValueBiasTableNumShards"] = subtreeValueBiasTableNumShards;
   ret["subtreeValueBiasFreeProp"] = subtreeValueBiasFreeProp;
   ret["subtreeValueBiasWeightExponent"] = subtreeValueBiasWeightExponent;
-  ret["subtreeValueBiasPriorWeight"] = subtreeValueBiasPriorWeight;
   ret["subtreePolicyBiasFactor"] = subtreePolicyBiasFactor;
 
   // ret["useEvalCache"] = useEvalCache;
@@ -678,7 +675,6 @@ void SearchParams::printParams(std::ostream& out) const {
   PRINTPARAM(subtreeValueBiasTableNumShards);
   PRINTPARAM(subtreeValueBiasFreeProp);
   PRINTPARAM(subtreeValueBiasWeightExponent);
-  PRINTPARAM(subtreeValueBiasPriorWeight);
   PRINTPARAM(subtreePolicyBiasFactor);
 
   PRINTPARAM(useEvalCache);

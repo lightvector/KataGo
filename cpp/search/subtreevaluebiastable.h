@@ -37,7 +37,7 @@ private:
   double lastWeight = 0.0;
 
   void subtractLocked(double proportion);
-  bool replace(const Reply* replies, int count, double weight);
+  void replace(const Reply* replies, int count, double weight);
 };
 
 struct SubtreeValueBiasEntry {
@@ -48,7 +48,7 @@ struct SubtreeValueBiasEntry {
 
 struct SubtreeValueBiasTable {
   std::vector<std::map<Hash128,std::shared_ptr<SubtreeValueBiasEntry>>> entries;
-  std::vector<std::map<Hash128,std::shared_ptr<SubtreePolicyEntry>>> policyEntries;
+  std::vector<std::map<Hash128,std::shared_ptr<SubtreePolicyEntry>>> policyBiasEntries;
   MutexPool* mutexPool;
 
   SubtreeValueBiasTable(int32_t numShards);
@@ -57,10 +57,10 @@ struct SubtreeValueBiasTable {
   // ASSUMES there is no concurrent multithreading of this table or any of its entries,
   // and that all past mutations on this table or any of its entries are now visible to this thread.
   void clearUnusedSynchronous();
-  void enablePolicy();
+  void enablePolicyBias();
 
   //The board immediately AFTER playing loc, with pla to move.
-  std::unique_ptr<SubtreePolicyBias> getPolicy(Player pla, Loc loc, const Board& board);
+  std::unique_ptr<SubtreePolicyBias> getPolicyBias(Player pla, Loc loc, const Board& board);
 
   // The board specified here is expected to be the board BEFORE the move is played.
   std::shared_ptr<SubtreeValueBiasEntry> get(Player pla, Loc parentPrevMoveLoc, Loc prevMoveLoc, const Board& prevBoard);

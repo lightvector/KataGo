@@ -107,10 +107,6 @@ Search::Search(const SearchParams& params, NNEvaluator* nnEval, NNEvaluator* hum
    nodeTable(NULL),
    mutexPool(NULL),
    subtreeValueBiasTable(NULL),
-   policyBiasNumReads(0),
-   policyBiasNumWrites(0),
-   policyBiasShiftMicros(0),
-   policyBiasInflateMicros(0),
    numThreadsSpawned(0),
    threads(NULL),
    threadTasks(NULL),
@@ -767,17 +763,12 @@ void Search::beginSearch(bool pondering) {
   clearOldNNOutputs();
   computeRootValues();
 
-  policyBiasNumReads.store(0,std::memory_order_relaxed);
-  policyBiasNumWrites.store(0,std::memory_order_relaxed);
-  policyBiasShiftMicros.store(0,std::memory_order_relaxed);
-  policyBiasInflateMicros.store(0,std::memory_order_relaxed);
-
   //Prepare value bias table if we need it
   const bool useBiasTable = searchParams.subtreeValueBiasFactor != 0 || searchParams.subtreePolicyBiasFactor > 0;
   if(useBiasTable && subtreeValueBiasTable == NULL && !(searchParams.antiMirror && mirroringPla != C_EMPTY))
     subtreeValueBiasTable = new SubtreeValueBiasTable(searchParams.subtreeValueBiasTableNumShards);
   if(searchParams.subtreePolicyBiasFactor > 0 && subtreeValueBiasTable != NULL)
-    subtreeValueBiasTable->enablePolicy();
+    subtreeValueBiasTable->enablePolicyBias();
 
   //Prepare eval cache if we need it
   if(searchParams.useEvalCache && searchParams.useGraphSearch && evalCache == nullptr && mirroringPla == C_EMPTY) {
@@ -921,7 +912,7 @@ void Search::beginSearch(bool pondering) {
 
     //Recursively update all stats in the tree if we have dynamic score values
     //And also to clear out lastResponseBiasDeltaSum and lastResponseBiasWeight
-    if(searchParams.dynamicScoreUtilityFactor != 0 || useBiasTable || patternBonusTable != NULL) {
+    if(searchParams.dynamicScoreUtilityFactor != 0 || searchParams.subtreeValueBiasFactor != 0 || patternBonusTable != NULL) {
       recursivelyRecomputeStats(node);
       if(anyFiltered) {
         //Recursive stats recomputation resulted in us marking all nodes we have. Anything filtered is old now, delete it.
@@ -1006,7 +997,7 @@ SearchNode* Search::allocateOrFindNode(SearchThread& thread, Player nextPla, Loc
 
       if(searchParams.subtreePolicyBiasFactor > 0 && subtreeValueBiasTable != NULL &&
          bestChildMoveLoc != Board::PASS_LOC && bestChildMoveLoc != Board::NULL_LOC)
-        child->policyBias = subtreeValueBiasTable->getPolicy(nextPla, bestChildMoveLoc, thread.board);
+        child->policyBias = subtreeValueBiasTable->getPolicyBias(nextPla, bestChildMoveLoc, thread.board);
 
       if(searchParams.useEvalCache && searchParams.useGraphSearch && evalCache != nullptr && mirroringPla == C_EMPTY)
         child->evalCacheEntry = evalCache->find(getEvalCacheKey(child->graphHash));
@@ -1168,7 +1159,7 @@ void Search::recursivelyRecomputeStats(SearchNode& n) {
           double entryWeightSum = entry.weightSum;
           entry.entryLock.clear(std::memory_order_release);
           if(entryWeightSum > 0.001)
-            newUtilityAvg += searchParams.subtreeValueBiasFactor * entryDeltaUtilitySum / (entryWeightSum + searchParams.subtreeValueBiasPriorWeight);
+            newUtilityAvg += searchParams.subtreeValueBiasFactor * entryDeltaUtilitySum / entryWeightSum;
         }
         newUtilityAvg += getPatternBonus(node->patternBonusHash,getOpp(node->nextPla));
         double newUtilitySqAvg = newUtilityAvg * newUtilityAvg;
