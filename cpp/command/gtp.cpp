@@ -1314,7 +1314,9 @@ struct GTPEngine {
     string response;
     bool responseIsError = false;
     Loc moveLocToPlay = Board::NULL_LOC;
-    handleGenMoveResult(pla,bot->getSearchStopAndWait(),logger,gargs,args,genmoveMoveLoc,response,responseIsError,moveLocToPlay);
+    //Nothing can cancel this search, since this thread is the one that would read the next command.
+    int searchId = genmoveExpectedId.load();
+    handleGenMoveResult(pla,bot->getSearchStopAndWait(),searchId,logger,gargs,args,genmoveMoveLoc,response,responseIsError,moveLocToPlay);
     printGTPResponse(response,responseIsError);
     if(moveLocToPlay != Board::NULL_LOC && playChosenMove) {
       const bool allowNewPassForKo = true;
@@ -1355,7 +1357,7 @@ struct GTPEngine {
         printGTPResponse(response,responseIsError);
         return;
       }
-      handleGenMoveResult(pla,search,logger,gargs,args,moveLoc,response,responseIsError,moveLocToPlay);
+      handleGenMoveResult(pla,search,searchId,logger,gargs,args,moveLoc,response,responseIsError,moveLocToPlay);
       printGTPResponse(response,responseIsError);
     };
     launchGenMove(pla,gargs,args,onMove);
@@ -1446,6 +1448,7 @@ struct GTPEngine {
   void handleGenMoveResult(
     Player pla,
     Search* searchBot,
+    int searchId,
     Logger& logger,
     const GenmoveArgs& gargs,
     const AnalyzeArgs& args,
@@ -1485,7 +1488,21 @@ struct GTPEngine {
         double waitTime = gtpRand.nextGamma(2.0) * meanWait / 2.0;
         waitTime = std::min(waitTime,delayMoveMax);
         waitTime = std::max(waitTime,0.0001);
-        std::this_thread::sleep_for(std::chrono::duration<double>(waitTime));
+
+        //Wait in short steps, so that the wait ends soon after the search is cancelled. A cancellable search gets here
+        //with AsyncBot's lock held, so only look at the id and don't call anything on the bot that takes the lock.
+        const auto waitEnd = std::chrono::steady_clock::now() + std::chrono::duration<double>(waitTime);
+        while(searchId == genmoveExpectedId.load()) {
+          const auto now = std::chrono::steady_clock::now();
+          if(now >= waitEnd)
+            break;
+          std::this_thread::sleep_until(std::min(waitEnd, now + std::chrono::duration<double>(0.01)));
+        }
+        //Cancelled during the wait. Don't record anything about this search.
+        if(searchId != genmoveExpectedId.load()) {
+          response = args.analyzing ? "play cancelled" : "cancelled";
+          return;
+        }
       }
     }
 
