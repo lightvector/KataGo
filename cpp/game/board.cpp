@@ -800,6 +800,49 @@ int Board::setStonesTolerant(const std::vector<Move>& placements) {
   return numRemoved;
 }
 
+vector<string> Board::setStonesTolerantWithWarnings(const std::vector<Move>& placements) {
+  //The colors that the placements ask for, before removing any stones.
+  Color desiredColors[MAX_ARR_SIZE];
+  bool isPlaced[MAX_ARR_SIZE];
+  bool isConflicting[MAX_ARR_SIZE];
+  for(int i = 0; i<MAX_ARR_SIZE; i++) {
+    desiredColors[i] = colors[i];
+    isPlaced[i] = false;
+    isConflicting[i] = false;
+  }
+  for(const Move& placement: placements) {
+    //Ignore the same placements that setStonesTolerant ignores.
+    if(placement.loc < 0 || placement.loc >= MAX_ARR_SIZE || colors[placement.loc] == C_WALL)
+      continue;
+    if(placement.pla != C_EMPTY && placement.pla != C_BLACK && placement.pla != C_WHITE)
+      continue;
+    if(isPlaced[placement.loc] && desiredColors[placement.loc] != placement.pla)
+      isConflicting[placement.loc] = true;
+    isPlaced[placement.loc] = true;
+    desiredColors[placement.loc] = placement.pla;
+  }
+
+  int numRemoved = setStonesTolerant(placements);
+
+  string conflictingLocs;
+  string removedLocs;
+  for(int y = 0; y<y_size; y++) {
+    for(int x = 0; x<x_size; x++) {
+      Loc loc = Location::getLoc(x,y,x_size);
+      if(isConflicting[loc])
+        conflictingLocs += " " + Location::toString(loc,*this);
+      if(desiredColors[loc] != colors[loc])
+        removedLocs += " " + Location::toString(loc,*this);
+    }
+  }
+  vector<string> warnings;
+  if(conflictingLocs.size() > 0)
+    warnings.push_back("Different colors were specified for the same location, using the last one for each of:" + conflictingLocs);
+  if(numRemoved > 0)
+    warnings.push_back("Removed stones that have no liberties:" + removedLocs);
+  return warnings;
+}
+
 //Attempts to play the specified move. Returns true if successful, returns false if the move was illegal.
 bool Board::playMove(Loc loc, Player pla, bool isMultiStoneSuicideLegal)
 {

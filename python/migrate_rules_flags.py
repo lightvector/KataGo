@@ -21,6 +21,8 @@ Only these config keys change. Weights, optimizer state, training state and the 
 are, and training itself does not read these keys, so a run continues from the migrated checkpoint exactly as before.
 Training saves the config it loaded, so later checkpoints of the run, forks copied from it, and exports keep the keys.
 
+Checkpoints with a model version below 15 are refused, since they cannot be exported with these keys set.
+
 The output may be the same path as the input: it is written to a temporary file and then renamed into place.
 Running it again on an already migrated checkpoint changes nothing.
 """
@@ -50,6 +52,13 @@ if "config" not in data:
     raise RuntimeError(f"{checkpoint_path} has no model config to migrate")
 
 config = data["config"]
+# export_model_pytorch.py writes these keys only in model version 17. It can export versions 15 and 16 as 17, but not
+# older versions, even with -export-14-as-15.
+if config["version"] < 15:
+    raise RuntimeError(
+        f"{checkpoint_path} has model version {config['version']}, but only version 15 and later can be exported with "
+        "these keys set. Nothing was written."
+    )
 for key in keys_to_set:
     print(f"{key}: {config.get(key)!r} -> True")
     config[key] = True

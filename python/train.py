@@ -135,7 +135,7 @@ if __name__ == "__main__":
     optional_args.add_argument('-stop-when-train-bucket-limited', help='Terminate due to train bucket rather than waiting for more', required=False, action='store_true')
     optional_args.add_argument('-max-val-samples', help='Approx max of validation samples per epoch', type=int, required=False)
     optional_args.add_argument('-data-prefetch-depth', help='Number of training data files to prefetch ahead of the one being consumed, to hide disk+decompress latency at file boundaries. Memory scales linearly with this (each in-flight file holds its full expanded arrays in RAM, per rank).', type=int, default=1, required=False)
-    optional_args.add_argument('-randomize-val', help='Randomize order of validation files', required=False, action='store_true')
+    optional_args.add_argument('-randomize-val', help='Randomize the order of validation files and the symmetries and history masking applied to them, instead of using the same ones every time', required=False, action='store_true')
     optional_args.add_argument('-no-export', help='Do not export models', required=False, action='store_true')
     optional_args.add_argument('-no-longterm-checkpoints', help='Do not save the periodic archival checkpoints in longterm_checkpoints/', required=False, action='store_true')
     optional_args.add_argument('-no-repeat-files', help='Track what shuffled data was used and do not repeat, even when killed and resumed', required=False, action='store_true')
@@ -1984,7 +1984,8 @@ def _main_impl(rank: int, world_size: int, args, multi_gpu_device_ids, readpipes
                         device=device,
                         randomize_symmetries=True,
                         include_meta=raw_model.get_has_metadata_encoder(),
-                        model_config=model_config
+                        model_config=model_config,
+                        seed=None if randomize_val else 0,
                     ):
                         if use_amp:
                             with autocast("cuda", dtype=amp_dtype):

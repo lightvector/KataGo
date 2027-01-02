@@ -49,7 +49,7 @@ int MainCmds::testgpuerror(const vector<string>& args) {
     cmd.add(positionsFileArg);
     TCLAP::ValueArg<double> fp32ToleranceFactorArg("","fp32-tolerance-factor","Multiply the allowed fp32 errors vs the reference by this, default 1",false,1.0,"FACTOR");
     cmd.add(fp32ToleranceFactorArg);
-    TCLAP::ValueArg<double> fp16ToleranceFactorArg("","fp16-tolerance-factor","Multiply the allowed fp16 errors vs the reference by this, default 1",false,1.0,"FACTOR");
+    TCLAP::ValueArg<double> fp16ToleranceFactorArg("","fp16-tolerance-factor","Multiply the allowed fp16 or INT8 errors vs the reference by this, default 1",false,1.0,"FACTOR");
     cmd.add(fp16ToleranceFactorArg);
 
     cmd.setShortUsageArgLimit();

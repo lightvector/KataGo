@@ -74,6 +74,8 @@ Explanation of fields (including some optional fields not present in the above q
      * Leave this array empty if you have an initial position with no move history (do not make up an arbitrary or "fake" order of moves).
    * `initialStones (list of [player string, location string] tuples)`: Optional. Specifies stones already on the board at the start of the game. For example, these could be handicap stones. Or, you could use this to specify a midgame position or whole-board tsumego that does not have a move history.
      * If you know the real game moves that reached a position, using `moves` is usually preferable to specifying all the stones here while leaving `moves` as an empty array, since using `moves` ensures correct ko/superko handling, and the neural net may also take into account the move history in its future predictions.
+     * Do not list the moves of a game here. Captures are not played out, so stones that were captured during the game would still be on the board. Use `moves` instead.
+     * Any stones that have no liberties once all the initial stones are placed are removed, with a warning. If both a black and a white stone are given for the same location, the last one is used, with a warning.
    * `initialPlayer (player string)`: Optional. Specifies the player to use for analyzing the first turn (turn 0) of the game, which can be useful if `moves` is an empty list.
    * `rules (string or JSON)`: Required. Specify the rules for the game using either a shorthand string or a full JSON object.
      * See the documentation of `kata-get-rules` and `kata-set-rules` in [GTP Extensions](./GTP_Extensions.md) for a description of supported rules.

@@ -1,0 +1,7 @@
+{"id":"legal","initialStones":[["B","C3"],["W","G7"],["B","C3"]],"moves":[],"rules":"tromp-taylor","komi":7.5,"boardXSize":9,"boardYSize":9,"maxVisits":5}
+{"id":"noliberties","initialStones":[["W","A1"],["B","A2"],["B","B1"]],"moves":[],"rules":"tromp-taylor","komi":7.5,"boardXSize":9,"boardYSize":9,"maxVisits":5}
+{"id":"nolibertiesbothcolors","initialStones":[["B","A1"],["W","A2"],["W","B1"],["B","A3"],["B","B2"],["B","C1"]],"moves":[],"rules":"tromp-taylor","komi":7.5,"boardXSize":9,"boardYSize":9,"maxVisits":5}
+{"id":"conflict","initialStones":[["B","D4"],["W","E5"],["W","D4"]],"moves":[["B","C3"]],"rules":"tromp-taylor","komi":7.5,"boardXSize":9,"boardYSize":9,"maxVisits":5}
+{"id":"illegalmove","initialStones":[["B","A2"],["B","B1"],["W","A1"],["W","D4"]],"moves":[["B","D4"]],"rules":"tromp-taylor","komi":7.5,"boardXSize":9,"boardYSize":9,"maxVisits":5}
+{"id":"gameasmoves","moves":[["B","A2"],["W","A1"],["B","E5"],["W","A3"],["B","B1"],["W","B2"],["B","F5"],["W","C1"]],"rules":"tromp-taylor","komi":7.5,"boardXSize":9,"boardYSize":9,"maxVisits":5}
+{"id":"gameasinitialstones","initialStones":[["B","A2"],["W","A1"],["B","E5"],["W","A3"],["B","B1"],["W","B2"],["B","F5"],["W","C1"]],"moves":[],"rules":"tromp-taylor","komi":7.5,"boardXSize":9,"boardYSize":9,"maxVisits":5}

@@ -191,6 +191,23 @@ def apply_preferred_blas():
     torch.backends.cuda.preferred_blas_library(blas)
 
 
+def disable_compiled_backward_autocast():
+    """Make compiled models run each backward op in the precision of its forward op, as uncompiled models do.
+
+    By default torch.compile assumes that backward() is called inside the autocast region of the forward pass. The backward
+    matmuls of the output heads then run in FP16 even though the heads disable autocast to run in FP32.
+    This is a global setting that is read when a model is first traced, so it must be set before the first forward pass.
+    """
+    import torch._functorch.config
+    if hasattr(torch._functorch.config, "backward_pass_autocast"):
+        torch._functorch.config.backward_pass_autocast = "off"
+    else:
+        logging.warning(
+            "This PyTorch version has no backward_pass_autocast setting, so the compiled backward pass of the output "
+            "heads may run in FP16 instead of FP32"
+        )
+
+
 def wrap_model_for_training(raw_model, device, world_size: int, no_compile: bool):
     """Apply torch.compile and DDP without changing ownership of raw_model.
 
@@ -199,6 +216,7 @@ def wrap_model_for_training(raw_model, device, world_size: int, no_compile: bool
     apply_preferred_blas()
     compile_mode = None if no_compile else get_compile_mode()
     if not no_compile:
+        disable_compiled_backward_autocast()
         configure_model_for_compile(raw_model)
     if world_size <= 1:
         logging.info(

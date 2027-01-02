@@ -2256,6 +2256,11 @@ bool NeuralNet::isUsingFP16(const ComputeHandle* handle) {
   return false;
 }
 
+bool NeuralNet::isUsingInt8(const ComputeHandle* handle) {
+  (void)handle;
+  return false;
+}
+
 bool NeuralNet::setIsWarmup(const ComputeHandle* handle, bool isWarmup) {
   (void)handle;
   (void)isWarmup;
@@ -2265,6 +2270,11 @@ bool NeuralNet::setIsWarmup(const ComputeHandle* handle, bool isWarmup) {
 NeuralNet::WarmupConfig NeuralNet::getWarmupConfig(const ComputeHandle* handle) {
   (void)handle;
   return WarmupConfig();
+}
+
+bool NeuralNet::isLastOutputRepeatable(const ComputeHandle* handle) {
+  (void)handle;
+  return true;
 }
 
 void NeuralNet::getOutput(

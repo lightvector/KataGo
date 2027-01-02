@@ -38,6 +38,7 @@ struct NNRawStats {
   double whiteWinLoss;
   double whiteScoreMean;
   double policyEntropy;
+  bool usedInt8 = false; //Whether the neural net evaluation used INT8 for some parts of the net
 };
 
 //Info about the post-game reanalysis (full re-search) of a position that originally got only a cheap search.
@@ -274,7 +275,9 @@ struct TrainingWriteBuffers {
   //C71: Backend of the KataGo that wrote this row: 1 = CUDA, 2 = TensorRT, 3 = ROCm, 4 = Metal, 5 = OpenCL,
   //6 = Eigen, 7 = ONNX, 8 = no neural net backend.
   //C70 and C71 are zero in data from versions before 1.19.0, which left them unused.
-  //C72-79: Unused, zero-filled.
+  //C72: 1 if the neural net evaluations for this row used INT8 for some parts of the net. Zero in data from versions
+  //that did not support INT8, which left this channel unused.
+  //C73-79: Unused, zero-filled.
 
   NumpyBuffer<float> globalTargetsNC;
 

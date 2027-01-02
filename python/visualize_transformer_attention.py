@@ -18,6 +18,7 @@ from tkinter import ttk
 
 import numpy as np
 import torch
+from sgfmill import sgf as Sgf
 
 sys.path.append(".")
 from katago.game.board import Board
@@ -84,8 +85,15 @@ def load_sgf_to_game(sgf_path):
                 rules[key] = val
 
     gs = GameState(board_size, rules)
-    for pla, loc in setup:
-        gs.board.set_stone(pla, loc)
+    # load_sgf_moves_exn returns the setup stones of the root node followed by any opening moves that black plays in a row.
+    with open(sgf_path, "rb") as f:
+        black_stones, white_stones, _ = Sgf.Sgf_game.from_bytes(f.read()).get_root().get_setup_stones()
+    num_root_stones = len(black_stones) + len(white_stones)
+    num_removed = gs.board.set_stones_tolerant([(loc, pla) for pla, loc in setup[:num_root_stones]])
+    if num_removed > 0:
+        print(f"WARNING: Illegal setup in {sgf_path}: removed {num_removed} stone(s) that have no liberties")
+    for pla, loc in setup[num_root_stones:]:
+        gs.board.play(pla, loc)
     # Rebuild boards history after setup
     gs.boards = [gs.board.copy()]
 

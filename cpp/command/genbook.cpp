@@ -455,7 +455,8 @@ static void maybeParseBonusFile(
           }
 
         }
-      }
+      },
+      &logger
     );
 
     XYSize xySize = sgf->getXYSize();
@@ -1944,7 +1945,8 @@ int MainCmds::genbook(const vector<string>& args) {
               Global::int64ToString(variationsAdded)
             );
           }
-        }
+        },
+        &logger
       );
       logger.write(
         "Tracing sgf, variationsAdded " +

@@ -81,18 +81,24 @@ class KataGo:
 
         # print(json.dumps(query))
 
-        line = ""
-        while line == "":
-            if self.katago.poll():
+        while True:
+            line = self.katago.stdout.readline()
+            if line == b"":
+                # End of output: katago exited, whatever its exit code. Leave time for its last stderr output to print.
                 time.sleep(1)
                 raise Exception("Unexpected katago exit")
-            line = self.katago.stdout.readline()
             line = line.decode().strip()
             # print("Got: " + line)
-        response = json.loads(line)
+            if line == "":
+                continue
+            response = json.loads(line)
+            # Warnings are separate messages that come in addition to the response to the query.
+            if "warning" in response:
+                print("KataGo warning: ", line)
+                continue
 
-        # print(response)
-        return response
+            # print(response)
+            return response
 
 if __name__ == "__main__":
     description = """

@@ -325,6 +325,8 @@ int MainCmds::benchmark(const vector<string>& args) {
   std::unique_ptr<CompactSgf> sgf;
   if(sgfFile != "") {
     sgf = CompactSgf::loadFile(sgfFile);
+    for(const string& warning: sgf->getInitialSetupWarnings())
+      logger.write("WARNING: Illegal setup in " + sgfFile + ": " + warning);
   }
   else {
     if(boardSize == -1) {

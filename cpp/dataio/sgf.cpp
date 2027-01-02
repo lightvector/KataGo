@@ -823,7 +823,7 @@ void Sgf::loadAllUniquePositions(
     samples.push_back(sample);
   };
 
-  iterAllUniquePositions(uniqueHashes,hashComments,hashParent,flipIfPassOrWFirst,allowGameOver,rand,f,tolerateIllegalMoves);
+  iterAllUniquePositions(uniqueHashes,hashComments,hashParent,flipIfPassOrWFirst,allowGameOver,rand,f,NULL,tolerateIllegalMoves);
 }
 
 void Sgf::iterAllUniquePositions(
@@ -834,6 +834,7 @@ void Sgf::iterAllUniquePositions(
   bool allowGameOver,
   Rand* rand,
   const std::function<void(PositionSample&,const BoardHistory&,const std::string&)>& f,
+  Logger* logger,
   bool tolerateIllegalMoves
 ) const {
   XYSize size = getXYSize();
@@ -854,7 +855,7 @@ void Sgf::iterAllUniquePositions(
   bool isRoot = true;
   bool requireUnique = true;
   iterAllPositionsHelper(
-    board,hist,nextPla,rules,xSize,ySize,sampleBuf,uniqueHashes,requireUnique,hashComments,hashParent,flipIfPassOrWFirst,allowGameOver,tolerateIllegalMoves,isRoot,fileName,rand,variationTraceNodesBranch,f
+    board,hist,nextPla,rules,xSize,ySize,sampleBuf,uniqueHashes,requireUnique,hashComments,hashParent,flipIfPassOrWFirst,allowGameOver,logger,tolerateIllegalMoves,isRoot,fileName,rand,variationTraceNodesBranch,f
   );
 }
 void Sgf::iterAllPositions(
@@ -862,6 +863,7 @@ void Sgf::iterAllPositions(
   bool allowGameOver,
   Rand* rand,
   const std::function<void(PositionSample&,const BoardHistory&,const std::string&)>& f,
+  Logger* logger,
   bool tolerateIllegalMoves
 ) const {
   XYSize size = getXYSize();
@@ -885,7 +887,7 @@ void Sgf::iterAllPositions(
   bool hashComments = false;
   bool hashParent = false;
   iterAllPositionsHelper(
-    board,hist,nextPla,rules,xSize,ySize,sampleBuf,uniqueHashes,requireUnique,hashComments,hashParent,flipIfPassOrWFirst,allowGameOver,tolerateIllegalMoves,isRoot,fileName,rand,variationTraceNodesBranch,f
+    board,hist,nextPla,rules,xSize,ySize,sampleBuf,uniqueHashes,requireUnique,hashComments,hashParent,flipIfPassOrWFirst,allowGameOver,logger,tolerateIllegalMoves,isRoot,fileName,rand,variationTraceNodesBranch,f
   );
 }
 
@@ -899,6 +901,7 @@ void Sgf::iterAllPositionsHelper(
   bool hashParent,
   bool flipIfPassOrWFirst,
   bool allowGameOver,
+  Logger* logger,
   bool tolerateIllegalMoves,
   bool isRoot,
   const std::string& rootFileName,
@@ -915,6 +918,13 @@ void Sgf::iterAllPositionsHelper(
     }
     trace << "forward " << nodeIdx;
     return trace.str();
+  };
+
+  auto warn = [logger](const string& message) {
+    if(logger != NULL)
+      logger->write(message);
+    if(logger == NULL || !(logger->isLoggingToStdout() || logger->isLoggingToStderr()))
+      cerr << (message + "\n") << std::flush;
   };
 
   // Interrupt and reset the board history, treating the current board as a fresh setup position, exactly the way
@@ -947,28 +957,11 @@ void Sgf::iterAllPositionsHelper(
       nodes[i]->accumPlacements(buf,xSize,ySize);
       int netStonesAdded = 0;
       if(buf.size() > 0) {
-        for(size_t j = 0; j<buf.size(); j++) {
-          if(board.colors[buf[j].loc] != C_EMPTY && buf[j].pla == C_EMPTY)
-            netStonesAdded--;
-          if(board.colors[buf[j].loc] == C_EMPTY && buf[j].pla != C_EMPTY)
-            netStonesAdded++;
-        }
-        if(tolerateIllegalMoves) {
-          // Apply the setup faithfully, then simultaneously remove any zero-liberty stones, warning if any were removed.
-          int numRemoved = board.setStonesTolerant(buf);
-          if(numRemoved > 0) {
-            cerr << "WARNING: Removed " << numRemoved << " zero-liberty stone(s) from illegal setup in " << rootFileName
-                 << " SGF trace (branches 0-indexed): " << buildTrace(i) << endl;
-          }
-        }
-        else {
-          bool suc = board.setStonesFailIfNoLibs(buf);
-          if(!suc) {
-            throw StringError(
-              "Illegal placements in " + rootFileName + " SGF trace (branches 0-indexed): " + buildTrace(i)
-            );
-          }
-        }
+        // Setups are not moves, so illegal ones are accepted with a warning regardless of tolerateIllegalMoves.
+        int numStonesBefore = board.numStonesOnBoard();
+        for(const string& warning: board.setStonesTolerantWithWarnings(buf))
+          warn("WARNING: Illegal setup in " + rootFileName + " SGF trace (branches 0-indexed): " + buildTrace(i) + ": " + warning);
+        netStonesAdded = board.numStonesOnBoard() - numStonesBefore;
       }
 
       if(buf.size() > 0 || (plColor != C_EMPTY && plColor != nextPla)) {
@@ -1048,10 +1041,10 @@ void Sgf::iterAllPositionsHelper(
       // that did nothing - leave the board unchanged but interrupt/reset history. Warn, and do not sample (the
       // position is unchanged from the prior node).
       if(tolerateIllegalMoves && !tolerantLegal) {
-        cerr << "WARNING: Skipping illegal move in " << rootFileName << " effective turn "
-             << ((int64_t)(hist.moveHistory.size())+hist.initialTurnNumber) << " move "
-             << Location::toString(moveLoc, board.x_size, board.y_size)
-             << " SGF trace (branches 0-indexed): " << buildTrace(i) << endl;
+        warn(
+          "WARNING: Skipping illegal move in " + rootFileName + " effective turn " + Global::int64ToString((int64_t)(hist.moveHistory.size())+hist.initialTurnNumber) + " move " +
+          Location::toString(moveLoc, board.x_size, board.y_size) + " SGF trace (branches 0-indexed): " + buildTrace(i)
+        );
         interruptHistoryLikeSetup();
         continue;
       }
@@ -1059,10 +1052,10 @@ void Sgf::iterAllPositionsHelper(
       // We will play the move (it is at least tolerant-legal). In tolerant mode, warn for simple ko violations only;
       // tolerated superko or multi-stone-suicide violations are played silently.
       if(tolerateIllegalMoves && simpleKoBanned) {
-        cerr << "WARNING: Tolerating simple ko violation in " << rootFileName << " effective turn "
-             << ((int64_t)(hist.moveHistory.size())+hist.initialTurnNumber) << " move "
-             << Location::toString(moveLoc, board.x_size, board.y_size)
-             << " SGF trace (branches 0-indexed): " << buildTrace(i) << endl;
+        warn(
+          "WARNING: Tolerating simple ko violation in " + rootFileName + " effective turn " + Global::int64ToString((int64_t)(hist.moveHistory.size())+hist.initialTurnNumber) + " move " +
+          Location::toString(moveLoc, board.x_size, board.y_size) + " SGF trace (branches 0-indexed): " + buildTrace(i)
+        );
       }
 
       // Any move that isn't fully legal under the rules in force interrupts history like a setup node would,
@@ -1100,7 +1093,7 @@ void Sgf::iterAllPositionsHelper(
     std::unique_ptr<BoardHistory> histCopy = std::make_unique<BoardHistory>(hist);
     variationTraceNodesBranch.emplace_back((int64_t)nodes.size(),(int64_t)i);
     children[i]->iterAllPositionsHelper(
-      *copy,*histCopy,nextPla,rules,xSize,ySize,sampleBuf,uniqueHashes,requireUnique,hashComments,hashParent,flipIfPassOrWFirst,allowGameOver,tolerateIllegalMoves,false,rootFileName,rand,variationTraceNodesBranch,f
+      *copy,*histCopy,nextPla,rules,xSize,ySize,sampleBuf,uniqueHashes,requireUnique,hashComments,hashParent,flipIfPassOrWFirst,allowGameOver,logger,tolerateIllegalMoves,false,rootFileName,rand,variationTraceNodesBranch,f
     );
     testAssert(variationTraceNodesBranch.size() > 0);
     variationTraceNodesBranch.erase(variationTraceNodesBranch.begin()+(variationTraceNodesBranch.size()-1));
@@ -2028,14 +2021,17 @@ void CompactSgf::setupInitialBoardAndHist(
     nextPla = moves[0].pla;
 
   board = Board(xSize,ySize);
-  bool suc = board.setStonesFailIfNoLibs(placements);
-  if(!suc)
-    throw StringError("setupInitialBoardAndHist: initial board position contains invalid stones or zero-liberty stones");
+  board.setStonesTolerant(placements);
   //The cleanup phases exist only under territory scoring. If the caller chose other rules, start in the main phase.
   int encorePhase = (useBeganInEncorePhase && initialRules.scoringRule == Rules::SCORING_TERRITORY) ? getBeganInEncorePhase() : 0;
   hist = BoardHistory(board,nextPla,initialRules,encorePhase,modes);
   if(hist.initialTurnNumber < board.numStonesOnBoard())
     hist.initialTurnNumber = board.numStonesOnBoard();
+}
+
+vector<string> CompactSgf::getInitialSetupWarnings() const {
+  Board board(xSize,ySize);
+  return board.setStonesTolerantWithWarnings(placements);
 }
 
 Loc CompactSgf::getReplayLoc(const Board& board, const BoardHistory& hist, int64_t turnIdx) const {

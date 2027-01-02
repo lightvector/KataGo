@@ -6,4 +6,13 @@ Loaded model tests/models/g170-b6c96-s175395328-d26788732.bin.gz
 Model name: g170-b6c96-s175395328-d26788732
 GTP ready, beginning main protocol loop
 Initializing board with boardXSize 13 boardYSize 13
+WARNING: Illegal set_position: Different colors were specified for the same location, using the last one for each of: D3
+WARNING: Illegal set_position: Removed stones that have no liberties: D4
 Initializing board with boardXSize 3 boardYSize 3
+WARNING: Illegal set_position: Removed stones that have no liberties: A3 B3 C3 A2 B2 C2 A1 B1 C1
+Initializing board with boardXSize 9 boardYSize 9
+WARNING: Illegal set_position: Removed stones that have no liberties: A2 A1 B1
+WARNING: Illegal setup in sgf: Different colors were specified for the same location, using the last one for each of: D6
+WARNING: Illegal setup in sgf: Removed stones that have no liberties: A1
+Changing rules to {"friendlyPassOk":true,"hasButton":false,"ko":"SIMPLE","scoring":"AREA","suicide":false,"tax":"NONE","whiteHandicapBonus":"N"}
+Changing komi to 7

@@ -21,14 +21,15 @@
 // The family this device compilation pass has instructions for (RocmMmaFamily), 0 for none and on
 // the host pass.
 // It must agree with rocmMmaGemmFamily for every arch that code objects of this pass run on, so generic
-// targets are listed too. gfx1250 (__GFX12__) has different WMMA instructions and is excluded on both
-// sides.
+// targets are listed too. Both sides list each arch by name, since __GFX11__ and __GFX12__ are also defined
+// for archs with different WMMA instructions, such as gfx1170 and gfx1250.
 #if defined(__gfx908__) || defined(__gfx90a__) || defined(__gfx940__) || defined(__gfx941__) || \
     defined(__gfx942__) || defined(__gfx950__) || defined(__gfx9_4_generic__)
 #define KATAGO_ROCM_MMA_DEVICE_FAMILY 1
-#elif defined(__GFX11__)
+#elif defined(__gfx1100__) || defined(__gfx1101__) || defined(__gfx1102__) || defined(__gfx1103__) || \
+    defined(__gfx1150__) || defined(__gfx1151__) || defined(__gfx1152__) || defined(__gfx1153__) || defined(__gfx11_generic__)
 #define KATAGO_ROCM_MMA_DEVICE_FAMILY 2
-#elif defined(__GFX12__) && !defined(__gfx1250__) && !defined(__gfx12_5_generic__)
+#elif defined(__gfx1200__) || defined(__gfx1201__) || defined(__gfx12_generic__)
 #define KATAGO_ROCM_MMA_DEVICE_FAMILY 3
 #else
 #define KATAGO_ROCM_MMA_DEVICE_FAMILY 0
@@ -511,9 +512,10 @@ RocmMmaFamily rocmMmaGemmFamily(const char* gcnArchName) {
     arch = arch.substr(0, colon);
   if(arch == "gfx908" || arch == "gfx90a" || arch == "gfx940" || arch == "gfx941" || arch == "gfx942" || arch == "gfx950")
     return RocmMmaFamily::MFMA;
-  if(arch.rfind("gfx11", 0) == 0)
+  if(arch == "gfx1100" || arch == "gfx1101" || arch == "gfx1102" || arch == "gfx1103" ||
+     arch == "gfx1150" || arch == "gfx1151" || arch == "gfx1152" || arch == "gfx1153")
     return RocmMmaFamily::WMMA_GFX11;
-  if(arch.rfind("gfx120", 0) == 0)
+  if(arch == "gfx1200" || arch == "gfx1201")
     return RocmMmaFamily::WMMA_GFX12;
   return RocmMmaFamily::NONE;
 }

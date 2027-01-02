@@ -593,12 +593,16 @@ set(USE_CACHE_TENSORRT_PLAN 0 CACHE BOOL "Use TENSORRT plan cache. May use a lot
 mark_as_advanced(USE_CACHE_TENSORRT_PLAN)
 
 # CUDA-backend opt-outs of optional compiled-in paths, replicating what a build gets when the
-# dependency is unavailable (no vendored CUTLASS / MSVC, cuDNN older than 8.9.3). Mainly for
+# dependency is unavailable (no vendored CUTLASS, cuDNN older than 8.9.3). Mainly for
 # testing those fallback configurations on a machine whose toolchain would otherwise enable them.
 set(NO_CUTLASS_FUSED_FFN 0 CACHE BOOL "CUDA backend: build without the CUTLASS fused FFN kernel even if CUTLASS is available.")
 set(NO_CUDNN_SDPA 0 CACHE BOOL "CUDA backend: build without the cudnn frontend graph SDPA attention path.")
+set(NO_FASTCUDA 0 CACHE BOOL "CUDA backend: build without the FastCUDA INT8 kernels.")
+set(FASTCUDA_ARCHITECTURES "" CACHE STRING "CUDA backend: architectures to compile the FastCUDA INT8 kernels for, or empty to choose by CUDA version.")
 mark_as_advanced(NO_CUTLASS_FUSED_FFN)
 mark_as_advanced(NO_CUDNN_SDPA)
+mark_as_advanced(NO_FASTCUDA)
+mark_as_advanced(FASTCUDA_ARCHITECTURES)
 
 # ---------- Auto-fetch missing third-party deps (e.g. zlib on a Windows ROCm/TheRock install that
 # doesn't ship a linkable zlib) via a local vcpkg clone in the build tree.
@@ -717,6 +721,21 @@ message(STATUS "Building 'katago' executable for GTP engine and other tools.")
 if(USE_BACKEND STREQUAL "CUDA")
   message(STATUS "-DUSE_BACKEND=CUDA, using CUDA backend.")
 
+  # Users who pass -DCMAKE_CUDA_ARCHITECTURES=... or, on the first configure, set CUDAARCHS get exactly that list.
+  # This must be checked before enable_language(CUDA), which caches the compiler's default if there is no list.
+  if(NOT DEFINED CMAKE_CUDA_ARCHITECTURES AND NOT "$ENV{CUDAARCHS}" STREQUAL "")
+    set(CMAKE_CUDA_ARCHITECTURES "$ENV{CUDAARCHS}" CACHE STRING "CUDA architectures to build")
+  endif()
+  # A list that is already cached is not the user's if it is the default list cached below by an earlier configure, or if
+  # it still has the help text of enable_language(CUDA), in a build directory from before this file cached its default.
+  get_property(_cuda_archs_help CACHE CMAKE_CUDA_ARCHITECTURES PROPERTY HELPSTRING)
+  if(NOT DEFINED CMAKE_CUDA_ARCHITECTURES
+     OR "${CMAKE_CUDA_ARCHITECTURES}" STREQUAL "${KATAGO_DEFAULT_CUDA_ARCHITECTURES}"
+     OR "${_cuda_archs_help}" STREQUAL "CUDA architectures")
+    set(_use_default_cuda_archs TRUE)
+  else()
+    set(_use_default_cuda_archs FALSE)
+  endif()
   enable_language(CUDA)
 
   # cudabackend.cpp, cudautils.cpp, and cudahelpers.cu are thin wrappers around
@@ -729,12 +748,11 @@ if(USE_BACKEND STREQUAL "CUDA")
   )
   # Optional vendored CUTLASS enables the fused transformer FFN kernel. The fused kernel is
   # built on the DualGemm extension shipped in CUTLASS's example 45, so both the include tree
-  # and that example directory must be present. CUTLASS 4.x requires CUDA Toolkit 11.4+ and
-  # does not build under MSVC, so those builds skip the kernel rather than break.
+  # and that example directory must be present. CUTLASS 4.x requires CUDA Toolkit 11.4+, so older
+  # toolkits skip the kernel rather than break.
   if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/external/cutlass/include/cutlass/cutlass.h
      AND EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/external/cutlass/examples/45_dual_gemm/device/dual_gemm.h
      AND CMAKE_CUDA_COMPILER_VERSION VERSION_GREATER_EQUAL 11.4
-     AND NOT MSVC
      AND NOT NO_CUTLASS_FUSED_FFN)
     message(STATUS "Found vendored CUTLASS at external/cutlass, enabling the fused FFN kernel.")
     set(KATAGO_USE_CUTLASS_FUSED_FFN 1)
@@ -742,8 +760,12 @@ if(USE_BACKEND STREQUAL "CUDA")
     # CUTLASS requires C++17. CUDA_STANDARD is a target property that is silently ignored when
     # set per-source, and nvcc before CUDA 12 defaults to C++14, so pass -std explicitly (no
     # conflict: CMAKE_CUDA_STANDARD is unset, so CMake adds no -std flag of its own).
-    set_source_files_properties(neuralnet/cudafusedffn.cu PROPERTIES
-      COMPILE_OPTIONS "-std=c++17;--expt-relaxed-constexpr")
+    set(KATAGO_CUTLASS_COMPILE_OPTIONS "-std=c++17;--expt-relaxed-constexpr")
+    if(MSVC)
+      # The libcu++ headers in recent CUDA toolkits refuse MSVC's traditional preprocessor.
+      list(APPEND KATAGO_CUTLASS_COMPILE_OPTIONS "-Xcompiler=/Zc:preprocessor")
+    endif()
+    set_source_files_properties(neuralnet/cudafusedffn.cu PROPERTIES COMPILE_OPTIONS "${KATAGO_CUTLASS_COMPILE_OPTIONS}")
   else()
     message(STATUS "Vendored CUTLASS not found, not usable with this toolchain, or disabled via NO_CUTLASS_FUSED_FFN; building without the fused FFN kernel.")
   endif()
@@ -754,33 +776,62 @@ if(USE_BACKEND STREQUAL "CUDA")
     set_source_files_properties(neuralnet/cudabackend.cpp PROPERTIES COMPILE_OPTIONS "-Wno-null-dereference")
   endif()
 # https://en.wikipedia.org/wiki/CUDA#GPUs_supported
-  if(CMAKE_CUDA_COMPILER_VERSION VERSION_GREATER_EQUAL 13.0)
+  if(NOT _use_default_cuda_archs)
+    message(STATUS "User-specified CMAKE_CUDA_ARCHITECTURES=${CMAKE_CUDA_ARCHITECTURES}")
+  elseif(CMAKE_CUDA_COMPILER_VERSION VERSION_GREATER_EQUAL 13.0)
     set(CMAKE_CUDA_ARCHITECTURES 75 80 86 87 88 89 90 100 110 103 120 121)
-    set(CMAKE_CUDA_FLAGS "-Wno-deprecated-gpu-targets")
   elseif(CMAKE_CUDA_COMPILER_VERSION VERSION_GREATER_EQUAL 12.8)
     set(CMAKE_CUDA_ARCHITECTURES 50 52 53 60 61 62 70 72 75 80 86 87 90 120)
-    set(CMAKE_CUDA_FLAGS "-Wno-deprecated-gpu-targets")
   elseif(CMAKE_CUDA_COMPILER_VERSION VERSION_GREATER_EQUAL 12.0)
     set(CMAKE_CUDA_ARCHITECTURES 50 52 53 60 61 62 70 72 75 80 86 87 90)
-    set(CMAKE_CUDA_FLAGS "-Wno-deprecated-gpu-targets")
   elseif(CMAKE_CUDA_COMPILER_VERSION VERSION_GREATER_EQUAL 11.8)
     set(CMAKE_CUDA_ARCHITECTURES 35 37 50 52 53 60 61 62 70 72 75 80 86 87 90)
-    set(CMAKE_CUDA_FLAGS "-Wno-deprecated-gpu-targets")
   elseif(CMAKE_CUDA_COMPILER_VERSION VERSION_GREATER_EQUAL 11.5)
     set(CMAKE_CUDA_ARCHITECTURES 35 37 50 52 53 60 61 62 70 72 75 80 86 87)
-    set(CMAKE_CUDA_FLAGS "-Wno-deprecated-gpu-targets")
   elseif(CMAKE_CUDA_COMPILER_VERSION VERSION_GREATER_EQUAL 11.1)
     set(CMAKE_CUDA_ARCHITECTURES 35 37 50 52 53 60 61 62 70 72 75 80 86)
-    set(CMAKE_CUDA_FLAGS "-Wno-deprecated-gpu-targets")
   elseif(CMAKE_CUDA_COMPILER_VERSION VERSION_GREATER_EQUAL 11.0)
     set(CMAKE_CUDA_ARCHITECTURES 35 37 50 52 53 60 61 62 70 72 75 80)
-    set(CMAKE_CUDA_FLAGS "-Wno-deprecated-gpu-targets")
   elseif (CMAKE_CUDA_COMPILER_VERSION VERSION_GREATER_EQUAL 10.2)
     set(CMAKE_CUDA_ARCHITECTURES 30 35 37 50 52 53 60 61 62 70 72 75)
-    set(CMAKE_CUDA_FLAGS "-Wno-deprecated-gpu-targets")
   else()
     message(WARNING "CUDA 10.2 or greater is recommended, but attempting to build anyways")
     set(CMAKE_CUDA_ARCHITECTURES 30 37 53 70)
+  endif()
+  if(_use_default_cuda_archs)
+    set(CMAKE_CUDA_ARCHITECTURES "${CMAKE_CUDA_ARCHITECTURES}" CACHE STRING "CUDA architectures to build" FORCE)
+    set(KATAGO_DEFAULT_CUDA_ARCHITECTURES "${CMAKE_CUDA_ARCHITECTURES}" CACHE INTERNAL "")
+  endif()
+  if(CMAKE_CUDA_COMPILER_VERSION VERSION_GREATER_EQUAL 10.2)
+    string(APPEND CMAKE_CUDA_FLAGS " -Wno-deprecated-gpu-targets")
+  endif()
+  # FastCUDA is the name of the INT8 kernels for transformer blocks, which the config option cudaUseInt8 enables.
+  if(CMAKE_CUDA_COMPILER_VERSION VERSION_LESS 11.1 OR NO_FASTCUDA)
+    message(STATUS "Building without the FastCUDA INT8 kernels, which need CUDA 11.1 or greater and NO_FASTCUDA unset.")
+  else()
+    set(KATAGO_USE_FASTCUDA 1)
+    # The INT8 kernels need compute capability 8.0 or greater, so they have their own list of architectures. Those without
+    # "-real" include PTX, which GPUs that are not in the list compile when KataGo first runs. PTX for 90 works on 10.x.
+    if(NOT FASTCUDA_ARCHITECTURES)
+      if(CMAKE_CUDA_COMPILER_VERSION VERSION_GREATER_EQUAL 12.8)
+        set(FASTCUDA_ARCHITECTURES 80-real 86-real 89-real 90 120)
+      elseif(CMAKE_CUDA_COMPILER_VERSION VERSION_GREATER_EQUAL 11.8)
+        set(FASTCUDA_ARCHITECTURES 80-real 86-real 89-real 90)
+      else()
+        set(FASTCUDA_ARCHITECTURES 80-real 86)
+      endif()
+    endif()
+    add_library(fastcudakernels OBJECT neuralnet/fastcuda_kernels.cu)
+    set_target_properties(fastcudakernels PROPERTIES CUDA_ARCHITECTURES "${FASTCUDA_ARCHITECTURES}")
+    target_compile_options(fastcudakernels PRIVATE "-std=c++17" "--use_fast_math")
+    if(CMAKE_CUDA_COMPILER_VERSION VERSION_GREATER_EQUAL 11.2)
+      target_compile_options(fastcudakernels PRIVATE "--threads=0")
+    endif()
+    set(NEURALNET_BACKEND_SOURCES ${NEURALNET_BACKEND_SOURCES}
+      neuralnet/fastcuda_calibrate.cpp
+      neuralnet/fastcuda_dispatch.cpp
+      $<TARGET_OBJECTS:fastcudakernels>
+    )
   endif()
 elseif(USE_BACKEND STREQUAL "TENSORRT")
   message(STATUS "-DUSE_BACKEND=TENSORRT, using TensorRT backend.")
@@ -1139,6 +1190,9 @@ if(USE_BACKEND STREQUAL "CUDA")
   target_compile_definitions(katago PRIVATE USE_CUDA_BACKEND)
   target_compile_definitions(katago PRIVATE CUDA_TARGET_VERSION=${CMAKE_CUDA_COMPILER_VERSION})
   find_package(CUDAToolkit REQUIRED)
+  if(KATAGO_USE_FASTCUDA)
+    target_compile_definitions(katago PRIVATE KATAGO_FASTCUDA)
+  endif()
   find_path(CUDNN_INCLUDE_DIR cudnn.h HINTS ${CUDNN_ROOT_DIR} ${CUDAToolkit_INCLUDE_DIRS} PATH_SUFFIXES include)
   if((NOT CUDNN_INCLUDE_DIR))
     message(FATAL_ERROR "${ColorBoldRed} cudnn.h was NOT found, specify CUDNN_INCLUDE_DIR to indicate where it is. ${ColorReset}")
@@ -1272,8 +1326,9 @@ elseif(USE_BACKEND STREQUAL "ROCM")
   # FP16 ops. The regex below matches each of them so user-specified subset lists still work.
   # It also matches several Vega-class and RDNA1 architectures outside that default list, namely
   # gfx900, gfx902, gfx909, gfx90c and gfx1013, which are packed-FP16 capable too, so that a user
-  # who names one of them explicitly still gets FP16 support.
-  if(_gfxlist MATCHES "(gfx)?(90[0269ac]|908|94[0-2]|950|101[0-3]|103[0-6]|110[0-3]|115[0-3]|120[01])")
+  # who names one of them explicitly still gets FP16 support. The generic targets of these families
+  # (gfx9-generic, gfx9-4-generic, gfx10-1-generic, gfx10-3-generic, gfx11-generic, gfx12-generic) match too.
+  if(_gfxlist MATCHES "(gfx)?(90[0269ac]|908|94[0-2]|950|101[0-3]|103[0-6]|110[0-3]|115[0-3]|120[01]|9-generic|9-4-generic|10-[13]-generic|11-generic|12-generic)")
     target_compile_definitions(katago PRIVATE HIP_SUPPORTS_FP16)
     message(STATUS "Detected FP16-capable GFX arch (${CMAKE_HIP_ARCHITECTURES}); defining HIP_SUPPORTS_FP16")
   endif()
@@ -1486,6 +1541,13 @@ elseif(USE_BACKEND STREQUAL "ROCM")
       list(APPEND KATAGO_CK_FMHA_SUPPORTED_ARCHS "${_arch}")
     endif()
   endforeach()
+  # gfx9-4-generic and gfx11-generic each cover archs from two CK codegen families (gfx9 and gfx950,
+  # gfx11 and gfx115), but a generic target only gets the kernels of one of them. On archs of the other
+  # family, CK's dispatcher would then launch a kernel that is missing and KataGo would exit with an
+  # error, so builds with these targets don't use CK's attention kernels.
+  if("${KATAGO_CK_FMHA_SUPPORTED_ARCHS}" MATCHES "gfx(9-4|11)-generic")
+    set(KATAGO_CK_FMHA_SUPPORTED_ARCHS "")
+  endif()
 
   # The vendored kernels only compile against an API-compatible version of the installed ck_tile
   # core headers (see external/composable_kernel_fmha/README.md), and ck_tile's API moves between

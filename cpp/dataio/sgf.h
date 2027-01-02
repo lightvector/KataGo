@@ -3,6 +3,7 @@
 
 #include "../core/global.h"
 #include "../core/hash.h"
+#include "../core/logger.h"
 #include "../core/rand.h"
 #include "../dataio/trainingwrite.h"
 #include "../game/board.h"
@@ -176,8 +177,10 @@ struct Sgf {
   //Hashes are used to filter out "identical" positions when loading many files from different SGFs that may have overlapping openings, etc.
   //The hashes are not guaranteed to correspond to position hashes, or anything else external to this function itself.
   //If tolerateIllegalMoves is false, may raise an exception on illegal moves or other SGF issues, only partially appending
-  //things on to the boards and hists. If tolerateIllegalMoves is true, illegal moves are instead warned about (to stderr)
-  //and tolerated - see iterAllPositionsHelper in sgf.cpp for the precise handling.
+  //things on to the boards and hists. If tolerateIllegalMoves is true, illegal moves are instead warned about and
+  //tolerated - see iterAllPositionsHelper in sgf.cpp for the precise handling.
+  //Setup stones are always tolerated, with a warning if they are not legal. See Board::setStonesTolerant.
+  //Warnings go to logger if it is not NULL, and to stderr unless logger already prints to stdout or stderr.
   //If rand is provided, will randomize order of iteration through the SGF.
   //If hashParent is true, will determine uniqueness by the combination of parent hash and own hash.
   void loadAllUniquePositions(
@@ -199,6 +202,7 @@ struct Sgf {
     bool allowGameOver,
     Rand* rand,
     const std::function<void(PositionSample&,const BoardHistory&,const std::string&)>& f,
+    Logger* logger = NULL,
     bool tolerateIllegalMoves = false
   ) const;
 
@@ -210,6 +214,7 @@ struct Sgf {
     bool allowGameOver,
     Rand* rand,
     const std::function<void(PositionSample&,const BoardHistory&,const std::string&)>& f,
+    Logger* logger = NULL,
     bool tolerateIllegalMoves = false
   ) const;
 
@@ -229,6 +234,7 @@ struct Sgf {
     bool hashParent,
     bool flipIfPassOrWFirst,
     bool allowGameOver,
+    Logger* logger,
     bool tolerateIllegalMoves,
     bool isRoot,
     const std::string& rootFileName,
@@ -291,9 +297,14 @@ struct CompactSgf {
   //treat sgfs only as a source of ordinary positions, should pass false.
   //Prisoners captured before the recorded start position are not in the SGF, so territory scores of games
   //that start mid-game can differ from the original game's result.
+  //Setup stones that are not legal are accepted as in Board::setStonesTolerant, without reporting it. Callers should
+  //report getInitialSetupWarnings() to the user.
   void setupInitialBoardAndHist(
     const Rules& initialRules, Board& board, Player& nextPla, BoardHistory& hist, const BoardHistoryModes& modes, bool useBeganInEncorePhase
   ) const;
+  //Messages suitable for users about setup stones in the root node that setupInitialBoardAndHist will not place as
+  //specified. Empty if the setup is legal. See Board::setStonesTolerantWithWarnings.
+  std::vector<std::string> getInitialSetupWarnings() const;
   //Returns the location to play for moves[turnIdx] in the given position, resolving marked passes for ko.
   Loc getReplayLoc(const Board& board, const BoardHistory& hist, int64_t turnIdx) const;
   void playMovesAssumeLegal(Board& board, Player& nextPla, BoardHistory& hist, int64_t turnIdx) const;

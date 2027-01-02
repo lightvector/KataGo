@@ -1377,6 +1377,7 @@ bool Connection::uploadTrainingGameAndData(
       { "gametype", gametype, "", "" },
       { "rules", rules, "", "" },
       { "extra_metadata", extraMetadata.dump(), "", "" },
+      { "client_instance_id", clientInstanceId, "", "" },
       { "winner", winner, "", "" },
       { "score", Global::doubleToString(score), "", "" },
       { "resigned", hasResigned, "", "" },
@@ -1455,6 +1456,7 @@ bool Connection::uploadRatingGame(
       { "gametype", gametype, "", "" },
       { "rules", rules, "", "" },
       { "extra_metadata", extraMetadata.dump(), "", "" },
+      { "client_instance_id", clientInstanceId, "", "" },
       { "winner", winner, "", "" },
       { "score", Global::doubleToString(score), "", "" },
       { "resigned", hasResigned, "", "" },
@@ -1484,6 +1486,49 @@ bool Connection::uploadRatingGame(
     }
   };
   return retryLoop("uploadRatingGame",(retryOnFailure ? DEFAULT_MAX_TRIES : 1),shouldStop,f);
+}
+
+void Connection::reportBackendError(
+  const RunParameters& runParams, const ModelInfo& modelInfo, bool usedInt8,
+  const string& kind, std::optional<bool> isRepeatable
+) {
+  auto f = [&](int& loopFailMode) {
+    //The version, backend and INT8 values are the same as those in the training data, see TrainingWriteBuffers.
+    httplib::MultipartFormDataItems items = {
+      { "kind", kind, "", "" },
+      { "is_repeatable", (!isRepeatable.has_value() ? "unknown" : isRepeatable.value() ? "true" : "false"), "", "" },
+      { "client_instance_id", clientInstanceId, "", "" },
+      { "run", runParams.infoUrl, "", "" },
+      { "network", modelInfo.infoUrl, "", "" },
+      { "katago_version", Global::intToString(Version::getKataGoVersionNumberForTrainingData()), "", "" },
+      { "backend", Global::intToString(Version::getBackendCodeForTrainingData()), "", "" },
+      { "used_int8", (usedInt8 ? "1" : "0"), "", "" },
+    };
+    httplib::Result response = postMulti("/api/backend_errors/",items);
+    if(response == nullptr)
+      throw StringError("No response from server");
+    if(response->status != 200 && response->status != 201 && response->status != 202) {
+      //Trying again does not help if the server rejects the report, except for 408 Request Timeout and 429 Too Many Requests
+      if(response->status >= 400 && response->status < 500 && response->status != 408 && response->status != 429)
+        loopFailMode = LOOP_FATAL_FAIL;
+      ostringstream outs;
+      debugPrintResponse(outs,response);
+      throw StringError("Server gave response that was not status code 200 OK or 201 Created or 202 Accepted\n" + outs.str());
+    }
+  };
+  try {
+    //Exiting waits for this, so limit the time. Rate limits are often per minute, so try for longer than that.
+    const double maxSeconds = 90.0;
+    ClockTimer timer;
+    bool suc = retryLoop("reportBackendError",DEFAULT_MAX_TRIES,[&]() { return timer.getSeconds() > maxSeconds; },f);
+    if(suc)
+      logger->write("Reported this error to the server");
+    else
+      logger->write("Could not report this error to the server, giving up");
+  }
+  catch(const StringError& e) {
+    logger->write(string("Could not report this error to the server: ") + e.what());
+  }
 }
 
 #endif //BUILD_DISTRIBUTED

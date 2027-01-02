@@ -1581,6 +1581,7 @@ MoveNum: 1 HASH: 6D3FECD79FBE0D23D46B38EFCF8EAB6D
             samples.push_back(s);
             finalBoard = h.getRecentBoard(0);
           },
+          NULL,
           tolerate
         );
       }
@@ -1636,39 +1637,82 @@ MoveNum: 1 HASH: 6D3FECD79FBE0D23D46B38EFCF8EAB6D
     string warnings;
     bool threw;
 
-    //---- tolerateIllegalMoves==true, setup stones ----
+    //---- Setup stones, which are tolerated regardless of tolerateIllegalMoves ----
+    for(bool tolerate: {false,true}) {
+      //A single opponent stone with zero liberties is removed, and a warning is issued.
+      //White C3 fully surrounded by black B3,C4,C2,D3 -> white removed.
+      {
+        string sgf = "(;GM[1]FF[4]SZ[5]KM[7]AW[cc]AB[bc][cb][cd][dc])";
+        runTol(sgf, tolerate, samples, finalBoard, warnings, threw);
+        testAssert(!threw);
+        testAssert(hasSub(warnings, "Removed stones that have no liberties: C3\n"));
+        testAssert(countColor(finalBoard, P_WHITE) == 0);
+        testAssert(countColor(finalBoard, P_BLACK) == 4);
+      }
 
-    //A single opponent stone with zero liberties is removed, and a warning is issued.
-    //White C3 fully surrounded by black B3,C4,C2,D3 -> white removed.
-    {
-      string sgf = "(;GM[1]FF[4]SZ[5]KM[7]AW[cc]AB[bc][cb][cd][dc])";
-      runTol(sgf, true, samples, finalBoard, warnings, threw);
-      testAssert(!threw);
-      testAssert(hasSub(warnings, "Removed 1 zero-liberty"));
-      testAssert(countColor(finalBoard, P_WHITE) == 0);
-      testAssert(countColor(finalBoard, P_BLACK) == 4);
+      //Two touching opposing groups that both have zero liberties are both removed simultaneously.
+      //On a 2x2 board, black A1,A2 and white B1,B2 mutually enclose each other -> all four removed.
+      {
+        string sgf = "(;GM[1]FF[4]SZ[2]KM[7]AB[aa][ab]AW[ba][bb])";
+        runTol(sgf, tolerate, samples, finalBoard, warnings, threw);
+        testAssert(!threw);
+        testAssert(hasSub(warnings, "Removed stones that have no liberties: A2 B2 A1 B1\n"));
+        testAssert(countColor(finalBoard, P_WHITE) == 0);
+        testAssert(countColor(finalBoard, P_BLACK) == 0);
+      }
+
+      //A legal setup removes nothing and warns nothing, even if it repeats a stone.
+      {
+        string sgf = "(;GM[1]FF[4]SZ[5]KM[7]AW[cc]AB[bc][cb][cb])";
+        runTol(sgf, tolerate, samples, finalBoard, warnings, threw);
+        testAssert(!threw);
+        testAssert(warnings.size() == 0);
+        testAssert(countColor(finalBoard, P_WHITE) == 1);
+        testAssert(countColor(finalBoard, P_BLACK) == 2);
+      }
+
+      //Different colors at one location: warns, and the last one applies, in the order AB, AW, AE.
+      {
+        string sgf = "(;GM[1]FF[4]SZ[5]KM[7]AB[aa][bb][cc]AW[bb][cc]AE[cc])";
+        runTol(sgf, tolerate, samples, finalBoard, warnings, threw);
+        testAssert(!threw);
+        testAssert(hasSub(warnings, "using the last one for each of: B4 C3\n"));
+        testAssert(!hasSub(warnings, "Removed"));
+        testAssert(countColor(finalBoard, P_WHITE) == 1);
+        testAssert(countColor(finalBoard, P_BLACK) == 1);
+      }
+
+      //An edit partway through a game can remove stones that were already on the board, and the game continues.
+      {
+        string sgf = "(;GM[1]FF[4]SZ[5]KM[7];B[ee];W[cc];B[];W[];B[];W[];AB[bc][cb][cd][dc][ea];W[aa])";
+        runTol(sgf, tolerate, samples, finalBoard, warnings, threw);
+        testAssert(!threw);
+        testAssert(hasSub(warnings, "forward 7: Removed stones that have no liberties: C3\n"));
+        testAssert(samples.size() == 9);
+        testAssert(samples.back().moves.size() == 1);
+        //Six moves, plus half of the net change of four stones from adding five and removing one.
+        testAssert(samples.back().initialTurnNumber == 8);
+        testAssert(countColor(finalBoard, P_WHITE) == 1);
+        testAssert(countColor(finalBoard, P_BLACK) == 6);
+      }
     }
 
-    //Two touching opposing groups that both have zero liberties are both removed simultaneously.
-    //On a 2x2 board, black A1,A2 and white B1,B2 mutually enclose each other -> all four removed.
+    //---- CompactSgf ----
     {
-      string sgf = "(;GM[1]FF[4]SZ[2]KM[7]AB[aa][ab]AW[ba][bb])";
-      runTol(sgf, true, samples, finalBoard, warnings, threw);
-      testAssert(!threw);
-      testAssert(hasSub(warnings, "Removed 4 zero-liberty"));
-      testAssert(countColor(finalBoard, P_WHITE) == 0);
-      testAssert(countColor(finalBoard, P_BLACK) == 0);
+      std::unique_ptr<CompactSgf> sgf = CompactSgf::parse("(;GM[1]FF[4]SZ[5]KM[7]AW[cc][aa]AB[bc][cb][cd][dc][aa];B[cc])");
+      const vector<string> setupWarnings = sgf->getInitialSetupWarnings();
+      testAssert(setupWarnings.size() == 2);
+      testAssert(hasSub(setupWarnings[0], ": A5"));
+      testAssert(hasSub(setupWarnings[1], ": C3"));
+      Board board;
+      Player nextPla;
+      BoardHistory hist;
+      sgf->setupInitialBoardAndHist(Rules::getTrompTaylorish(),board,nextPla,hist,BoardHistoryModes(),false);
+      testAssert(countColor(board, P_WHITE) == 1);
+      testAssert(countColor(board, P_BLACK) == 4);
+      testAssert(nextPla == P_BLACK);
     }
-
-    //A legal setup removes nothing and warns nothing.
-    {
-      string sgf = "(;GM[1]FF[4]SZ[5]KM[7]AW[cc]AB[bc][cb])";
-      runTol(sgf, true, samples, finalBoard, warnings, threw);
-      testAssert(!threw);
-      testAssert(!hasSub(warnings, "zero-liberty"));
-      testAssert(countColor(finalBoard, P_WHITE) == 1);
-      testAssert(countColor(finalBoard, P_BLACK) == 2);
-    }
+    testAssert(CompactSgf::parse("(;GM[1]FF[4]SZ[5]KM[7]AW[cc]AB[bc][cb][cb])")->getInitialSetupWarnings().size() == 0);
 
     //---- tolerateIllegalMoves==true, played moves ----
 
@@ -1720,20 +1764,6 @@ MoveNum: 1 HASH: 6D3FECD79FBE0D23D46B38EFCF8EAB6D
       testAssert(samples.back().moves.size() == 1);
       //The recapture restores the original setup position: black C3,B2,D2,C1 and white B3,A2,B1.
       testAssert(countColor(finalBoard, P_BLACK) == 4 && countColor(finalBoard, P_WHITE) == 3);
-    }
-
-    //---- tolerateIllegalMoves==false, setup stones (throws on zero-liberty setup) ----
-    {
-      string sgf = "(;GM[1]FF[4]SZ[5]KM[7]AW[cc]AB[bc][cb][cd][dc])";
-      runTol(sgf, false, samples, finalBoard, warnings, threw);
-      testAssert(threw);
-      testAssert(warnings.size() == 0);
-    }
-    {
-      //A legal setup does not throw.
-      string sgf = "(;GM[1]FF[4]SZ[5]KM[7]AW[cc]AB[bc][cb])";
-      runTol(sgf, false, samples, finalBoard, warnings, threw);
-      testAssert(!threw);
     }
 
     //---- tolerateIllegalMoves==false, played moves ----

@@ -695,6 +695,14 @@ def compute_num_rows(filename):
     num_rows = shape[0]
     return (filename,num_rows)
 
+def compute_num_rows_of_excluded(filename):
+    """Like compute_num_rows, but any failure gives a row count of None. A file may have been excluded because it is corrupt."""
+    try:
+        return compute_num_rows(filename)
+    except Exception as e:
+        print("WARNING: Could not count the rows of excluded file: ", filename, repr(e))
+        return (filename,None)
+
 
 class TimeStuff(object):
 
@@ -780,7 +788,7 @@ if __name__ == '__main__':
     optional_args.add_argument('-expand-window-per-row', type=float, required=False, default=1.0, help='Beyond min rows, initially expand the window by this much every post-random data row (default 1.0)')
     optional_args.add_argument('-taper-window-exponent', type=float, required=False, default=1.0, help='Make the window size asymtotically grow as this power of the data rows (default 1.0)')
     optional_args.add_argument('-taper-window-scale', type=float, required=False, help='The scale at which the power law applies, defaults to -min-rows')
-    optional_args.add_argument('-add-to-data-rows', type=float, required=False, help='Compute the window size as if the number of data rows were this much larger/smaller')
+    optional_args.add_argument('-add-to-data-rows', type=float, required=False, help='Compute the window size and the reported data row range as if the number of data rows were this much larger/smaller. Use this to account for old data that is no longer on disk, including any files listed in -exclude that are no longer on disk.')
     optional_args.add_argument('-summary-file', required=False, help='Summary json file for directory contents')
     optional_args.add_argument('-out-dir', required=False, help='Dir to output training files (not required in --dry-run-print-resource-cost mode)')
     optional_args.add_argument('-out-tmp-dir', required=False, help='Dir to use as scratch space (not required in --dry-run-print-resource-cost mode)')
@@ -790,7 +798,7 @@ if __name__ == '__main__':
     optional_args.add_argument('-dry-run-print-resource-cost', type=int, required=False, metavar='NUM_DATASET_ROWS', help='Do not actually shuffle (or even scan the dataset). Assume the dataset has this many total rows, run the window-size / keep / md5-filter math, and print rough estimates of output files, peak intermediate shard count, peak temp disk usage, and peak memory. Assumes 19x19 data and typical measured per-row sizes.')
     required_args.add_argument('-num-processes', type=int, required=True, help='Number of multiprocessing processes for shuffling in parallel')
     optional_args.add_argument('-worker-group-size', type=int, required=False, default=80000, help='Internally, target having many rows per parallel sharding worker (doesnt affect merge)')
-    optional_args.add_argument('-exclude', required=False, help='Text file with npzs to ignore, one per line')
+    optional_args.add_argument('-exclude', required=False, help='Text file with npzs to leave out of the shuffle, one per line. Their rows still count in the reported data row range and in computing the window size, but not towards filling the window.')
     optional_args.add_argument('-exclude-prefix', required=False, help='Prefix to concat to lines in exclude to produce the full file path')
     optional_args.add_argument('-exclude-basename', required=False, action="store_true", help='Consider an exclude to match if basename matches')
     optional_args.add_argument('-only-include-md5-path-prop-lbound', type=float, required=False, help='Just before sharding, include only filepaths hashing to float >= this')
@@ -966,7 +974,11 @@ if __name__ == '__main__':
         exclude_set.update(basenames)
 
     all_files = []
+    # Files matching -exclude stay in all_files so that their rows keep their place in the data row numbering,
+    # and are recorded here so that they are never selected for the window.
+    excluded_files = set()
     files_with_unknown_num_rows = []
+    excluded_files_with_unknown_num_rows = []
     excluded_count = 0
     excluded_due_to_excludes_count = 0
     tempfilelike_count = 0
@@ -987,14 +999,14 @@ if __name__ == '__main__':
                                 excluded_count += 1
                                 tempfilelike_count += 1
                                 continue
-                            if exclude_basename and os.path.basename(filename) in exclude_set:
-                                excluded_count += 1
-                                excluded_due_to_excludes_count += 1
-                                continue
+                            basename = os.path.basename(filename)
                             filename = os.path.join(path,dirname,filename)
-                            if not exclude_basename and filename in exclude_set:
+                            if (basename if exclude_basename else filename) in exclude_set:
                                 excluded_count += 1
                                 excluded_due_to_excludes_count += 1
+                                if num_rows is not None:
+                                    excluded_files.add(filename)
+                                    all_files.append((filename,mtime,num_rows))
                                 continue
                             if num_rows is None:
                                 print("WARNING: Skipping bad rowless file, treating as exclude: ", filename)
@@ -1012,14 +1024,19 @@ if __name__ == '__main__':
                         excluded_count += 1
                         tempfilelike_count += 1
                         continue
-                    if exclude_basename and os.path.basename(filename) in exclude_set:
-                        excluded_count += 1
-                        excluded_due_to_excludes_count += 1
-                        continue
+                    basename = os.path.basename(filename)
                     filename = os.path.join(path,filename)
-                    if not exclude_basename and filename in exclude_set:
+                    if (basename if exclude_basename else filename) in exclude_set:
                         excluded_count += 1
                         excluded_due_to_excludes_count += 1
+                        try:
+                            mtime = os.path.getmtime(filename)
+                        except OSError as e:
+                            print("WARNING: Could not get the mtime of excluded file, not counting its rows: ", filename, repr(e))
+                            continue
+                        excluded_files.add(filename)
+                        excluded_files_with_unknown_num_rows.append(filename)
+                        all_files.append((filename,mtime))
                         continue
                     filtered_filenames.append(filename)
                 filenames = filtered_filenames
@@ -1027,7 +1044,7 @@ if __name__ == '__main__':
                 files_with_unknown_num_rows.extend(filenames)
                 filenames = [(filename,os.path.getmtime(filename)) for filename in filenames]
                 all_files.extend(filenames)
-    print("Total number of files: %d" % len(all_files), flush=True)
+    print("Total number of files: %d" % (len(all_files) - len(excluded_files)), flush=True)
     print("Total number of files with unknown row count: %d" % len(files_with_unknown_num_rows), flush=True)
     print("Excluded count: %d" % excluded_count, flush=True)
     print("Excluded count due to looking like temp file: %d" % tempfilelike_count, flush=True)
@@ -1047,6 +1064,7 @@ if __name__ == '__main__':
     with TimeStuff("Computing rows for unsummarized files"):
         with multiprocessing.Pool(num_processes) as pool:
             results = pool.map(compute_num_rows,files_with_unknown_num_rows)
+            results += pool.map(compute_num_rows_of_excluded,excluded_files_with_unknown_num_rows)
             results = dict(results)
             for i in range(len(all_files)):
                 info = all_files[i]
@@ -1054,7 +1072,8 @@ if __name__ == '__main__':
                     num_rows = results[info[0]]
                     all_files[i] = (info[0], info[1], num_rows)
 
-    num_rows_total = 0 # Number of data rows
+    num_rows_total = 0 # Number of data rows, including rows in files matching -exclude
+    num_rows_excluded = 0 # Number of data rows in files matching -exclude
     num_random_rows_capped = 0 # Number of random data rows, capped at min_rows - we never keep more than min_rows many data rows if they're from random.
     num_postrandom_rows = 0 # Number of NON-random rows
 
@@ -1071,6 +1090,8 @@ if __name__ == '__main__':
             if num_rows <= 0:
                 continue
             num_rows_total += num_rows
+            if filename in excluded_files:
+                num_rows_excluded += num_rows
             if "random/tdata/" not in filename and "random\\tdata\\" not in filename:
                 num_postrandom_rows += num_rows
             else:
@@ -1082,21 +1103,24 @@ if __name__ == '__main__':
     else:
         os.mkdir(out_dir)
 
-    if num_rows_total <= 0:
+    num_rows_available = num_rows_total - num_rows_excluded
+    if num_rows_available <= 0:
         print("No rows found")
         sys.exit(0)
 
     # If we don't have enough rows, then quit out
-    if num_rows_total < min_rows:
-        print("Not enough rows, only %d (fewer than %d)" % (num_rows_total,min_rows))
+    if num_rows_available < min_rows:
+        print("Not enough rows, only %d (fewer than %d)" % (num_rows_available,min_rows))
         sys.exit(0)
 
-    print("Total rows found: %d (%d usable)" % (num_rows_total,num_usable_rows()), flush=True)
+    print("Excluded rows due to cmdline excludes file: %d" % num_rows_excluded, flush=True)
+    print("Total rows found, including excluded rows: %d (%d counted for window size)" % (num_rows_total,num_usable_rows()), flush=True)
 
     # Reverse so that recent files are first
     all_files.reverse()
 
     # Now assemble only the files we need to hit our desired window size
+    # Rows in files matching -exclude count here, so that excluding files does not change the window size.
     desired_num_rows = compute_desired_num_rows(
         num_usable_rows(), min_rows, add_to_data_rows, taper_window_exponent,
         expand_window_per_row, taper_window_scale, max_rows)
@@ -1128,6 +1152,12 @@ if __name__ == '__main__':
                     if np.random.randint(100000) == 0:
                         print("DEBUG: skip mtime " + filename, flush=True)
                     continue
+
+            if filename in excluded_files:
+                # Advance past the rows of this file without using them.
+                if num_rows is not None and num_rows > 0:
+                    end_row -= num_rows
+                continue
 
             if num_rows is not None and num_rows > 0:
                 desired_input_files.append((filename,num_rows))

@@ -491,6 +491,20 @@ struct ValueHeadDesc {
   void releaseWeights();
 };
 
+// Multipliers that turn the raw outputs of NeuralNet::getOutput into the final values in NNOutput.
+// NNEvaluator::evaluate does this. For model versions 4 and later, it first multiplies every raw output by
+// outputScaleMultiplier and then does the following with it:
+//   policyProbs: softmax over the legal moves
+//   whiteWinProb, whiteLossProb, whiteNoResultProb: softmax over the three
+//   whiteOwnerMap: tanh
+//   whiteScoreMean: times scoreMeanMultiplier, which gives points
+//   whiteScoreMeanSq: the raw output is for the standard deviation of the score and not for the mean square,
+//     softplus and then times scoreStdevMultiplier give points
+//   whiteLead: times leadMultiplier, which gives points
+//   varTimeLeft: softplus and then times varianceTimeMultiplier, which gives turns
+//   shorttermWinlossError, shorttermScoreError: softplus and scaling by shorttermValueErrorMultiplier or
+//     shorttermScoreErrorMultiplier, in a way that depends on the model version
+// Raw outputs are from the perspective of the player to move, and not of white.
 struct ModelPostProcessParams {
   double tdScoreMultiplier;
   double scoreMeanMultiplier;

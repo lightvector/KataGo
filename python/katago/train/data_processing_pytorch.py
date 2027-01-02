@@ -4,6 +4,7 @@ import os
 import numpy as np
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
+from typing import Optional
 
 import torch
 import torch.nn.functional
@@ -36,8 +37,11 @@ def read_npz_training_data(
     include_meta: bool,
     model_config: modelconfigs.ModelConfig,
     prefetch_depth: int = 1,
+    seed: Optional[int] = None,
 ):
-    rand = np.random.default_rng(seed=list(os.urandom(12)))
+    # A seed makes the random symmetries and the random history masking the same on every call.
+    rand = np.random.default_rng(seed=list(os.urandom(12)) if seed is None else seed)
+    history_generator = None if seed is None else torch.Generator(device=device).manual_seed(seed)
     num_bin_features = modelconfigs.get_num_bin_input_features(model_config)
     num_global_features = modelconfigs.get_num_global_input_features(model_config)
     (h_base,h_builder) = build_history_matrices(model_config, device)
@@ -149,7 +153,7 @@ def read_npz_training_data(
                     batch_qValueTargetsNCMove = torch.from_numpy(qValueTargetsNCMove[start:end]).to(device)
 
                 (batch_binaryInputNCHW, batch_globalInputNC) = apply_history_matrices(
-                    model_config, batch_binaryInputNCHW, batch_globalInputNC, batch_globalTargetsNC, h_base, h_builder
+                    model_config, batch_binaryInputNCHW, batch_globalInputNC, batch_globalTargetsNC, h_base, h_builder, generator=history_generator
                 )
 
                 if randomize_symmetries:
@@ -296,10 +300,11 @@ def build_history_matrices(model_config: modelconfigs.ModelConfig, device):
     return (h_base, h_builder)
 
 
-def apply_history_matrices(model_config, batch_binaryInputNCHW, batch_globalInputNC, batch_globalTargetsNC, h_base, h_builder):
+def apply_history_matrices(model_config, batch_binaryInputNCHW, batch_globalInputNC, batch_globalTargetsNC, h_base, h_builder, generator=None):
     num_global_features = modelconfigs.get_num_global_input_features(model_config)
     # include_history = batch_globalTargetsNC[:,36:41]
-    should_stop_history = torch.rand_like(batch_globalTargetsNC[:,36:41]) >= 0.98
+    history_shape = (batch_globalTargetsNC.shape[0], 5)
+    should_stop_history = torch.rand(history_shape, device=batch_globalTargetsNC.device, generator=generator) >= 0.98
     include_history = (torch.cumsum(should_stop_history,axis=1,dtype=torch.float32) <= 0.1).to(torch.float32)
 
     # include_history: (N, 5)
