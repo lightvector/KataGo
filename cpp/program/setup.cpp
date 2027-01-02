@@ -968,6 +968,11 @@ vector<SearchParams> Setup::loadParams(
     else if(cfg.contains("humanSLChosenMovePiklLambda"+idxStr)) params.humanSLChosenMovePiklLambda = cfg.getDouble("humanSLChosenMovePiklLambda"+idxStr, 0.0, 1000000000.0);
     else if(cfg.contains("humanSLChosenMovePiklLambda"))   params.humanSLChosenMovePiklLambda = cfg.getDouble("humanSLChosenMovePiklLambda",        0.0, 1000000000.0);
     else                                                   params.humanSLChosenMovePiklLambda = 1000000000.0;
+    if(!hasHumanModel && cfg.contains("humanSLChosenMovePiklLeadLambda"+idxStr)) throwHumanParsingError("humanSLChosenMovePiklLeadLambda"+idxStr);
+    else if(!hasHumanModel && cfg.contains("humanSLChosenMovePiklLeadLambda")) throwHumanParsingError("humanSLChosenMovePiklLeadLambda");
+    else if(cfg.contains("humanSLChosenMovePiklLeadLambda"+idxStr)) params.humanSLChosenMovePiklLeadLambda = cfg.getDouble("humanSLChosenMovePiklLeadLambda"+idxStr, 0.001, SearchParams::DISABLED_PIKL_LEAD_LAMBDA);
+    else if(cfg.contains("humanSLChosenMovePiklLeadLambda"))   params.humanSLChosenMovePiklLeadLambda = cfg.getDouble("humanSLChosenMovePiklLeadLambda",        0.001, SearchParams::DISABLED_PIKL_LEAD_LAMBDA);
+    else                                                   params.humanSLChosenMovePiklLeadLambda = SearchParams::DISABLED_PIKL_LEAD_LAMBDA;
 
     //On distributed, tolerate reading mutexPoolSize since older version configs use it.
     if(setupFor == SETUP_FOR_DISTRIBUTED)

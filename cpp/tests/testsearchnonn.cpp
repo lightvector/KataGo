@@ -2975,6 +2975,105 @@ x.x.x
 
   {
     cout << "===================================================================" << endl;
+    cout << "Human SL chosen move shift by points of lead lost" << endl;
+    cout << "===================================================================" << endl;
+
+    NNEvaluator* nnEval = startNNEval(modelFile,logger,"",9,9,0,true,false,false,true,false);
+    NNEvaluator* humanEval = startNNEval(modelFile,logger,"human",9,9,0,true,false,false,true,false);
+    Rules rules = Rules::getTrompTaylorish();
+
+    for(Player pla: {P_BLACK,P_WHITE}) {
+      Board board(9,9);
+      BoardHistory hist(board,pla,rules,0,BoardHistoryModes(false,false));
+      SearchParams params;
+      params.maxVisits = 60;
+      params.staticScoreUtilityFactor = 0.1;
+      params.humanSLChosenMoveProp = 1.0;
+      params.humanSLChosenMovePiklLambda = 0.5;
+      Search search(params, nnEval, humanEval, &logger, "piklLeadSeed");
+      search.setPosition(pla,board,hist);
+      search.runWholeSearch(pla);
+
+      //Selection probabilities from the same finished search.
+      auto getProbs = [&](double leadLambda, double humanProp) {
+        SearchParams p = params;
+        p.humanSLChosenMovePiklLeadLambda = leadLambda;
+        p.humanSLChosenMoveProp = humanProp;
+        search.setParamsNoClearing(p);
+        vector<Loc> locs;
+        vector<double> values;
+        bool suc = search.getPlaySelectionValues(locs,values,0.0);
+        testAssert(suc);
+        double sum = 0.0;
+        for(double value: values)
+          sum += value;
+        std::map<Loc,double> probs;
+        for(size_t i = 0; i<locs.size(); i++)
+          probs[locs[i]] = values[i] / sum;
+        return probs;
+      };
+
+      const double leadLambda = 3.0;
+      std::map<Loc,double> off = getProbs(SearchParams::DISABLED_PIKL_LEAD_LAMBDA,1.0);
+      std::map<Loc,double> on = getProbs(leadLambda,1.0);
+      std::map<Loc,double> searchOnly = getProbs(leadLambda,0.0);
+      testAssert(off.size() == on.size());
+      testAssert(off.size() == 82);
+
+      //Without the human policy, the search's own preference. Losses should be relative to this move.
+      Loc bestLoc = Board::NULL_LOC;
+      for(const auto& kv: searchOnly) {
+        if(bestLoc == Board::NULL_LOC || kv.second > searchOnly[bestLoc])
+          bestLoc = kv.first;
+      }
+
+      auto selfLeadOf = [&](const SearchNode* child) {
+        return (pla == P_WHITE ? 1 : -1) * child->stats.leadAvg.load();
+      };
+      const SearchNode* bestChild = search.getChildForMove(search.rootNode,bestLoc);
+      testAssert(bestChild != NULL);
+      double bestSelfLead = selfLeadOf(bestChild);
+      double selfLeadSum = 0.0;
+      int numVisited = 0;
+      for(const auto& kv: off) {
+        const SearchNode* child = search.getChildForMove(search.rootNode,kv.first);
+        if(child != NULL) {
+          selfLeadSum += selfLeadOf(child);
+          numVisited++;
+        }
+      }
+      testAssert(numVisited >= 5 && numVisited < 82);
+
+      int numWithLoss = 0;
+      int numWithMoreLeadThanBest = 0;
+      for(const auto& kv: off) {
+        const SearchNode* child = search.getChildForMove(search.rootNode,kv.first);
+        double selfLead = child != NULL ? selfLeadOf(child) : selfLeadSum / numVisited;
+        double loss = std::max(0.0, bestSelfLead - selfLead);
+        double ratio = (on[kv.first] / kv.second) / (on[bestLoc] / off[bestLoc]);
+        testAssert(std::fabs(ratio - exp(-(loss/leadLambda) * (loss/leadLambda))) < 1e-9);
+        if(loss > 0.0)
+          numWithLoss++;
+        if(selfLead > bestSelfLead)
+          numWithMoreLeadThanBest++;
+      }
+      testAssert(numWithLoss > 0);
+      testAssert(numWithMoreLeadThanBest > 0);
+
+      //Only affects the human policy.
+      testAssert(searchOnly == getProbs(SearchParams::DISABLED_PIKL_LEAD_LAMBDA,0.0));
+      //Setting it to the disabled value is the same as not setting it at all.
+      search.setParamsNoClearing(params);
+      testAssert(off == getProbs(params.humanSLChosenMovePiklLeadLambda,1.0));
+    }
+
+    delete nnEval;
+    delete humanEval;
+    cout << endl;
+  }
+
+  {
+    cout << "===================================================================" << endl;
     cout << "Board size distribution" << endl;
     cout << "===================================================================" << endl;
     ConfigParser cfg;

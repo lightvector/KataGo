@@ -190,6 +190,13 @@ struct SearchParams {
   double humanSLChosenMoveProp; //Proportion of final move selection probability using human SL policy
   bool humanSLChosenMoveIgnorePass; //If true, ignore human SL pass probability and use KataGo's passing logic
   double humanSLChosenMovePiklLambda; //Shift the final move selection significantly in response to utility differences this large.
+  //Shift the final move selection significantly in response to losing this many points of lead compared to the move that
+  //the search would choose. Multiplies with the shift by utility. Unlike utility, it doesn't saturate when the game is decided.
+  //By the square of the loss, so that small human-like losses are hardly affected, e.g. exp(-1/4), exp(-1), exp(-4) for
+  //losing 1/2, 1, 2 times this many points.
+  //Exactly disabled when >= DISABLED_PIKL_LEAD_LAMBDA.
+  static constexpr double DISABLED_PIKL_LEAD_LAMBDA = 1000000000.0;
+  double humanSLChosenMovePiklLeadLambda;
 
   SearchParams();
   ~SearchParams();

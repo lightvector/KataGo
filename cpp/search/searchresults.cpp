@@ -112,6 +112,8 @@ bool Search::getPlaySelectionValues(
   }
 
   int numChildren = (int)playSelectionValues.size();
+  //If called during a search, more children might appear later than the ones we just saw.
+  const int numSearchedChildren = numChildren;
 
   //Find the best child before LCB for pruning. Intended to be the most stably explored child.
   //This is the most weighted child, except with a tiny adjustment so that
@@ -388,6 +390,41 @@ bool Search::getPlaySelectionValues(
       // Perform shift
       for(Loc loc: locs)
         shiftedPolicy[loc] *= exp((selfUtilities[loc] - selfUtilityMax)/searchParams.humanSLChosenMovePiklLambda);
+
+      // Shift also by points of lead lost. Utility saturates once the game is decided, lead does not.
+      if(searchParams.humanSLChosenMovePiklLeadLambda < SearchParams::DISABLED_PIKL_LEAD_LAMBDA) {
+        // Losses are relative to the child that the search itself prefers, rather than to the child with the most lead, since the
+        // latter might be a barely-visited child with a noisy lead, and so that when the search prefers to give up points to play
+        // safe, doing so isn't a loss. At this point, playSelectionValues is still by the search alone, and its first
+        // numSearchedChildren entries line up with children.
+        std::map<Loc,double> selfLeads;
+        double selfLeadSum = 0.0;
+        double bestSelectionValue = -1.0;
+        double bestSelfLead = 0.0;
+        for(int i = 0; i<numSearchedChildren; i++) {
+          const SearchNode* child = children[i].getIfAllocated();
+          if(child == NULL)
+            break;
+          if(child->stats.visits.load(std::memory_order_acquire) <= 0)
+            continue;
+          double selfLead = (node.nextPla == P_WHITE ? 1 : -1) * child->stats.leadAvg.load(std::memory_order_acquire);
+          selfLeads[locs[i]] = selfLead;
+          selfLeadSum += selfLead;
+          if(playSelectionValues[i] > bestSelectionValue) {
+            bestSelectionValue = playSelectionValues[i];
+            bestSelfLead = selfLead;
+          }
+        }
+        if(selfLeads.size() > 0) {
+          // As with utility, straight linear average for the moves with no lead of their own.
+          double selfLeadAvg = selfLeadSum / selfLeads.size();
+          for(Loc loc: locs) {
+            double selfLead = contains(selfLeads,loc) ? selfLeads[loc] : selfLeadAvg;
+            double scaledLoss = std::max(0.0, bestSelfLead - selfLead)/searchParams.humanSLChosenMovePiklLeadLambda;
+            shiftedPolicy[loc] *= exp(-scaledLoss * scaledLoss);
+          }
+        }
+      }
 
       double shiftedPolicySum = 0.0;
       for(Loc loc: locs)
