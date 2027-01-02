@@ -987,9 +987,11 @@ class Metrics:
                 global_weight,
             )
 
+            # Each training process sees only its own share of the samples. Validation runs in a single process.
+            world_size = self.world_size if is_training else 1
             extra_results = {
-                "wsum": weight * self.world_size,
-                "nsamp": nsamples * self.world_size,
+                "wsum": weight * world_size,
+                "nsamp": nsamples * world_size,
                 "ptentr_sum": policy_target_entropy,
                 "ptsoftentr_sum": soft_policy_target_entropy,
                 "sekiweightscale_sum": seki_weight_scale * weight,
