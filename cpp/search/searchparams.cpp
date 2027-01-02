@@ -121,7 +121,8 @@ SearchParams::SearchParams()
    humanSLOppExploreProbWeightful(0.0),
    humanSLChosenMoveProp(0.0),
    humanSLChosenMoveIgnorePass(false),
-   humanSLChosenMovePiklLambda(1000000000.0)
+   humanSLChosenMovePiklLambda(1000000000.0),
+   humanSLChosenMovePiklLeadLambda(DISABLED_PIKL_LEAD_LAMBDA)
 {}
 
 SearchParams::~SearchParams()
@@ -269,7 +270,8 @@ bool SearchParams::operator==(const SearchParams& other) const {
 
     humanSLChosenMoveProp == other.humanSLChosenMoveProp &&
     humanSLChosenMoveIgnorePass == other.humanSLChosenMoveIgnorePass &&
-    humanSLChosenMovePiklLambda == other.humanSLChosenMovePiklLambda
+    humanSLChosenMovePiklLambda == other.humanSLChosenMovePiklLambda &&
+    humanSLChosenMovePiklLeadLambda == other.humanSLChosenMovePiklLeadLambda
   );
 }
 
@@ -533,6 +535,7 @@ json SearchParams::changeableParametersToJson() const {
   ret["humanSLChosenMoveProp"] = humanSLChosenMoveProp;
   ret["humanSLChosenMoveIgnorePass"] = humanSLChosenMoveIgnorePass;
   ret["humanSLChosenMovePiklLambda"] = humanSLChosenMovePiklLambda;
+  ret["humanSLChosenMovePiklLeadLambda"] = humanSLChosenMovePiklLeadLambda;
 
   return ret;
 }
@@ -722,5 +725,6 @@ void SearchParams::printParams(std::ostream& out) const {
   PRINTPARAM(humanSLChosenMoveProp);
   PRINTPARAM(humanSLChosenMoveIgnorePass);
   PRINTPARAM(humanSLChosenMovePiklLambda);
+  PRINTPARAM(humanSLChosenMovePiklLeadLambda);
 
 }

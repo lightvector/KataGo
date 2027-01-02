@@ -22009,6 +22009,7 @@ humanSLOppExploreProbWeightful: 0
 humanSLChosenMoveProp: 0
 humanSLChosenMoveIgnorePass: 0
 humanSLChosenMovePiklLambda: 1e+09
+humanSLChosenMovePiklLeadLambda: 1e+09
 
 ===================================================================
 SearchParams forTestsV1
@@ -22122,6 +22123,7 @@ humanSLOppExploreProbWeightful: 0
 humanSLChosenMoveProp: 0
 humanSLChosenMoveIgnorePass: 0
 humanSLChosenMovePiklLambda: 1e+09
+humanSLChosenMovePiklLeadLambda: 1e+09
 
 ===================================================================
 SearchParams for GTP
@@ -22235,6 +22237,7 @@ humanSLOppExploreProbWeightful: 0
 humanSLChosenMoveProp: 0
 humanSLChosenMoveIgnorePass: 0
 humanSLChosenMovePiklLambda: 1e+09
+humanSLChosenMovePiklLeadLambda: 1e+09
 
 ===================================================================
 SearchParams for Analysis
@@ -22348,6 +22351,7 @@ humanSLOppExploreProbWeightful: 0
 humanSLChosenMoveProp: 0
 humanSLChosenMoveIgnorePass: 0
 humanSLChosenMovePiklLambda: 1e+09
+humanSLChosenMovePiklLeadLambda: 1e+09
 
 ===================================================================
 SearchParams for Match
@@ -22461,6 +22465,7 @@ humanSLOppExploreProbWeightful: 0
 humanSLChosenMoveProp: 0
 humanSLChosenMoveIgnorePass: 0
 humanSLChosenMovePiklLambda: 1e+09
+humanSLChosenMovePiklLeadLambda: 1e+09
 
 ===================================================================
 SearchParams for Benchmark
@@ -22574,6 +22579,7 @@ humanSLOppExploreProbWeightful: 0
 humanSLChosenMoveProp: 0
 humanSLChosenMoveIgnorePass: 0
 humanSLChosenMovePiklLambda: 1e+09
+humanSLChosenMovePiklLeadLambda: 1e+09
 
 ===================================================================
 SearchParams for Other
@@ -22687,6 +22693,7 @@ humanSLOppExploreProbWeightful: 0
 humanSLChosenMoveProp: 0
 humanSLChosenMoveIgnorePass: 0
 humanSLChosenMovePiklLambda: 1e+09
+humanSLChosenMovePiklLeadLambda: 1e+09
 
 ===================================================================
 SearchParams for Distributed
@@ -22800,6 +22807,7 @@ humanSLOppExploreProbWeightful: 0
 humanSLChosenMoveProp: 0
 humanSLChosenMoveIgnorePass: 0
 humanSLChosenMovePiklLambda: 1e+09
+humanSLChosenMovePiklLeadLambda: 1e+09
 
 ===================================================================
 Eval cache keys depend on search params
@@ -22842,6 +22850,14 @@ Cap of 1 is rejected: 1
 Analysis data with a minimum number of moves leaves out avoided moves
 ===================================================================
 : Initializing neural net buffer to be size 19 * 19 allowing smaller boards
+: GPU 0 finishing, processed 0 rows 0 batches
+
+===================================================================
+Human SL chosen move shift by points of lead lost
+===================================================================
+: Initializing neural net buffer to be size 9 * 9 allowing smaller boards
+: Initializing neural net buffer to be size 9 * 9 allowing smaller boards
+: GPU 0 finishing, processed 0 rows 0 batches
 : GPU 0 finishing, processed 0 rows 0 batches
 
 ===================================================================
