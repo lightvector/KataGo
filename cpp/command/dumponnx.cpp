@@ -34,6 +34,7 @@ int MainCmds::dumponnx(const vector<string>& args) {
   int nnYLen;
   bool requireExactNNLen;
   bool transformerNHWC;
+  bool transformerOptimize;
   bool skipScale8;
   try {
     KataGoCommandLine cmd("Dump the ONNX graph that KataGo builds for a model.");
@@ -55,6 +56,18 @@ int MainCmds::dumponnx(const vector<string>& args) {
       "", "transformer-nhwc",
       "Run transformer trunk blocks channel-last (default true). No effect on models without "
       "transformer blocks.", false, "true", "BOOL");
+    TCLAP::ValueArg<string> transformerOptimizeArg(
+      "", "transformer-optimize",
+      "Enable fused transformer projections and the reduced-mask graph (default true). Matches "
+      "onnxTransformerOptimize on ONNX builds; TensorRT builds keep the unoptimized graph by "
+      "default. No effect on models without transformer blocks.",
+      false,
+#if defined(USE_ONNX_BACKEND)
+      "true",
+#else
+      "false",
+#endif
+      "BOOL");
     TCLAP::SwitchArg skipScale8Arg(
       "", "skip-scale8",
       "Skip the 1/8 activation rescaling that keeps convnet activations inside the FP16 range. "
@@ -64,6 +77,7 @@ int MainCmds::dumponnx(const vector<string>& args) {
     cmd.add(nnYLenArg);
     cmd.add(requireExactNNLenArg);
     cmd.add(transformerNHWCArg);
+    cmd.add(transformerOptimizeArg);
     cmd.add(skipScale8Arg);
     cmd.parseArgs(args);
 
@@ -81,6 +95,15 @@ int MainCmds::dumponnx(const vector<string>& args) {
       transformerNHWC = true;
     else if(!Global::tryStringToBool(nhwcStr, transformerNHWC)) {
       cerr << "-transformer-nhwc must be true or false, got: " << nhwcStr << endl;
+      return 1;
+    }
+    const string& optimizeStr = transformerOptimizeArg.getValue();
+    if(optimizeStr == "0")
+      transformerOptimize = false;
+    else if(optimizeStr == "1")
+      transformerOptimize = true;
+    else if(!Global::tryStringToBool(optimizeStr, transformerOptimize)) {
+      cerr << "-transformer-optimize must be true or false, got: " << optimizeStr << endl;
       return 1;
     }
   }
@@ -119,6 +142,7 @@ int MainCmds::dumponnx(const vector<string>& args) {
   buildParams.nnYLen = nnYLen;
   buildParams.requireExactNNLen = requireExactNNLen;
   buildParams.transformerNHWC = transformerNHWC;
+  buildParams.transformerOptimize = transformerOptimize;
   // The backends apply this to the weights before emitting, so do the same here.
   buildParams.scale8Applied = skipScale8 ? false : modelDesc.applyScale8ToReduceActivations();
   if(skipScale8)
@@ -140,13 +164,14 @@ int MainCmds::dumponnx(const vector<string>& args) {
   }
 
   logger.write(Global::strprintf(
-    "Wrote %s (%s bytes) for a %dx%d board buffer, requireExactNNLen=%s, transformerNHWC=%s, scale8Applied=%s",
+    "Wrote %s (%s bytes) for a %dx%d board buffer, requireExactNNLen=%s, transformerNHWC=%s, transformerOptimize=%s, scale8Applied=%s",
     outputFile.c_str(),
     Global::uint64ToString(result.serializedModel.size()).c_str(),
     nnXLen, nnYLen,
     Global::boolToString(requireExactNNLen).c_str(),
     // build() ignores this for models with no transformer blocks; report what it actually used.
     Global::boolToString(transformerNHWC && modelDesc.hasAnyTransformerBlocks()).c_str(),
+    Global::boolToString(transformerOptimize && modelDesc.hasAnyTransformerBlocks()).c_str(),
     Global::boolToString(buildParams.scale8Applied).c_str()));
   logger.write(
     "This file can be given to -model in place of the .bin.gz on the TensorRT and ONNX backends, at "
