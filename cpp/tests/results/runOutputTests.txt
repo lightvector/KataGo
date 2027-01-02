@@ -21932,7 +21932,6 @@ rootFpuReductionMax: 0.2
 rootFpuLossProp: 0
 rootNumSymmetriesToSample: 1
 rootSymmetryPruning: 0
-avoidDeadLadderEscapes: 0
 rootDesiredPerChildVisitsCoeff: 0
 rootPolicyOptimism: 0
 chosenMoveTemperature: 0
@@ -22046,7 +22045,6 @@ rootFpuReductionMax: 0.1
 rootFpuLossProp: 0
 rootNumSymmetriesToSample: 1
 rootSymmetryPruning: 0
-avoidDeadLadderEscapes: 0
 rootDesiredPerChildVisitsCoeff: 0
 rootPolicyOptimism: 0
 chosenMoveTemperature: 0
@@ -22160,7 +22158,6 @@ rootFpuReductionMax: 0.1
 rootFpuLossProp: 0
 rootNumSymmetriesToSample: 1
 rootSymmetryPruning: 1
-avoidDeadLadderEscapes: 0
 rootDesiredPerChildVisitsCoeff: 0
 rootPolicyOptimism: 0.2
 chosenMoveTemperature: 0.1
@@ -22274,7 +22271,6 @@ rootFpuReductionMax: 0.1
 rootFpuLossProp: 0
 rootNumSymmetriesToSample: 1
 rootSymmetryPruning: 1
-avoidDeadLadderEscapes: 0
 rootDesiredPerChildVisitsCoeff: 0
 rootPolicyOptimism: 0.2
 chosenMoveTemperature: 0.1
@@ -22388,7 +22384,6 @@ rootFpuReductionMax: 0.1
 rootFpuLossProp: 0
 rootNumSymmetriesToSample: 1
 rootSymmetryPruning: 0
-avoidDeadLadderEscapes: 0
 rootDesiredPerChildVisitsCoeff: 0
 rootPolicyOptimism: 0.2
 chosenMoveTemperature: 0.1
@@ -22502,7 +22497,6 @@ rootFpuReductionMax: 0.1
 rootFpuLossProp: 0
 rootNumSymmetriesToSample: 1
 rootSymmetryPruning: 0
-avoidDeadLadderEscapes: 0
 rootDesiredPerChildVisitsCoeff: 0
 rootPolicyOptimism: 0.2
 chosenMoveTemperature: 0.1
@@ -22616,7 +22610,6 @@ rootFpuReductionMax: 0.1
 rootFpuLossProp: 0
 rootNumSymmetriesToSample: 1
 rootSymmetryPruning: 0
-avoidDeadLadderEscapes: 0
 rootDesiredPerChildVisitsCoeff: 0
 rootPolicyOptimism: 0
 chosenMoveTemperature: 0.1
@@ -22730,7 +22723,6 @@ rootFpuReductionMax: 0.1
 rootFpuLossProp: 0
 rootNumSymmetriesToSample: 1
 rootSymmetryPruning: 0
-avoidDeadLadderEscapes: 0
 rootDesiredPerChildVisitsCoeff: 0
 rootPolicyOptimism: 0
 chosenMoveTemperature: 0.1
@@ -22837,12 +22829,6 @@ Tree cleared when the cap is disabled: 1
 Tree cleared when the cap is enabled: 1
 Found enough capped nodes well past the cap to exercise the snapshot matching: 1
 Cap of 1 is rejected: 1
-: GPU 0 finishing, processed 0 rows 0 batches
-
-===================================================================
-Avoid dead ladder escapes
-===================================================================
-: Initializing neural net buffer to be size 19 * 19 allowing smaller boards
 : GPU 0 finishing, processed 0 rows 0 batches
 
 ===================================================================

@@ -51,7 +51,6 @@ SearchParams::SearchParams()
    rootFpuLossProp(0.0),
    rootNumSymmetriesToSample(1),
    rootSymmetryPruning(false),
-   avoidDeadLadderEscapes(false),
    rootDesiredPerChildVisitsCoeff(0.0),
    rootPolicyOptimism(0.0),
    chosenMoveTemperature(0.0),
@@ -179,7 +178,6 @@ bool SearchParams::operator==(const SearchParams& other) const {
     rootFpuLossProp == other.rootFpuLossProp &&
     rootNumSymmetriesToSample == other.rootNumSymmetriesToSample &&
     rootSymmetryPruning == other.rootSymmetryPruning &&
-    avoidDeadLadderEscapes == other.avoidDeadLadderEscapes &&
     rootDesiredPerChildVisitsCoeff == other.rootDesiredPerChildVisitsCoeff &&
 
     rootPolicyOptimism == other.rootPolicyOptimism &&
@@ -439,7 +437,6 @@ json SearchParams::changeableParametersToJson() const {
   ret["rootFpuLossProp"] = rootFpuLossProp;
   ret["rootNumSymmetriesToSample"] = rootNumSymmetriesToSample;
   ret["rootSymmetryPruning"] = rootSymmetryPruning;
-  ret["avoidDeadLadderEscapes"] = avoidDeadLadderEscapes;
   ret["rootDesiredPerChildVisitsCoeff"] = rootDesiredPerChildVisitsCoeff;
 
   ret["rootPolicyOptimism"] = rootPolicyOptimism;
@@ -628,7 +625,6 @@ void SearchParams::printParams(std::ostream& out) const {
   PRINTPARAM(rootFpuLossProp);
   PRINTPARAM(rootNumSymmetriesToSample);
   PRINTPARAM(rootSymmetryPruning);
-  PRINTPARAM(avoidDeadLadderEscapes);
 
   PRINTPARAM(rootDesiredPerChildVisitsCoeff);
 
