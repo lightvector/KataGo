@@ -1,0 +1,238 @@
+: Running with following config:
+cudaUseFP16 = false
+cudaUseNHWC = false
+forDeterministicTesting = true
+logAllRequests = true
+logAllResponses = true
+logFile = tests/results/analysis/initialstones.txt.log
+logSearchInfo = true
+logTimeStamp = false
+maxPlayouts = 10000
+maxVisits = 100
+nnCacheSizePowerOfTwo = 23
+nnMaxBatchSize = 64
+nnMutexPoolSizePowerOfTwo = 17
+nnRandSeed = analysisTest
+nnRandomize = false
+numAnalysisThreads = 1
+numSearchThreads = 1
+openclUseFP16 = false
+reportAnalysisWinratesAs = BLACK
+rootSymmetryPruning = false
+trtUseFP16 = false
+
+: Analysis Engine starting...
+: KataGo v1.19.0
+: nnRandSeed0 = analysisTest
+: After dedups: nnModelFile0 = tests/models/g170-b6c96-s175395328-d26788732.bin.gz useFP16 false
+: Initializing neural net buffer to be size 19 * 19 allowing smaller boards
+: Cuda backend thread 0: Found GPU NVIDIA RTX A5000 memory 25285623808 compute capability major 8 minor 6
+: Cuda backend thread 0: Model version 8 useFP16 = false useNHWC = false
+: Cuda backend thread 0: Model name: g170-b6c96-s175395328-d26788732 (convnet, 1027911 params)
+: Loaded config configs/analysis_example.cfg and/or command-line and query overrides
+: Loaded model tests/models/g170-b6c96-s175395328-d26788732.bin.gz
+: Config override: cudaUseFP16 = false
+: Config override: cudaUseNHWC = false
+: Config override: forDeterministicTesting = true
+: Config override: logAllRequests = true
+: Config override: logAllResponses = true
+: Config override: logDir = 
+: Config override: logFile = tests/results/analysis/initialstones.txt.log
+: Config override: logSearchInfo = true
+: Config override: logTimeStamp = false
+: Config override: maxPlayouts = 10000
+: Config override: maxVisits = 100
+: Config override: nnRandSeed = analysisTest
+: Config override: nnRandomize = false
+: Config override: numAnalysisThreads = 1
+: Config override: numSearchThreadsPerAnalysisThread = 1
+: Config override: openclUseFP16 = false
+: Config override: rootSymmetryPruning = false
+: Config override: trtUseFP16 = false
+: Analyzing up to 1 positions at a time in parallel
+: Started, ready to begin handling requests
+: Request: {"id":"legal","initialStones":[["B","C3"],["W","G7"],["B","C3"]],"moves":[],"rules":"tromp-taylor","komi":7.5,"boardXSize":9,"boardYSize":9,"maxVisits":5}
+: Request: {"id":"noliberties","initialStones":[["W","A1"],["B","A2"],["B","B1"]],"moves":[],"rules":"tromp-taylor","komi":7.5,"boardXSize":9,"boardYSize":9,"maxVisits":5}
+: Response: {"field":"initialStones","id":"noliberties","warning":"Removed stones that have no liberties: A1"}
+: Warning: {"field":"initialStones","id":"noliberties","warning":"Removed stones that have no liberties: A1"}
+: Request: {"id":"nolibertiesbothcolors","initialStones":[["B","A1"],["W","A2"],["W","B1"],["B","A3"],["B","B2"],["B","C1"]],"moves":[],"rules":"tromp-taylor","komi":7.5,"boardXSize":9,"boardYSize":9,"maxVisits":5}
+: Response: {"field":"initialStones","id":"nolibertiesbothcolors","warning":"Removed stones that have no liberties: A2 A1 B1"}
+: Warning: {"field":"initialStones","id":"nolibertiesbothcolors","warning":"Removed stones that have no liberties: A2 A1 B1"}
+: Request: {"id":"conflict","initialStones":[["B","D4"],["W","E5"],["W","D4"]],"moves":[["B","C3"]],"rules":"tromp-taylor","komi":7.5,"boardXSize":9,"boardYSize":9,"maxVisits":5}
+: Response: {"field":"initialStones","id":"conflict","warning":"Different colors were specified for the same location, using the last one for each of: D4"}
+: Warning: {"field":"initialStones","id":"conflict","warning":"Different colors were specified for the same location, using the last one for each of: D4"}
+: Request: {"id":"illegalmove","initialStones":[["B","A2"],["B","B1"],["W","A1"],["W","D4"]],"moves":[["B","D4"]],"rules":"tromp-taylor","komi":7.5,"boardXSize":9,"boardYSize":9,"maxVisits":5}
+: Response: {"field":"initialStones","id":"illegalmove","warning":"Removed stones that have no liberties: A1"}
+: Warning: {"field":"initialStones","id":"illegalmove","warning":"Removed stones that have no liberties: A1"}
+: Response: {"error":"Illegal move 0: D4","field":"moves","id":"illegalmove"}
+: Error: {"error":"Illegal move 0: D4","field":"moves","id":"illegalmove"}
+: Request: {"id":"gameasmoves","moves":[["B","A2"],["W","A1"],["B","E5"],["W","A3"],["B","B1"],["W","B2"],["B","F5"],["W","C1"]],"rules":"tromp-taylor","komi":7.5,"boardXSize":9,"boardYSize":9,"maxVisits":5}
+: Request: {"id":"gameasinitialstones","initialStones":[["B","A2"],["W","A1"],["B","E5"],["W","A3"],["B","B1"],["W","B2"],["B","F5"],["W","C1"]],"moves":[],"rules":"tromp-taylor","komi":7.5,"boardXSize":9,"boardYSize":9,"maxVisits":5}
+: Response: {"field":"initialStones","id":"gameasinitialstones","warning":"Removed stones that have no liberties: A2 A1 B1"}
+: Warning: {"field":"initialStones","id":"gameasinitialstones","warning":"Removed stones that have no liberties: A2 A1 B1"}
+: MoveNum: 0 HASH: 24B06A19BE6BE4E0C8C047AD6534FE13
+   A B C D E F G H J
+ 9 . . . . . . . . .
+ 8 . . . . . . . . .
+ 7 . . . . . . O . .
+ 6 . . . . . . . . .
+ 5 . . . . . . . . .
+ 4 . . . . . . . . .
+ 3 . . X . . . . . .
+ 2 . . . . . . . . .
+ 1 . . . . . . . . .
+
+koPOSITIONALscoreAREAtaxNONEsui1komi7.5
+Root visits: 5
+New playouts: 5
+NN rows: 5
+NN batches: 5
+NN avg batch size: 1
+PV: F6 D4
+Tree:
+: T  -5.69c W  -4.63c S  -1.01c ( -0.3 L  -0.1) N       5  --  F6 D4
+---Black(^)---
+F6  : T  -4.32c W  -3.37c S  -0.90c ( -0.3 L  +0.1) LCB  -82.98c P 45.29% WF   3.0 PSV       3 N       3  --  F6 D4
+D6  : T -20.24c W -17.48c S  -2.76c ( -1.3 L  -1.1) LCB -370.24c P 22.07% WF   1.0 PSV       0 N       1  --  D6
+
+: Response: {"id":"legal","isDuringSearch":false,"moveInfos":[{"edgeVisits":3,"edgeWeight":3.0,"lcb":0.202192089,"move":"F6","order":0,"playSelectionValue":3.0,"prior":0.452887326,"pv":["F6","D4"],"scoreLead":0.0710046931,"scoreMean":0.0710046931,"scoreSelfplay":-0.274780842,"scoreStdev":13.8905591,"utility":-0.0431853288,"utilityLcb":-0.829814495,"visits":3,"weight":3.0,"winrate":0.483131077},{"edgeVisits":1,"edgeWeight":1.0,"lcb":-0.837396524,"move":"D6","order":1,"playSelectionValue":0.0,"prior":0.220735222,"pv":["D6"],"scoreLead":-1.11955941,"scoreMean":-1.11955941,"scoreSelfplay":-1.33039224,"scoreStdev":11.4654799,"utility":-0.202410862,"utilityLcb":-3.70241088,"visits":1,"weight":1.0,"winrate":0.412603483}],"rootInfo":{"currentPlayer":"B","rawLead":0.518482268,"rawNoResultProb":0.0,"rawScoreSelfplay":0.508512855,"rawScoreSelfplayStdev":12.3078867,"rawStScoreError":-1.0,"rawStWrError":-0.5,"rawVarTimeLeft":-1.0,"rawWinrate":0.520060241,"scoreLead":0.182874087,"scoreSelfplay":-0.0789574177,"scoreStdev":13.5165374,"symHash":"99698ACFCA9CDEECF1EB27FBACAC0B23","thisHash":"AE9A40364C265F8D0DF5BED2B5F88065","utility":-0.0216787673,"visits":5,"weight":5.0,"winrate":0.492363368},"turnNumber":0}
+: MoveNum: 0 HASH: 2F2DBA3F0EEEB1C5171848B995671B6E
+   A B C D E F G H J
+ 9 . . . . . . . . .
+ 8 . . . . . . . . .
+ 7 . . . . . . . . .
+ 6 . . . . . . . . .
+ 5 . . . . . . . . .
+ 4 . . . . . . . . .
+ 3 . . . . . . . . .
+ 2 X . . . . . . . .
+ 1 . X . . . . . . .
+
+koPOSITIONALscoreAREAtaxNONEsui1komi7.5
+Root visits: 5
+New playouts: 5
+NN rows: 10
+NN batches: 10
+NN avg batch size: 1
+PV: F6 F4 D6
+Tree:
+: T -77.32c W -73.21c S  -4.57c ( -6.2 L  -6.0) N       5  --  F6 F4 D6
+---White(v)---
+F6  : T -80.43c W -75.77c S  -5.44c ( -6.8 L  -6.5) LCB   -5.67c P 38.95% WF   3.0 PSV       3 N       3  --  F6 F4 D6
+E6  : T -77.18c W -73.00c S  -4.17c ( -6.1 L  -5.7) LCB  272.82c P 29.70% WF   1.0 PSV       1 N       1  --  E6
+
+: Response: {"id":"noliberties","isDuringSearch":false,"moveInfos":[{"edgeVisits":3,"edgeWeight":3.0,"lcb":0.388159984,"move":"F6","order":0,"playSelectionValue":3.0,"prior":0.389462799,"pv":["F6","F4","D6"],"scoreLead":-6.54582755,"scoreMean":-6.54582755,"scoreSelfplay":-6.75983,"scoreStdev":13.5147218,"utility":-0.804320865,"utilityLcb":-0.056715751,"visits":3,"weight":3.0,"winrate":0.121158158},{"edgeVisits":1,"edgeWeight":1.0,"lcb":1.38497825,"move":"E6","order":1,"playSelectionValue":1.0,"prior":0.29703331,"pv":["E6"],"scoreLead":-5.73566484,"scoreMean":-5.73566484,"scoreSelfplay":-6.09578371,"scoreStdev":15.1950893,"utility":-0.77175289,"utilityLcb":2.72824713,"visits":1,"weight":1.0,"winrate":0.134978242}],"rootInfo":{"currentPlayer":"W","rawLead":-4.85491657,"rawNoResultProb":0.0,"rawScoreSelfplay":-4.69694614,"rawScoreSelfplayStdev":13.4321775,"rawStScoreError":-1.0,"rawStWrError":-0.5,"rawVarTimeLeft":-1.0,"rawWinrate":0.171491683,"scoreLead":-6.04561281,"scoreSelfplay":-6.21444397,"scoreStdev":13.8741952,"symHash":"7CA005734DD00D76E0D0F1B2D12D5E26","thisHash":"FCEC7B0DEEDA6D752E380D5C5DBEA61D","utility":-0.773131503,"visits":5,"weight":5.0,"winrate":0.133988877},"turnNumber":0}
+: MoveNum: 0 HASH: 9E73A94E8F47971BCB084043EE7D0E9D
+   A B C D E F G H J
+ 9 . . . . . . . . .
+ 8 . . . . . . . . .
+ 7 . . . . . . . . .
+ 6 . . . . . . . . .
+ 5 . . . . . . . . .
+ 4 . . . . . . . . .
+ 3 X . . . . . . . .
+ 2 . X . . . . . . .
+ 1 . . X . . . . . .
+
+koPOSITIONALscoreAREAtaxNONEsui1komi7.5
+Root visits: 5
+New playouts: 5
+NN rows: 15
+NN batches: 15
+NN avg batch size: 1
+PV: F6 D6 F4
+Tree:
+: T  -4.11c W  -4.23c S   0.14c ( -0.2 L  -0.5) N       5  --  F6 D6 F4
+---White(v)---
+F6  : T  -4.92c W  -5.13c S   0.24c ( -0.2 L  -0.5) LCB   38.09c P 64.38% WF   4.0 PSV       4 N       4  --  F6 D6 F4
+
+: Response: {"id":"nolibertiesbothcolors","isDuringSearch":false,"moveInfos":[{"edgeVisits":4,"edgeWeight":4.0,"lcb":0.627980701,"move":"F6","order":0,"playSelectionValue":4.0,"prior":0.643782556,"pv":["F6","D6","F4"],"scoreLead":-0.53499423,"scoreMean":-0.53499423,"scoreSelfplay":-0.18277886,"scoreStdev":12.3965593,"utility":-0.0491987136,"utilityLcb":0.38091528,"visits":4,"weight":4.0,"winrate":0.474368561}],"rootInfo":{"currentPlayer":"W","rawLead":-0.174017757,"rawNoResultProb":0.0,"rawScoreSelfplay":-0.50689888,"rawScoreSelfplayStdev":13.5023037,"rawStScoreError":-1.0,"rawStWrError":-0.5,"rawVarTimeLeft":-1.0,"rawWinrate":0.496852204,"scoreLead":-0.462798935,"scoreSelfplay":-0.247602864,"scoreStdev":12.6261236,"symHash":"0658772132A6CDF96EC1CC386D4CF081","thisHash":"4DB2687C6F734BABF22805A626A4B3EE","utility":-0.0411352814,"visits":5,"weight":5.0,"winrate":0.478865289},"turnNumber":0}
+: MoveNum: 1 HASH: C26CD21C5D560CFDD57C148D0F12F1EA
+   A B C D E F G H J
+ 9 . . . . . . . . .
+ 8 . . . . . . . . .
+ 7 . . . . . . . . .
+ 6 . . . . . . . . .
+ 5 . . . . O . . . .
+ 4 . . . O . . . . .
+ 3 . . X1. . . . . .
+ 2 . . . . . . . . .
+ 1 . . . . . . . . .
+
+koPOSITIONALscoreAREAtaxNONEsui1komi7.5
+Root visits: 5
+New playouts: 5
+NN rows: 20
+NN batches: 20
+NN avg batch size: 1
+PV: D3
+Tree:
+: T -108.24c W -99.93c S  -8.44c (-32.8 L -23.1) N       5  --  D3
+---White(v)---
+D3  : T -108.61c W -99.95c S  -8.66c (-32.8 L -22.4) LCB  241.39c P 14.99% WF   1.0 PSV       1 N       1  --  D3
+C4  : T -107.36c W -99.91c S  -7.46c (-32.0 L -21.3) LCB  242.64c P 18.24% WF   1.0 PSV       1 N       1  --  C4
+F7  : T -105.11c W -99.92c S  -5.19c (-30.4 L -21.9) LCB  244.89c P 16.47% WF   1.0 PSV       1 N       1  --  F7
+G6  : T -105.22c W -99.93c S  -5.29c (-30.5 L -21.9) LCB  244.78c P 14.81% WF   1.0 PSV       1 N       1  --  G6
+
+: Response: {"id":"conflict","isDuringSearch":false,"moveInfos":[{"edgeVisits":1,"edgeWeight":1.0,"lcb":1.25026572,"move":"D3","order":0,"playSelectionValue":1.01603213,"prior":0.14993462,"pv":["D3"],"scoreLead":-22.4082718,"scoreMean":-22.4082718,"scoreSelfplay":-32.8222961,"scoreStdev":11.8210525,"utility":-1.08609237,"utilityLcb":2.41390765,"visits":1,"weight":1.0,"winrate":0.000265714305},{"edgeVisits":1,"edgeWeight":1.0,"lcb":1.25046922,"move":"C4","order":1,"playSelectionValue":1.0,"prior":0.182402775,"pv":["C4"],"scoreLead":-21.3245029,"scoreMean":-21.3245029,"scoreSelfplay":-32.0034981,"scoreStdev":11.9666279,"utility":-1.07363799,"utilityLcb":2.42636203,"visits":1,"weight":1.0,"winrate":0.000469210208},{"edgeVisits":1,"edgeWeight":1.0,"lcb":1.25038928,"move":"F7","order":2,"playSelectionValue":1.0,"prior":0.164698333,"pv":["F7"],"scoreLead":-21.8645821,"scoreMean":-21.8645821,"scoreSelfplay":-30.4377174,"scoreStdev":11.9414034,"utility":-1.05109168,"utilityLcb":2.44890834,"visits":1,"weight":1.0,"winrate":0.000389274952},{"edgeVisits":1,"edgeWeight":1.0,"lcb":1.25034534,"move":"G6","order":3,"playSelectionValue":1.0,"prior":0.148058325,"pv":["G6"],"scoreLead":-21.940958,"scoreMean":-21.940958,"scoreSelfplay":-30.5085087,"scoreStdev":11.7751482,"utility":-1.05222599,"utilityLcb":2.44777403,"visits":1,"weight":1.0,"winrate":0.000345337336}],"rootInfo":{"currentPlayer":"W","rawLead":-27.8046017,"rawNoResultProb":0.0,"rawScoreSelfplay":-37.9731178,"rawScoreSelfplayStdev":13.6605431,"rawStScoreError":-1.0,"rawStWrError":-0.5,"rawVarTimeLeft":-1.0,"rawWinrate":0.000353515148,"scoreLead":-23.0685833,"scoreSelfplay":-32.7490276,"scoreStdev":12.5619546,"symHash":"11AD132EBD62D04DEC5C5168C7CB4C99","thisHash":"11AD132EBD62D04DEC5C5168C7CB4C99","utility":-1.08236358,"visits":5,"weight":5.0,"winrate":0.000364609133},"turnNumber":1}
+: MoveNum: 8 HASH: 8F31971EE7E0C0CA86E8C90A1C3EBECA
+   A B C D E F G H J
+ 9 . . . . . . . . .
+ 8 . . . . . . . . .
+ 7 . . . . . . . . .
+ 6 . . . . . . . . .
+ 5 . . . . X X2. . .
+ 4 . . . . . . . . .
+ 3 O . . . . . . . .
+ 2 X O1. . . . . . .
+ 1 . X O3. . . . . .
+
+koPOSITIONALscoreAREAtaxNONEsui1komi7.5
+Root visits: 5
+New playouts: 5
+NN rows: 25
+NN batches: 25
+NN avg batch size: 1
+PV: C6
+Tree:
+: T  93.51c W  89.50c S   3.95c (+13.1 L +10.3) N       5  --  C6
+---Black(^)---
+C6  : T  96.51c W  88.77c S   7.74c (+16.1 L +12.7) LCB -253.49c P 19.29% WF   1.0 PSV       1 N       1  --  C6
+D7  : T  93.52c W  87.63c S   5.89c (+14.5 L +11.1) LCB -256.48c P 17.85% WF   1.0 PSV       1 N       1  --  D7
+B3  : T  90.21c W  90.00c S   0.21c (+10.3 L  +7.5) LCB -259.79c P 16.40% WF   1.0 PSV       1 N       1  --  B3
+C2  : T  85.10c W  86.87c S  -1.77c ( +8.9 L  +6.6) LCB -264.90c P 12.80% WF   1.0 PSV       0 N       1  --  C2
+
+: Response: {"id":"gameasmoves","isDuringSearch":false,"moveInfos":[{"edgeVisits":1,"edgeWeight":1.0,"lcb":-0.306145309,"move":"C6","order":0,"playSelectionValue":1.02888341,"prior":0.192903146,"pv":["C6"],"scoreLead":12.682436,"scoreMean":12.682436,"scoreSelfplay":16.1040058,"scoreStdev":16.2297308,"utility":0.965071354,"utilityLcb":-2.53492866,"visits":1,"weight":1.0,"winrate":0.943854697},{"edgeVisits":1,"edgeWeight":1.0,"lcb":-0.311863716,"move":"D7","order":1,"playSelectionValue":1.0,"prior":0.178481892,"pv":["D7"],"scoreLead":11.1153469,"scoreMean":11.1153469,"scoreSelfplay":14.4696417,"scoreStdev":14.9333066,"utility":0.935182721,"utilityLcb":-2.5648173,"visits":1,"weight":1.0,"winrate":0.938136291},{"edgeVisits":1,"edgeWeight":1.0,"lcb":-0.29999834,"move":"B3","order":2,"playSelectionValue":1.0,"prior":0.164043292,"pv":["B3"],"scoreLead":7.4772377,"scoreMean":7.4772377,"scoreSelfplay":10.3275881,"scoreStdev":15.0503635,"utility":0.902112957,"utilityLcb":-2.59788706,"visits":1,"weight":1.0,"winrate":0.950001666},{"edgeVisits":1,"edgeWeight":1.0,"lcb":-0.315662156,"move":"C2","order":3,"playSelectionValue":0.0,"prior":0.128006145,"pv":["C2"],"scoreLead":6.63269043,"scoreMean":6.63269043,"scoreSelfplay":8.86604118,"scoreStdev":15.179965,"utility":0.8509688480000001,"utilityLcb":-2.64903117,"visits":1,"weight":1.0,"winrate":0.934337851}],"rootInfo":{"currentPlayer":"B","rawLead":13.4186325,"rawNoResultProb":0.0,"rawScoreSelfplay":15.4158964,"rawScoreSelfplayStdev":12.3917632,"rawStScoreError":-1.0,"rawStWrError":-0.5,"rawVarTimeLeft":-1.0,"rawWinrate":0.970966876,"scoreLead":11.1734133,"scoreSelfplay":14.079283,"scoreStdev":14.8878363,"symHash":"051BBD3115AD7BA743DD3075CCF2C0BC","thisHash":"051BBD3115AD7BA743DD3075CCF2C0BC","utility":0.955702094,"visits":5,"weight":5.0,"winrate":0.950739883},"turnNumber":8}
+: MoveNum: 0 HASH: 3F170051C6C63583E4B18FBAF6513F4F
+   A B C D E F G H J
+ 9 . . . . . . . . .
+ 8 . . . . . . . . .
+ 7 . . . . . . . . .
+ 6 . . . . . . . . .
+ 5 . . . . X X . . .
+ 4 . . . . . . . . .
+ 3 O . . . . . . . .
+ 2 . O . . . . . . .
+ 1 . . O . . . . . .
+
+koPOSITIONALscoreAREAtaxNONEsui1komi7.5
+Root visits: 5
+New playouts: 5
+NN rows: 30
+NN batches: 30
+NN avg batch size: 1
+PV: C6 G7
+Tree:
+: T  53.11c W  52.76c S   0.28c ( +4.5 L  +4.7) N       5  --  C6 G7
+---Black(^)---
+C6  : T  49.90c W  49.76c S   0.14c ( +4.4 L  +4.4) LCB -101.05c P 41.70% WF   2.0 PSV       2 N       2  --  C6 G7
+D7  : T  39.67c W  41.78c S  -2.11c ( +2.9 L  +3.6) LCB -310.33c P 14.65% WF   1.0 PSV       0 N       1  --  D7
+C5  : T  40.31c W  40.35c S  -0.04c ( +4.3 L  +4.4) LCB -309.69c P 12.63% WF   1.0 PSV       0 N       1  --  C5
+
+: Response: {"id":"gameasinitialstones","isDuringSearch":false,"moveInfos":[{"edgeVisits":2,"edgeWeight":2.0,"lcb":0.209699706,"move":"C6","order":0,"playSelectionValue":2.0,"prior":0.417047054,"pv":["C6","G7"],"scoreLead":4.38705277,"scoreMean":4.38705277,"scoreSelfplay":4.42637873,"scoreStdev":14.0182596,"utility":0.498993153,"utilityLcb":-1.01048169,"visits":2,"weight":2.0,"winrate":0.748797864},{"edgeVisits":1,"edgeWeight":1.0,"lcb":-0.541103712,"move":"D7","order":1,"playSelectionValue":0.0,"prior":0.146521285,"pv":["D7"],"scoreLead":3.58375049,"scoreMean":3.58375049,"scoreSelfplay":2.904984,"scoreStdev":13.6977719,"utility":0.396655775,"utilityLcb":-3.10334424,"visits":1,"weight":1.0,"winrate":0.708896294},{"edgeVisits":1,"edgeWeight":1.0,"lcb":-0.548245362,"move":"C5","order":2,"playSelectionValue":0.0,"prior":0.126291022,"pv":["C5"],"scoreLead":4.36303568,"scoreMean":4.36303568,"scoreSelfplay":4.26944542,"scoreStdev":15.9044172,"utility":0.403096672,"utilityLcb":-3.09690335,"visits":1,"weight":1.0,"winrate":0.701754645}],"rootInfo":{"currentPlayer":"B","rawLead":7.00311279,"rawNoResultProb":0.0,"rawScoreSelfplay":6.56227016,"rawScoreSelfplayStdev":11.6846168,"rawStScoreError":-1.0,"rawStWrError":-0.5,"rawVarTimeLeft":-1.0,"rawWinrate":0.909762502,"scoreLead":5.25907278,"scoreSelfplay":5.13834254,"scoreStdev":13.3240988,"symHash":"38A11BC9854265FB0B1C03337AF68EEA","thisHash":"B53D2A7E348B8EEE218476C5269D4139","utility":0.617731137,"visits":5,"weight":5.0,"winrate":0.802452741},"turnNumber":0}
+: tests/models/g170-b6c96-s175395328-d26788732.bin.gz
+: NN rows: 30
+: NN batches: 30
+: NN avg batch size: 1
+: GPU -1 finishing, processed 30 rows 30 batches
+: All cleaned up, quitting

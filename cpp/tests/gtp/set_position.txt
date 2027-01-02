@@ -29,3 +29,10 @@ set_position b a1 b a2 b a3 b b1 b b2 b b3 b c1 b c2
 showboard
 set_position b a1 b a2 b a3 b b1 b b2 b b3 b c1 b c2 b c3
 showboard
+boardsize 9
+set_position b d4 b d4
+showboard
+set_position b a1 w a2 w b1 b a3 b b2 b c1
+showboard
+loadsgf tests/data/illegalsetup.sgf
+showboard

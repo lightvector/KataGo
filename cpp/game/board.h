@@ -237,8 +237,11 @@ struct Board
   //stone belonging to a group that has zero liberties (so if two touching groups of opposing colors both have zero
   //liberties, both groups are removed). Placements on walls or off-board locations are ignored, as are placements with
   //a color other than C_EMPTY/C_BLACK/C_WHITE. Clears the simple ko location. Returns the number of stones removed by
-  //the zero-liberty cleanup.
+  //the zero-liberty cleanup. If a location is specified more than once, the last one applies.
   int setStonesTolerant(const std::vector<Move>& placements);
+  //Same, but returns messages suitable for users about anything that was not placed as specified, namely removed stones
+  //and locations specified more than once with different colors. Returns an empty vector if there was nothing like that.
+  std::vector<std::string> setStonesTolerantWithWarnings(const std::vector<Move>& placements);
 
   //Recompute pos_hash and all chain bookkeeping (chain_head, next_in_chain, chain_data) from scratch
   //based purely on the current colors[] array. Does not modify colors[] or ko_loc. Requires that colors[]

@@ -1396,10 +1396,11 @@ int MainCmds::analysis(const vector<string>& args) {
           continue;
       }
 
+      //Accept initial stones that are not a legal position, with a warning, so that clients can send setups from other
+      //sources such as sgf files without having to check them first.
       Board board(boardXSize,boardYSize);
-      for(int i = 0; i<placements.size(); i++) {
-        board.setStone(placements[i].loc,placements[i].pla);
-      }
+      for(const string& warning: board.setStonesTolerantWithWarnings(placements))
+        reportWarningForId(rbase.id, "initialStones", warning);
 
       if(initialPlayer == C_EMPTY) {
         if(moveHistory.size() > 0)

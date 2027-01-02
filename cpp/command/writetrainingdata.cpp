@@ -1386,6 +1386,9 @@ int MainCmds::writetrainingdata(const vector<string>& args) {
     // No friendly pass since we want to complete consistent with strict rules
     rules.friendlyPassOk = false;
 
+    for(const string& warning: sgf->getInitialSetupWarnings())
+      logger.write("WARNING: Illegal setup in " + fileName + ": " + warning);
+
     Board board;
     Player nextPla;
     BoardHistory hist;

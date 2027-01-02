@@ -190,14 +190,14 @@ Rules: {"friendlyPassOk":false,"hasButton":false,"ko":"POSITIONAL","komi":7.5,"s
 B stones captured: 0
 W stones captured: 0
 
-? Illegal stone placements - overlapping stones or stones with no liberties?
+= 
 
-= MoveNum: 0 HASH: 5F4FCF10528E2A9D9AAD58BBDBB6C452
+= MoveNum: 0 HASH: DD737EA554A105B9AADB20C9CE9235FB
    A B C D E F G H J K L M N
 13 . . . . . . . . . . . . .
 12 . . . . . . . . . . . . .
 11 . . . . . . . . . . . . .
-10 . . . X . . . . X . . . .
+10 . . . . . . . . . . . . .
  9 . . . . . . . . . . . . .
  8 . . . . . . . . . . . . .
  7 . . . . . . . . . . . . .
@@ -212,21 +212,21 @@ Rules: {"friendlyPassOk":false,"hasButton":false,"ko":"POSITIONAL","komi":7.5,"s
 B stones captured: 0
 W stones captured: 0
 
-? Illegal stone placements - overlapping stones or stones with no liberties?
+= 
 
-= MoveNum: 0 HASH: 5F4FCF10528E2A9D9AAD58BBDBB6C452
+= MoveNum: 0 HASH: BD16A37E90A990C9530EE75BC0977AC3
    A B C D E F G H J K L M N
 13 . . . . . . . . . . . . .
 12 . . . . . . . . . . . . .
 11 . . . . . . . . . . . . .
-10 . . . X . . . . X . . . .
+10 . . . . . . . . . . . . .
  9 . . . . . . . . . . . . .
  8 . . . . . . . . . . . . .
  7 . . . . . . . . . . . . .
  6 . . . . . . . . . . . . .
  5 . . . . . . . . . . . . .
  4 . . . . . . . . . . . . .
- 3 . . . X . . . . . . . . .
+ 3 . . . O . . . . . . . . .
  2 . . . . . . . . . . . . .
  1 . . . . . . . . . . . . .
 Next player: Black
@@ -256,9 +256,9 @@ Rules: {"friendlyPassOk":false,"hasButton":false,"ko":"POSITIONAL","komi":7.5,"s
 B stones captured: 0
 W stones captured: 0
 
-? Illegal stone placements - overlapping stones or stones with no liberties?
+= 
 
-= MoveNum: 0 HASH: 0060C2712F9F96DF15BC0200D6BF3DFD
+= MoveNum: 0 HASH: 1C552E71AF7CF70F879BF256E9AC90E8
    A B C D E F G H J K L M N
 13 . . . . . . . . . . . . .
 12 . . . . . . . . . . . . .
@@ -269,7 +269,7 @@ W stones captured: 0
  7 . . . . . . . . . . . . .
  6 . . . . . . . . . . . . .
  5 . . . O . . . . . . . . .
- 4 . . . X O . . . . . . . .
+ 4 . . O . O . . . . . . . .
  3 . . . O . . . . . . . . .
  2 . . . . . . . . . . . . .
  1 . . . . . . . . . . . . .
@@ -280,7 +280,7 @@ W stones captured: 0
 
 ? Expected a space-separated sequence of <COLOR> <VERTEX> pairs but got 'b pass': could not parse vertex: 'pass'
 
-= MoveNum: 0 HASH: 0060C2712F9F96DF15BC0200D6BF3DFD
+= MoveNum: 0 HASH: 1C552E71AF7CF70F879BF256E9AC90E8
    A B C D E F G H J K L M N
 13 . . . . . . . . . . . . .
 12 . . . . . . . . . . . . .
@@ -291,7 +291,7 @@ W stones captured: 0
  7 . . . . . . . . . . . . .
  6 . . . . . . . . . . . . .
  5 . . . O . . . . . . . . .
- 4 . . . X O . . . . . . . .
+ 4 . . O . O . . . . . . . .
  3 . . . O . . . . . . . . .
  2 . . . . . . . . . . . . .
  1 . . . . . . . . . . . . .
@@ -324,15 +324,71 @@ Rules: {"friendlyPassOk":false,"hasButton":false,"ko":"POSITIONAL","komi":7.5,"s
 B stones captured: 0
 W stones captured: 0
 
-? Illegal stone placements - overlapping stones or stones with no liberties?
+= 
 
-= MoveNum: 0 HASH: 3EF6B2A37C09369B375BF765A930F411
+= MoveNum: 0 HASH: 710F257116C1B48A7B9876BE820C87F2
    A B C
- 3 X X .
- 2 X X X
- 1 X X X
+ 3 . . .
+ 2 . . .
+ 1 . . .
 Next player: Black
 Rules: {"friendlyPassOk":false,"hasButton":false,"ko":"POSITIONAL","komi":7.5,"scoring":"AREA","suicide":true,"tax":"NONE","whiteHandicapBonus":"0"}
+B stones captured: 0
+W stones captured: 0
+
+= 
+
+= 
+
+= MoveNum: 0 HASH: 5A923CA831EC9443E2ACC23691D8092E
+   A B C D E F G H J
+ 9 . . . . . . . . .
+ 8 . . . . . . . . .
+ 7 . . . . . . . . .
+ 6 . . . . . . . . .
+ 5 . . . . . . . . .
+ 4 . . . X . . . . .
+ 3 . . . . . . . . .
+ 2 . . . . . . . . .
+ 1 . . . . . . . . .
+Next player: Black
+Rules: {"friendlyPassOk":false,"hasButton":false,"ko":"POSITIONAL","komi":7.5,"scoring":"AREA","suicide":true,"tax":"NONE","whiteHandicapBonus":"0"}
+B stones captured: 0
+W stones captured: 0
+
+= 
+
+= MoveNum: 0 HASH: 9E73A94E8F47971BCB084043EE7D0E9D
+   A B C D E F G H J
+ 9 . . . . . . . . .
+ 8 . . . . . . . . .
+ 7 . . . . . . . . .
+ 6 . . . . . . . . .
+ 5 . . . . . . . . .
+ 4 . . . . . . . . .
+ 3 X . . . . . . . .
+ 2 . X . . . . . . .
+ 1 . . X . . . . . .
+Next player: Black
+Rules: {"friendlyPassOk":false,"hasButton":false,"ko":"POSITIONAL","komi":7.5,"scoring":"AREA","suicide":true,"tax":"NONE","whiteHandicapBonus":"0"}
+B stones captured: 0
+W stones captured: 0
+
+= 
+
+= MoveNum: 1 HASH: 51C34E9AC884B29DD26BD7DA0B04B270
+   A B C D E F G H J
+ 9 . . . . . . . . .
+ 8 . . . . . . . . .
+ 7 . . . . . . X1. .
+ 6 . . . O . . . . .
+ 5 . . . . O . . . .
+ 4 . . . . . . . . .
+ 3 . . . . . . . . .
+ 2 X . . . . . . . .
+ 1 . X . . . . . . .
+Next player: White
+Rules: {"friendlyPassOk":true,"hasButton":false,"ko":"SIMPLE","komi":7.0,"scoring":"AREA","suicide":false,"tax":"NONE","whiteHandicapBonus":"N"}
 B stones captured: 0
 W stones captured: 0
 

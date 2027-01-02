@@ -183,6 +183,8 @@ int MainCmds::evalsgf(const vector<string>& args) {
   //Parse sgf file and board ------------------------------------------------------------------
 
   std::unique_ptr<CompactSgf> sgf = CompactSgf::loadFile(sgfFile);
+  for(const string& warning: sgf->getInitialSetupWarnings())
+    cerr << "WARNING: Illegal setup in " << sgfFile << ": " << warning << endl;
 
   Board board;
   Player nextPla;

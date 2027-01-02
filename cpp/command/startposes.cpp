@@ -425,7 +425,7 @@ int MainCmds::samplesgfs(const vector<string>& args) {
     if(valueFluctuationNNEval == NULL) {
       bool hashParent = false;
       Rand iterRand;
-      sgf.iterAllUniquePositions(uniqueHashes, hashComments, hashParent, flipIfPassOrWFirst, allowGameOver, forTesting ? NULL : &iterRand, posHandler);
+      sgf.iterAllUniquePositions(uniqueHashes, hashComments, hashParent, flipIfPassOrWFirst, allowGameOver, forTesting ? NULL : &iterRand, posHandler, &logger);
       if(verbosity >= 2)
         logger.write("Handled " + sgf.fileName + " kept weight " + Global::doubleToString(weightKept));
       sgfCountUsedByPlayerName[sgf.getPlayerName(P_BLACK)] += 1;
@@ -670,7 +670,7 @@ int MainCmds::samplesgfs(const vector<string>& args) {
 
       bool hashParent = false;
       Rand iterRand;
-      sgf.iterAllUniquePositions(uniqueHashes, hashComments, hashParent, flipIfPassOrWFirst, allowGameOver, forTesting ? NULL : &iterRand, posHandler2);
+      sgf.iterAllUniquePositions(uniqueHashes, hashComments, hashParent, flipIfPassOrWFirst, allowGameOver, forTesting ? NULL : &iterRand, posHandler2, &logger);
 
       if(verbosity >= 2)
         cout << "Handled " << fileName << " kept weight " << weightKept << endl;
@@ -1446,6 +1446,8 @@ int MainCmds::dataminesgfs(const vector<string>& args) {
     //Use sgfs only as a source of ordinary positions, starting in the main phase even if the game began in a
     //cleanup phase. Otherwise whether such a game is mined would depend on the randomly chosen scoring rule.
     const bool useBeganInEncorePhase = false;
+    for(const string& warning: sgf.getInitialSetupWarnings())
+      logger.write("WARNING: Illegal setup in " + fileName + ": " + warning);
     sgf.setupInitialBoardAndHist(rules, board, nextPla, hist, search->getRootHist().modes, useBeganInEncorePhase);
     if(!gameInit->isAllowedBSize(board.x_size,board.y_size)) {
       numFilteredSgfs.fetch_add(1);
@@ -1956,7 +1958,8 @@ int MainCmds::dataminesgfs(const vector<string>& args) {
               entry.markedAsHintPos = markedAsHintPos;
               entry.markedAsHintPosLight = markedAsHintPosLight;
               posQueue.waitPush(entry);
-            }
+            },
+            &logger
           );
         }
         catch(const StringError& e) {
@@ -2516,7 +2519,8 @@ int MainCmds::checksgfhintpolicy(const vector<string>& args) {
             logPolicyWeight += 1.0;
           }
         }
-      }
+      },
+      &logger
     );
   }
 

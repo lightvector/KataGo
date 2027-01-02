@@ -850,27 +850,19 @@ struct GTPEngine {
     clearStatsForNewGame();
   }
 
-  bool setPosition(const vector<Move>& initialStones) {
+  //Returns warnings about any stones that were not placed as specified, see Board::setStonesTolerantWithWarnings.
+  vector<string> setPosition(const vector<Move>& initialStones) {
     testAssert(bot->getRootHist().rules == currentRules);
     int newXSize = bot->getRootBoard().x_size;
     int newYSize = bot->getRootBoard().y_size;
     Board board(newXSize,newYSize);
-    bool suc = board.setStonesFailIfNoLibs(initialStones);
-    if(!suc)
-      return false;
-
-    //Sanity check
-    for(int i = 0; i<initialStones.size(); i++) {
-      if(board.colors[initialStones[i].loc] != initialStones[i].pla) {
-        return false;
-      }
-    }
+    vector<string> warnings = board.setStonesTolerantWithWarnings(initialStones);
     Player pla = P_BLACK;
     BoardHistory hist(board,pla,currentRules,0,Search::resolveHistoryModes(genmoveParams,nnEval));
     hist.setInitialTurnNumber(board.numStonesOnBoard()); //Heuristic to guess at what turn this is
     setPositionAndRules(pla,board,hist,0);
     clearStatsForNewGame();
-    return true;
+    return warnings;
   }
 
   void updateKomiIfNew(float newKomi) {
@@ -3510,10 +3502,10 @@ int MainCmds::gtp(const vector<string>& args) {
         }
         if(!responseIsError) {
           maybeSaveAvoidPatterns(false);
-          bool suc = engine->setPosition(initialStones);
-          if(!suc) {
-            responseIsError = true;
-            response = "Illegal stone placements - overlapping stones or stones with no liberties?";
+          for(const string& warning: engine->setPosition(initialStones)) {
+            logger.write("WARNING: Illegal set_position: " + warning);
+            if(!logger.isLoggingToStderr())
+              cerr << "WARNING: Illegal set_position: " << warning << endl;
           }
           maybeStartPondering = false;
         }
@@ -3874,6 +3866,13 @@ int MainCmds::gtp(const vector<string>& args) {
                   cerr << out.str() << endl;
                 sgfRules = supportedRules;
               }
+            }
+
+            //Report these even if loading fails below, since the changed setup may be why a move is illegal.
+            for(const string& warning: sgf->getInitialSetupWarnings()) {
+              logger.write("WARNING: Illegal setup in sgf: " + warning);
+              if(!logger.isLoggingToStderr())
+                cerr << "WARNING: Illegal setup in sgf: " << warning << endl;
             }
 
             if(isForcingKomi)

@@ -25997,6 +25997,7 @@ tests/data/firstmoveoutofturn.sgf
 tests/data/foxlike.sgf
 tests/data/handicapasmoves.sgf
 tests/data/humanslbigdiff.sgf
+tests/data/illegalsetup.sgf
 tests/data/problemsetupasmoves.sgf
 tests/data/sampletest/sampletest7x7.sgf
 tests/data/sampletest/sampletest9x9.sgf

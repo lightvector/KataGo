@@ -206,7 +206,7 @@ void PatternBonusTable::avoidRepeatedSgfMoves(
     bool flipIfPassOrWFirst = false;
     bool allowGameOver = false;
     std::set<Hash128> uniqueHashes;
-    sgf->iterAllUniquePositions(uniqueHashes, hashComments, hashParent, flipIfPassOrWFirst, allowGameOver, NULL, posHandler);
+    sgf->iterAllUniquePositions(uniqueHashes, hashComments, hashParent, flipIfPassOrWFirst, allowGameOver, NULL, posHandler, &logger);
     logger.write("Added " + Global::uint64ToString(hashesThisGame.size()) + " shapes to penalize repeats for " + logSource + " from " + fileName);
 
     factor *= decayOlderFilesLambda;

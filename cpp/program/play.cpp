@@ -285,7 +285,7 @@ void GameInitializer::initShared(ConfigParser& cfg, Logger& logger) {
           bool hashParent = false;
           bool flipIfPassOrWFirst = true;
           bool allowGameOver = false;
-          sgf->iterAllUniquePositions(uniqueHashes, hashComments, hashParent, flipIfPassOrWFirst, allowGameOver, NULL, posHandler);
+          sgf->iterAllUniquePositions(uniqueHashes, hashComments, hashParent, flipIfPassOrWFirst, allowGameOver, NULL, posHandler, &logger);
         }
       }
       catch(const StringError& e) {
