@@ -98,6 +98,14 @@ __device__ __forceinline__ uint32_t fast_exp2_f16x2(uint32_t x) {
   return y;
 }
 
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ == 890
+__device__ __forceinline__ float2 fast_tanh2(float a, float b) {
+  __half2 h = __floats2half2_rn(a, b);
+  uint32_t u = *reinterpret_cast<uint32_t*>(&h), y;
+  asm("tanh.approx.f16x2 %0, %1;" : "=r"(y) : "r"(u));
+  return __half22float2(*reinterpret_cast<__half2*>(&y));
+}
+#else
 __device__ __forceinline__ float fast_tanh(float x) {
   float r;
   asm("tanh.approx.f32 %0, %1;" : "=f"(r) : "f"(x));
@@ -105,15 +113,9 @@ __device__ __forceinline__ float fast_tanh(float x) {
 }
 
 __device__ __forceinline__ float2 fast_tanh2(float a, float b) {
-#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ == 890
-  __half2 h = __floats2half2_rn(a, b);
-  uint32_t u = *reinterpret_cast<uint32_t*>(&h), y;
-  asm("tanh.approx.f16x2 %0, %1;" : "=r"(y) : "r"(u));
-  return __half22float2(*reinterpret_cast<__half2*>(&y));
-#else
   return make_float2(fast_tanh(a), fast_tanh(b));
-#endif
 }
+#endif
 
 __device__ __forceinline__ float fast_rcp(float x) {
   float r;
