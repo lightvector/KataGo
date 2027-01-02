@@ -54,13 +54,8 @@ static string convertModelToTemp(
   int boardY,
   bool useFP16,
   bool optimizeMask,
-  int maxBatchSize,
   int serverThreadIdx
 ) {
-  // maxBatchSize is validated upstream: cfg.getInt("nnMaxBatchSize", 1, 65535) in setup.cpp
-  // and NNEvaluator constructor throws if maxBatchSize <= 0. Assert for defensive documentation.
-  assert(maxBatchSize >= 1);
-
   string tempPath = generateTempPath(serverThreadIdx);
   cerr << "Metal backend " << serverThreadIdx << ": Converting model to " << tempPath << endl;
 
@@ -69,8 +64,13 @@ static string convertModelToTemp(
   opts.board_y_size = boardY;
   opts.compute_precision = useFP16 ? "FLOAT16" : "FLOAT32";
   opts.optimize_identity_mask = optimizeMask;
+  // CoreMLComputeHandle::apply dispatches every batch row as an independent batch-1
+  // MLModel.prediction call (shape [1, ...]). Building with a fixed batch size of 1 avoids
+  // emitting a dynamic [1, maxBatchSize] RangeDims spec, which otherwise causes Core ML's e5rt
+  // compiler to compile and write an unused multi-batch CPU BNNS fallback plan (45-95 MB per
+  // compile in com.apple.e5rt.e5bundlecache) alongside the batch-1 ANE program.
   opts.min_batch_size = 1;
-  opts.max_batch_size = maxBatchSize;
+  opts.max_batch_size = 1;
   opts.author = COREML_MODEL_AUTHOR;
   opts.license = COREML_MODEL_LICENSE;
 
@@ -564,6 +564,8 @@ static swift::Optional<KataGoSwift::CoreMLComputeHandle> convertAndCreateCoreMLO
   int maxBatchSize,
   int serverThreadIdx
 ) {
+  assert(maxBatchSize >= 1);
+  (void)maxBatchSize;
   auto metalContext = context->metalContext;
   int nnXLen = metalContext.getNnXLen();
   int nnYLen = metalContext.getNnYLen();
@@ -581,6 +583,30 @@ static swift::Optional<KataGoSwift::CoreMLComputeHandle> convertAndCreateCoreMLO
     const_cast<LoadedModel*>(loadedModel)->modelDesc.releaseWeights();
   }
 
+  // If an earlier ANE server thread on this ComputeContext already converted and compiled
+  // the same model with the same mask setting, reuse its compiled .mlmodelc directly so
+  // additional ANE threads on the same evaluator (e.g. mux configs with multiple ANE threads)
+  // skip redundant katagocoreml conversion, MLModel.compileModel, and ANE compilation.
+  swift::String swModelPath(loadedModel->modelPath);
+  if(hasSharedCoreMLBundle(metalContext, swModelPath, requireExactNNLen)) {
+    auto reusedHandle = createCoreMLComputeHandleFromSharedBundle(
+      swModelPath,
+      serverThreadIdx,
+      requireExactNNLen,
+      loadedModel->modelDesc.numInputChannels,
+      loadedModel->modelDesc.numInputGlobalChannels,
+      loadedModel->modelDesc.numInputMetaChannels,
+      loadedModel->modelDesc.numPolicyChannels,
+      loadedModel->modelDesc.numValueChannels,
+      loadedModel->modelDesc.numScoreValueChannels,
+      loadedModel->modelDesc.numOwnershipChannels,
+      metalContext
+    );
+    if(static_cast<bool>(reusedHandle)) {
+      return reusedHandle;
+    }
+  }
+
   // Convert model to CoreML format in temp directory
   string coremlModelPath = CoreMLConversion::convertModelToTemp(
     loadedModel->modelPath,
@@ -588,13 +614,13 @@ static swift::Optional<KataGoSwift::CoreMLComputeHandle> convertAndCreateCoreMLO
     nnYLen,
     useFP16,
     optimizeMask,
-    maxBatchSize,
     serverThreadIdx
   );
 
-  // Create CoreML-only compute handle (CPU+ANE)
+  // Create CoreML-only compute handle (CPU+ANE) and cache compiled bundle on metalContext
   return createCoreMLComputeHandle(
     swift::String(coremlModelPath),
+    swModelPath,
     serverThreadIdx,
     requireExactNNLen,
     loadedModel->modelDesc.numInputChannels,

@@ -25,10 +25,34 @@ public class MetalComputeContext {
     public let nnYLen: Int32
     public let useFP16: Bool
 
+    /// Compiled CoreML bundle shared across ANE server threads created from this context, keyed by
+    /// `(modelPath, requireExactNNLen)`. Access is serialized by `computeHandleMutex` on the C++ side.
+    var sharedCompiledCoreMLBundle: SharedCompiledCoreMLBundle?
+    var sharedCompiledCoreMLModelPath: String?
+    var sharedCompiledCoreMLRequireExactNNLen: Bool?
+
     init(nnXLen: Int32, nnYLen: Int32, useFP16: Bool) {
         self.nnXLen = nnXLen
         self.nnYLen = nnYLen
         self.useFP16 = useFP16
+    }
+
+    deinit {
+        sharedCompiledCoreMLBundle = nil
+    }
+}
+
+/// Owns a compiled `.mlmodelc` directory on disk and deletes it once all `MLModel` instances loaded
+/// from it (and the `MetalComputeContext` caching it) have been released.
+final class SharedCompiledCoreMLBundle {
+    let url: URL
+
+    init(url: URL) {
+        self.url = url
+    }
+
+    deinit {
+        try? FileManager.default.removeItem(at: url)
     }
 }
 
@@ -41,14 +65,27 @@ public func createMetalComputeContext(
     return MetalComputeContext(nnXLen: nnXLen, nnYLen: nnYLen, useFP16: useFP16)
 }
 
+/// Check whether this context already holds a compiled CoreML bundle for `(modelPath, requireExactNNLen)`.
+public func hasSharedCoreMLBundle(
+    context: MetalComputeContext,
+    modelPath: String,
+    requireExactNNLen: Bool
+) -> Bool {
+    guard let bundle = context.sharedCompiledCoreMLBundle,
+          context.sharedCompiledCoreMLModelPath == modelPath,
+          context.sharedCompiledCoreMLRequireExactNNLen == requireExactNNLen else {
+        return false
+    }
+    return FileManager.default.fileExists(atPath: bundle.url.path)
+}
+
 /// Handle that wraps the loaded MLModel for inference
 public class CoreMLComputeHandle {
-    // Optional only so that deinit can release it before deleting its compiled bundle.
+    // Optional only so that deinit releases MLModel before compiledBundle's deinit deletes the .mlmodelc.
     private var model: MLModel?
-    /// The compiled .mlmodelc that the model was loaded from. MLModel may read it lazily while the
-    /// model is alive, so it is deleted in deinit. Each handle compiles its own bundle, and bundles
-    /// are never reused across runs.
-    let compiledModelURL: URL
+    /// Reference-counted owner of the compiled .mlmodelc that the model was loaded from. MLModel may
+    /// read it lazily while alive, so the bundle is deleted only after the last handle and context release it.
+    private var compiledBundle: SharedCompiledCoreMLBundle?
     let nnXLen: Int32
     let nnYLen: Int32
     let optimizeIdentityMask: Bool
@@ -74,7 +111,7 @@ public class CoreMLComputeHandle {
         static let scoreValueOutput = "value_sv3_bias"
     }
 
-    init(model: MLModel, compiledModelURL: URL, nnXLen: Int32, nnYLen: Int32,
+    init(model: MLModel, compiledBundle: SharedCompiledCoreMLBundle, nnXLen: Int32, nnYLen: Int32,
          optimizeIdentityMask: Bool,
          numInputChannels: Int,
          numInputGlobalChannels: Int,
@@ -84,7 +121,7 @@ public class CoreMLComputeHandle {
          numScoreValueChannels: Int,
          numOwnershipChannels: Int) {
         self.model = model
-        self.compiledModelURL = compiledModelURL
+        self.compiledBundle = compiledBundle
         self.nnXLen = nnXLen
         self.nnYLen = nnYLen
         self.optimizeIdentityMask = optimizeIdentityMask
@@ -99,7 +136,7 @@ public class CoreMLComputeHandle {
 
     deinit {
         model = nil
-        try? FileManager.default.removeItem(at: compiledModelURL)
+        compiledBundle = nil
     }
 
     /// Run inference on a batch of inputs
@@ -356,10 +393,89 @@ private func deleteSourceModel(at url: URL, serverThreadIdx: Int) {
     }
 }
 
-/// Create compute handle - loads pre-converted Core ML model
-/// Model conversion is now handled in C++ using the native katagocoreml library
+private func makeCoreMLComputeHandle(
+    from compiledBundle: SharedCompiledCoreMLBundle,
+    serverThreadIdx: Int,
+    requireExactNNLen: Bool,
+    numInputChannels: Int32,
+    numInputGlobalChannels: Int32,
+    numInputMetaChannels: Int32,
+    numPolicyChannels: Int32,
+    numValueChannels: Int32,
+    numScoreValueChannels: Int32,
+    numOwnershipChannels: Int32,
+    context: MetalComputeContext
+) throws -> CoreMLComputeHandle {
+    let config = MLModelConfiguration()
+    config.computeUnits = .cpuAndNeuralEngine  // Exclude GPU for hybrid mode
+
+    printError("Metal backend \(serverThreadIdx): Loading compiled model...")
+    let model = try MLModel(contentsOf: compiledBundle.url, configuration: config)
+    printError("Metal backend \(serverThreadIdx): Model loaded successfully, \(context.nnXLen)x\(context.nnYLen)")
+
+    return CoreMLComputeHandle(
+        model: model,
+        compiledBundle: compiledBundle,
+        nnXLen: context.nnXLen,
+        nnYLen: context.nnYLen,
+        optimizeIdentityMask: requireExactNNLen,
+        numInputChannels: Int(numInputChannels),
+        numInputGlobalChannels: Int(numInputGlobalChannels),
+        numInputMetaChannels: Int(numInputMetaChannels),
+        numPolicyChannels: Int(numPolicyChannels),
+        numValueChannels: Int(numValueChannels),
+        numScoreValueChannels: Int(numScoreValueChannels),
+        numOwnershipChannels: Int(numOwnershipChannels)
+    )
+}
+
+/// Create a CoreML compute handle by reusing the context's already-compiled `.mlmodelc` bundle.
+/// Because `MLModel(contentsOf:)` loads the exact same path within the same process, Core ML's
+/// `e5rt` runtime hits its ANE program cache directly instead of recompiling.
+public func createCoreMLComputeHandleFromSharedBundle(
+    modelPath: String,
+    serverThreadIdx: Int,
+    requireExactNNLen: Bool,
+    numInputChannels: Int32,
+    numInputGlobalChannels: Int32,
+    numInputMetaChannels: Int32,
+    numPolicyChannels: Int32,
+    numValueChannels: Int32,
+    numScoreValueChannels: Int32,
+    numOwnershipChannels: Int32,
+    context: MetalComputeContext
+) -> CoreMLComputeHandle? {
+    guard hasSharedCoreMLBundle(context: context, modelPath: modelPath, requireExactNNLen: requireExactNNLen),
+          let sharedBundle = context.sharedCompiledCoreMLBundle else {
+        return nil
+    }
+    do {
+        printError("Metal backend \(serverThreadIdx): Reusing compiled Core ML model...")
+        return try makeCoreMLComputeHandle(
+            from: sharedBundle,
+            serverThreadIdx: serverThreadIdx,
+            requireExactNNLen: requireExactNNLen,
+            numInputChannels: numInputChannels,
+            numInputGlobalChannels: numInputGlobalChannels,
+            numInputMetaChannels: numInputMetaChannels,
+            numPolicyChannels: numPolicyChannels,
+            numValueChannels: numValueChannels,
+            numScoreValueChannels: numScoreValueChannels,
+            numOwnershipChannels: numOwnershipChannels,
+            context: context
+        )
+    } catch {
+        printError("Metal backend \(serverThreadIdx): Failed to load shared compiled model: \(error)")
+        return nil
+    }
+}
+
+/// Create compute handle - loads pre-converted Core ML model and caches the compiled `.mlmodelc`
+/// on `context` so additional ANE server threads reuse it without re-converting or recompiling.
+/// Model conversion is handled in C++ using the native katagocoreml library.
 public func createCoreMLComputeHandle(
     coremlModelPath: String,
+    sourceModelPath: String,
     serverThreadIdx: Int,
     requireExactNNLen: Bool,
     numInputChannels: Int32,
@@ -372,7 +488,6 @@ public func createCoreMLComputeHandle(
     context: MetalComputeContext
 ) -> CoreMLComputeHandle? {
 
-    let optimizeMask = requireExactNNLen  // When true: skips internal mask operations (~6.5% speedup)
     let mlpackagePath = URL(fileURLWithPath: coremlModelPath)
 
     // Ensure temp file is deleted regardless of success/failure
@@ -383,9 +498,6 @@ public func createCoreMLComputeHandle(
 
     // Load Core ML model (already converted by C++ katagocoreml library)
     do {
-        let config = MLModelConfiguration()
-        config.computeUnits = .cpuAndNeuralEngine  // Exclude GPU for hybrid mode
-
         printError("Metal backend \(serverThreadIdx): Compiling model...")
         let compiledURL = try MLModel.compileModel(at: mlpackagePath)
         compiledBundleURL = compiledURL
@@ -396,7 +508,7 @@ public func createCoreMLComputeHandle(
         // shares that directory's lifetime. Derive the destination from that path
         // rather than resolving the temp directory again here.
         // A failed move is not fatal: load from where compileModel left the bundle.
-        // The handle deletes the bundle when it is freed (see CoreMLComputeHandle).
+        // SharedCompiledCoreMLBundle deletes the bundle once all handles and the context release it.
         let stagedURL = mlpackagePath.deletingLastPathComponent()
             .appendingPathComponent(compiledURL.lastPathComponent)
         let modelURL: URL
@@ -409,25 +521,27 @@ public func createCoreMLComputeHandle(
             modelURL = compiledURL
         }
 
-        printError("Metal backend \(serverThreadIdx): Loading compiled model...")
-        let model = try MLModel(contentsOf: modelURL, configuration: config)
+        let sharedBundle = SharedCompiledCoreMLBundle(url: modelURL)
+        compiledBundleURL = nil  // Ownership transferred to sharedBundle (cleans up in deinit on throw)
 
-        printError("Metal backend \(serverThreadIdx): Model loaded successfully, \(context.nnXLen)x\(context.nnYLen)")
-
-        return CoreMLComputeHandle(
-            model: model,
-            compiledModelURL: modelURL,
-            nnXLen: context.nnXLen,
-            nnYLen: context.nnYLen,
-            optimizeIdentityMask: optimizeMask,
-            numInputChannels: Int(numInputChannels),
-            numInputGlobalChannels: Int(numInputGlobalChannels),
-            numInputMetaChannels: Int(numInputMetaChannels),
-            numPolicyChannels: Int(numPolicyChannels),
-            numValueChannels: Int(numValueChannels),
-            numScoreValueChannels: Int(numScoreValueChannels),
-            numOwnershipChannels: Int(numOwnershipChannels)
+        let handle = try makeCoreMLComputeHandle(
+            from: sharedBundle,
+            serverThreadIdx: serverThreadIdx,
+            requireExactNNLen: requireExactNNLen,
+            numInputChannels: numInputChannels,
+            numInputGlobalChannels: numInputGlobalChannels,
+            numInputMetaChannels: numInputMetaChannels,
+            numPolicyChannels: numPolicyChannels,
+            numValueChannels: numValueChannels,
+            numScoreValueChannels: numScoreValueChannels,
+            numOwnershipChannels: numOwnershipChannels,
+            context: context
         )
+
+        context.sharedCompiledCoreMLBundle = sharedBundle
+        context.sharedCompiledCoreMLModelPath = sourceModelPath
+        context.sharedCompiledCoreMLRequireExactNNLen = requireExactNNLen
+        return handle
     } catch {
         printError("Metal backend: Failed to load model: \(error)")
         if let url = compiledBundleURL {
