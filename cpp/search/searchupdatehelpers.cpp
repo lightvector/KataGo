@@ -324,6 +324,9 @@ void Search::recomputeNodeStats(SearchNode& node, SearchThread& thread, int numV
       //desiredSelfWeight *= weightSum / (1.0-biasFactor) / std::max(0.001, (weightSum + desiredSelfWeight - desiredSelfWeight / (1.0-biasFactor)));
     }
 
+    if(searchParams.subtreePolicyBiasFactor > 0 && node.policyBias)
+      node.policyBias->update(*this, nnOutput->getPolicyProbsMaybeNoised(), statsBuf, numGoodChildren);
+
     double weight = computeWeightFromNNOutput(nnOutput);
     winLossValueSum += (winProb - lossProb) * weight;
     noResultValueSum += noResultProb * weight;

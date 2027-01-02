@@ -484,6 +484,11 @@ void Search::selectBestChildToDescend(
     }
   }
 
+  //Keep the evaluator cache immutable. Use the same corrected probabilities for FPU and selection.
+  float adjustedPolicy[NNPos::MAX_NN_POLICY_SIZE];
+  if(!isRoot && searchParams.subtreePolicyBiasFactor > 0 && node.policyBias)
+    policyProbs = node.policyBias->adjust(*this, policyProbs, adjustedPolicy);
+
   for(int i = 0; i<childrenCapacity; i++) {
     const SearchChildPointer& childPointer = children[i];
     const SearchNode* child = childPointer.getIfAllocated();

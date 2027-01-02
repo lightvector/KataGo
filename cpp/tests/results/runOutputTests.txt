@@ -21974,6 +21974,7 @@ subtreeValueBiasFactor: 0
 subtreeValueBiasTableNumShards: 65536
 subtreeValueBiasFreeProp: 0.8
 subtreeValueBiasWeightExponent: 0.5
+subtreePolicyBiasFactor: 0
 useEvalCache: 0
 evalCacheMinVisits: 100
 nodeTableShardsPowerOfTwo: 16
@@ -22087,6 +22088,7 @@ subtreeValueBiasFactor: 0
 subtreeValueBiasTableNumShards: 65536
 subtreeValueBiasFreeProp: 0.8
 subtreeValueBiasWeightExponent: 0.5
+subtreePolicyBiasFactor: 0
 useEvalCache: 0
 evalCacheMinVisits: 100
 nodeTableShardsPowerOfTwo: 16
@@ -22200,6 +22202,7 @@ subtreeValueBiasFactor: 0.45
 subtreeValueBiasTableNumShards: 65536
 subtreeValueBiasFreeProp: 0.8
 subtreeValueBiasWeightExponent: 0.85
+subtreePolicyBiasFactor: 0
 useEvalCache: 0
 evalCacheMinVisits: 100
 nodeTableShardsPowerOfTwo: 16
@@ -22313,6 +22316,7 @@ subtreeValueBiasFactor: 0.45
 subtreeValueBiasTableNumShards: 65536
 subtreeValueBiasFreeProp: 0.8
 subtreeValueBiasWeightExponent: 0.85
+subtreePolicyBiasFactor: 0
 useEvalCache: 0
 evalCacheMinVisits: 100
 nodeTableShardsPowerOfTwo: 16
@@ -22426,6 +22430,7 @@ subtreeValueBiasFactor: 0.45
 subtreeValueBiasTableNumShards: 65536
 subtreeValueBiasFreeProp: 0.8
 subtreeValueBiasWeightExponent: 0.85
+subtreePolicyBiasFactor: 0
 useEvalCache: 0
 evalCacheMinVisits: 100
 nodeTableShardsPowerOfTwo: 16
@@ -22539,6 +22544,7 @@ subtreeValueBiasFactor: 0.45
 subtreeValueBiasTableNumShards: 65536
 subtreeValueBiasFreeProp: 0.8
 subtreeValueBiasWeightExponent: 0.85
+subtreePolicyBiasFactor: 0
 useEvalCache: 0
 evalCacheMinVisits: 100
 nodeTableShardsPowerOfTwo: 16
@@ -22652,6 +22658,7 @@ subtreeValueBiasFactor: 0.45
 subtreeValueBiasTableNumShards: 65536
 subtreeValueBiasFreeProp: 0.8
 subtreeValueBiasWeightExponent: 0.85
+subtreePolicyBiasFactor: 0
 useEvalCache: 0
 evalCacheMinVisits: 100
 nodeTableShardsPowerOfTwo: 16
@@ -22765,6 +22772,7 @@ subtreeValueBiasFactor: 0.45
 subtreeValueBiasTableNumShards: 65536
 subtreeValueBiasFreeProp: 0.8
 subtreeValueBiasWeightExponent: 0.85
+subtreePolicyBiasFactor: 0
 useEvalCache: 0
 evalCacheMinVisits: 100
 nodeTableShardsPowerOfTwo: 16

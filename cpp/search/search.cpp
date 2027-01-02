@@ -764,8 +764,11 @@ void Search::beginSearch(bool pondering) {
   computeRootValues();
 
   //Prepare value bias table if we need it
-  if(searchParams.subtreeValueBiasFactor != 0 && subtreeValueBiasTable == NULL && !(searchParams.antiMirror && mirroringPla != C_EMPTY))
+  const bool useBiasTable = searchParams.subtreeValueBiasFactor != 0 || searchParams.subtreePolicyBiasFactor > 0;
+  if(useBiasTable && subtreeValueBiasTable == NULL && !(searchParams.antiMirror && mirroringPla != C_EMPTY))
     subtreeValueBiasTable = new SubtreeValueBiasTable(searchParams.subtreeValueBiasTableNumShards);
+  if(searchParams.subtreePolicyBiasFactor > 0 && subtreeValueBiasTable != NULL)
+    subtreeValueBiasTable->enablePolicyBias();
 
   //Prepare eval cache if we need it
   if(searchParams.useEvalCache && searchParams.useGraphSearch && evalCache == nullptr && mirroringPla == C_EMPTY) {
@@ -929,7 +932,7 @@ void Search::beginSearch(bool pondering) {
   }
 
   //Clear unused stuff in value bias table since we may have pruned rootNode stuff
-  if(searchParams.subtreeValueBiasFactor != 0 && subtreeValueBiasTable != NULL)
+  if(useBiasTable && subtreeValueBiasTable != NULL)
     subtreeValueBiasTable->clearUnusedSynchronous();
 
   //Mark all nodes old for the purposes of updating old nnoutputs
@@ -993,6 +996,10 @@ SearchNode* Search::allocateOrFindNode(SearchThread& thread, Player nextPla, Loc
         }
       }
 
+      if(searchParams.subtreePolicyBiasFactor > 0 && subtreeValueBiasTable != NULL &&
+         bestChildMoveLoc != Board::PASS_LOC && bestChildMoveLoc != Board::NULL_LOC)
+        child->policyBias = subtreeValueBiasTable->getPolicyBias(nextPla, bestChildMoveLoc, thread.board);
+
       if(searchParams.useEvalCache && searchParams.useGraphSearch && evalCache != nullptr && mirroringPla == C_EMPTY)
         child->evalCacheEntry = evalCache->find(getEvalCacheKey(child->graphHash));
 
@@ -1031,6 +1038,8 @@ void Search::removeSubtreeValueBias(SearchNode* node) {
     entry.entryLock.clear(std::memory_order_release);
     node->subtreeValueBiasTableEntry = nullptr;
   }
+  if(node->policyBias)
+    node->policyBias->remove(searchParams.subtreeValueBiasFreeProp);
 }
 
 //Delete ALL nodes where nodeAge < searchNodeAge if old is true, else all nodes where nodeAge >= searchNodeAge
